@@ -31,11 +31,14 @@ async function fixture() {
   const current = vi.fn<PlacementPort["current"]>(() => project);
   const library = nativeLibrary(invoke as typeof invokeCommand);
   const report = vi.fn();
-  const host = placementHost({ waiting, submit, current, report }, library);
+  const hidden = vi.fn();
+  const progress = vi.fn((message: string) => () => hidden(message));
+  const cancelPlacement = vi.fn(() => true);
+  const host = placementHost({ waiting, submit, current, report, progress, cancelPlacement }, library);
   const model = new BrowserModel(host);
   const close = model.connect();
   await vi.advanceTimersByTimeAsync(0);
-  return { model, host, project, folder, waiting, submit, current, close, invoke, report };
+  return { model, host, project, folder, waiting, submit, current, close, invoke, report, progress, hidden, cancelPlacement };
 }
 
 test("keyboard placement flushes the latest choice and submits only the original IDs and exact revision", async () => {
@@ -248,4 +251,80 @@ test("an unreadable answer that arrives while queued prevents submission and rea
   await Promise.all(sequence);
   expect(report).toHaveBeenCalledTimes(1);
   expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([model.row(0)!.id, model.row(2)!.id]);
+});
+
+test("the active name appears at 300 ms and a queued gesture keeps its own start time", async () => {
+  const { model, project, submit, progress, hidden } = await fixture();
+  let first!: () => void;
+  let second!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { first = resolve; }))
+    .mockReturnValueOnce(new Promise<void>(resolve => { second = resolve; }));
+  const drop = (index: number) => model.place({ project, destination: { kind: "append" }, sound: model.row(index)! });
+  const a = drop(0);
+  await vi.advanceTimersByTimeAsync(150);
+  const b = drop(1);
+  await vi.advanceTimersByTimeAsync(149);
+  expect(progress).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(progress).toHaveBeenCalledTimes(1);
+  expect(progress.mock.calls[0][0]).toContain(model.row(0)!.name);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(progress).toHaveBeenCalledTimes(1);
+  first();
+  await a;
+  expect(hidden.mock.calls[0]).toEqual(progress.mock.calls[0]);
+  expect(progress.mock.calls[1][0]).toContain(model.row(1)!.name);
+  second();
+  await b;
+  expect(hidden.mock.calls).toEqual(progress.mock.calls);
+});
+
+test("fast success and refusal leave no timer that can replace the next action", async () => {
+  const { model, project, submit, progress, report } = await fixture();
+  const drop = () => model.place({ project, destination: { kind: "append" }, sound: model.row(0)! });
+  await drop();
+  submit.mockRejectedValueOnce({ kind: "patternChanged" });
+  await drop();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(progress).not.toHaveBeenCalled();
+});
+
+test("Escape hides the active hint, keeps the pick and lets only the next gesture proceed", async () => {
+  const { model, project, submit, progress, hidden, cancelPlacement, report } = await fixture();
+  let stop!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>((_, reject) => { stop = () => reject("cancelled"); }));
+  cancelPlacement.mockImplementationOnce(() => { stop(); return true; });
+  model.move(0);
+  const pick = model.selected!;
+  const a = model.place();
+  const b = model.place({ project, sound: model.row(1)!, destination: { kind: "append" } });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(model.cancelPlacement()).toBe(true);
+  expect(hidden).toHaveBeenCalledTimes(1);
+  await Promise.all([a, b]);
+  expect(model.selected).toEqual(pick);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([pick.id, model.row(1)!.id]);
+  expect(progress).toHaveBeenCalledTimes(2);
+  expect(hidden).toHaveBeenCalledTimes(2);
+  expect(report).not.toHaveBeenCalled();
+  expect(model.cancelPlacement()).toBe(false);
+});
+
+test("teardown withdraws a visible hint once and a late answer cannot hide another", async () => {
+  const { model, submit, close, hidden, progress, cancelPlacement } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  model.move(0);
+  const pending = model.place();
+  await vi.advanceTimersByTimeAsync(350);
+  close();
+  await pending;
+  expect(cancelPlacement).toHaveBeenCalledExactlyOnceWith(true);
+  expect(hidden).toHaveBeenCalledTimes(1);
+  model.connect();
+  release();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(progress).toHaveBeenCalledTimes(1);
+  expect(hidden).toHaveBeenCalledTimes(1);
 });

@@ -132,4 +132,49 @@ test("walk a silent library, place the chosen sound and recover from unavailable
       await expect(list).toBeHidden();
     }
   }
+
+  // The narrow overlay takes the first Escape. The next one cancels only
+  // preparation, preserving the waiting choice. Once sent, the edit gets Undo.
+  for (const width of [1280, 640]) {
+    await page.setViewportSize({ width, height: width === 640 ? 480 : 800 });
+    for (const phase of ["prepare", "commit"]) {
+      await page.goto("/src/browser/fixture.html?names=short&delay=" + phase);
+      if (width === 640) await page.getByRole("button", { name: "Sounds", exact: true }).click();
+      const last = page.getByRole("status", { name: "Last action" });
+      const waiting = page.getByRole("status", { name: "Waiting sound" });
+      const list = page.getByRole("listbox");
+      const initial = await last.innerText();
+      const first = list.getByRole("option").first();
+      await first.click();
+      const picked = await waiting.innerText();
+      const placed = rack.getByText(picked, { exact: true });
+      await list.press("Enter");
+      await expect(last).not.toHaveText(initial);
+      await expect(last).toContainText(picked);
+      if (width === 640) {
+        await page.keyboard.press("Escape");
+        await expect(list).toBeHidden();
+        await expect(last).toContainText(picked);
+      }
+      await page.keyboard.press("Escape");
+      if (phase === "prepare") {
+        await expect(last).toHaveText(initial);
+        await expect(waiting).toHaveText(picked);
+        if (width === 640) await page.getByRole("button", { name: "Sounds", exact: true }).click();
+        await list.press("ArrowDown");
+        const second = await waiting.innerText();
+        expect(second).not.toBe(picked);
+        await list.press("Enter");
+        await expect(waiting).not.toHaveText(second);
+        await expect(rack.getByText(second, { exact: true })).toHaveCount(1);
+        await expect(placed).toHaveCount(0);
+      } else {
+        const undo = page.getByRole("button", { name: "Undo" });
+        await expect(undo).toBeVisible();
+        await expect(placed).toHaveCount(1);
+        await undo.click();
+        await expect(placed).toHaveCount(0);
+      }
+    }
+  }
 });

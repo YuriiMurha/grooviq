@@ -24,3 +24,9 @@
   .sb-demo-rack > div { height: 27px; }
   .sb-demo-rack b { padding-block: 4px; }
 }
+.sb-demo > footer output { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.sb-demo > footer span { flex-shrink: 0; }
+.sb-demo > footer button {
+  background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius-s);
+  color: var(--text); font: inherit; padding: 2px 8px; cursor: pointer;
+}

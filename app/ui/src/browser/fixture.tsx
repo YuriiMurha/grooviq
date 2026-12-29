@@ -8,6 +8,7 @@ import { KitProvider } from "../kit/KitProvider";
 import { paintTheme } from "../theme/apply";
 import { SoundBrowser, type Density } from "./SoundBrowser";
 import { pack } from "./pack";
+import { completionNotice, placementFlow } from "./placementFlow";
 import { BrowserModel, pageSize, soundName, type BrowserHost, type Category, type Folder, type Sound } from "./browser";
 import "./fixture.css";
 
@@ -25,7 +26,12 @@ const groups: [Category, string, string][] = [
   ["Effects", "Sweep", "Effects"], ["Drums", "Clap", "Claps"],
 ];
 
-function silentHost(waiting: BrowserHost["waiting"], report: BrowserHost["report"], place: (sound: Sound) => Promise<void>): BrowserHost {
+function silentHost(
+  waiting: BrowserHost["waiting"],
+  report: BrowserHost["report"],
+  progress: BrowserHost["progress"],
+  added: (name: string, escaped: boolean) => void,
+): BrowserHost {
   let folders: Folder[] = state === "empty" ? [] : [
     { id: 1, revision: 1, name: "Studio pack", sounds: 40000, status: state === "scanning" ? "scanning" : "ready", scanned: 1824 },
     { id: 2, revision: 1, name: "Field recordings", sounds: 358, status: "ready" },
@@ -61,10 +67,44 @@ function silentHost(waiting: BrowserHost["waiting"], report: BrowserHost["report
     ];
   }
 
+  const current = () => ({ generation: 1, replacements: 0 });
+  let nextTicket = 0;
+  let prepared: { ticket: number; name: string } | undefined;
+  const delay = (phase: string) => params.get("delay") === phase
+    ? new Promise<void>(resolve => setTimeout(resolve, 1200)) : Promise.resolve();
+  const flow = placementFlow({
+    async prepare({ root, revision, id }) {
+      if (id.endsWith("-9")) throw { kind: "library", reason: "online" };
+      if (id === "4-11") throw { kind: "library", reason: "unreadable" };
+      const folder = folders.find(f => f.id === root);
+      if (!folder || String(folder.revision) !== revision) throw { kind: "library", reason: "stale" };
+      const n = Number(id.split("-")[1]);
+      if (!Number.isInteger(n) || n < 0 || n >= folder.sounds) throw { kind: "library", reason: "gone" };
+      const ticket = ++nextTicket;
+      prepared = { ticket, name: soundName(item(root, n, folder.sounds)[2]) };
+      await delay("prepare");
+      if (prepared?.ticket !== ticket) throw { kind: "cancelled" };
+      return ticket;
+    },
+    async commit(ticket) {
+      if (prepared?.ticket !== ticket) throw { kind: "invalidTicket" };
+      const name = prepared.name;
+      prepared = undefined;
+      await delay("commit");
+      return name;
+    },
+    async clear(ticket) {
+      if (ticket === undefined || ticket === prepared?.ticket) prepared = undefined;
+    },
+  }, {
+    current, settle: async () => true, ordered: edit => edit(), recover: async () => {},
+    publish: (name, _, escaped) => added(name, escaped),
+  });
+
   return {
-    current: () => ({ generation: 1, replacements: 0 }),
-    report,
+    current, report, progress, cancelPlacement: flow.cancelPlacement,
     watch(next) {
+      void flow.start();
       update = next;
       next(folders);
       return () => {
@@ -144,15 +184,8 @@ function silentHost(waiting: BrowserHost["waiting"], report: BrowserHost["report
     },
     stop(ticket) { if (playing?.ticket === ticket) playing.end(); },
     waiting,
-    async place(sound) {
-      if (sound.id.endsWith("-9")) throw "online";
-      if (sound.id === "4-11") throw "unreadable";
-      const root = folders.find(f => f.id === sound.root);
-      if (!root || root.revision !== sound.revision) throw "stale";
-      const n = Number(sound.id.split("-")[1]);
-      if (!Number.isInteger(n) || n < 0 || n >= root.sounds) throw "gone";
-      const [, folder, name] = item(root.id, n, root.sounds);
-      await place({ ...sound, folder, name });
+    place(sound, target) {
+      return flow.submit({ ...target, sound: { root: sound.root, revision: String(sound.revision), id: sound.id } });
     },
   };
 }
@@ -164,9 +197,16 @@ export function Fixture() {
   const [waiting, setWaiting] = useState<Sound | null>(null);
   const [rows, setRows] = useState(["Kick", "Snare", "Closed hat", "Open hat", "Rim", "Sub bass"]);
   const [action, setAction] = useState("Pick a sound");
-  const model = useMemo(() => new BrowserModel(silentHost(setWaiting, setAction, async sound => {
-    setRows(old => [...old, soundName(sound.name)]);
-    setAction("Added " + soundName(sound.name));
+  const [late, setLate] = useState(false);
+  const [progress, setProgress] = useState<{ message: string }>();
+  const model = useMemo(() => new BrowserModel(silentHost(setWaiting, setAction, message => {
+    const hint = { message };
+    setProgress(hint);
+    return () => setProgress(current => current === hint ? undefined : current);
+  }, (name, escaped) => {
+    setRows(old => [...old, name]);
+    setLate(escaped);
+    setAction(completionNotice("Added " + name, escaped));
   })), []);
   useEffect(() => {
     const changed = () => setNarrow(narrowScreen.matches);
@@ -196,7 +236,14 @@ export function Fixture() {
         <output aria-label="Waiting sound">{waiting ? soundName(waiting.name) : "Add a channel"}</output>
       </section>
     </div>
-    <footer><span>↑ ↓ &nbsp; Listen &nbsp; · &nbsp; Enter &nbsp; Add to rack &nbsp; · &nbsp; Esc &nbsp; Stop</span><output aria-label="Last action">{action}</output></footer>
+    <footer><span>↑ ↓ &nbsp; Listen &nbsp; · &nbsp; Enter &nbsp; Add to rack &nbsp; · &nbsp; Esc &nbsp; Stop</span>
+      <output aria-label="Last action">{progress?.message ?? action}</output>
+      {late && !progress && <button type="button" onClick={() => {
+        setRows(old => old.slice(0, -1));
+        setLate(false);
+        setAction("Removed last sound");
+      }}>Undo</button>}
+    </footer>
   </main>;
 }
 

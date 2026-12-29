@@ -59,7 +59,7 @@ for (const kind of ["append", "hit", "clip"] as const) {
     const release = drag.release(away, source, structuredClone(f[kind]));
     expect(release).toEqual({
       kind: "place",
-      request: { project: source.project, sound: { root: 3, revision: 4, id: "sound-5" }, destination: f[kind].destination },
+      request: { project: source.project, sound: { root: 3, revision: 4, id: "sound-5", name: "Bell" }, destination: f[kind].destination },
     });
     expect(drag.dragging).toBe(false);
     expect(drag.preview).toBeNull();
@@ -146,8 +146,8 @@ test("lost capture, Escape or an interrupted project cannot revive on release", 
 });
 
 test("Escape silences and dismisses just the top layer, preserving a playing pick", () => {
-  const state = { preview: true, drag: true, menu: true, find: true, overlay: true, row: true, waiting: true };
-  for (const layer of ["drag", "menu", "find", "overlay", "row"] as const) {
+  const state = { preview: true, drag: true, menu: true, find: true, overlay: true, placement: true, row: true, waiting: true };
+  for (const layer of ["drag", "menu", "find", "overlay", "placement", "row"] as const) {
     expect(placementEscape(state)).toEqual({ stopPreview: true, dismiss: layer });
     state[layer] = false;
   }

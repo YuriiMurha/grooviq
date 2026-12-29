@@ -6,7 +6,7 @@ import type { ProjectStamp } from "../project/context";
 
 type Source = Readonly<{
   project: Readonly<ProjectStamp>;
-  sound: Readonly<{ root: number; revision: number; id: string }>;
+  sound: Readonly<{ root: number; revision: number; id: string; name?: string }>;
 }>;
 
 type Pointer = Point & { readonly pointerId: number };
@@ -74,9 +74,9 @@ export class PlacementDrag {
   constructor(pointer: Pointer, source: Source) {
     if (!Number.isFinite(pointer.x) || !Number.isFinite(pointer.y)) throw new RangeError("Invalid pointer origin");
     this.origin = { x: pointer.x, y: pointer.y, pointerId: pointer.pointerId };
-    const { root, revision, id } = source.sound;
+    const { root, revision, id, name } = source.sound;
     const { generation, replacements } = source.project;
-    this.source = { sound: { root, revision, id }, project: { generation, replacements } };
+    this.source = { sound: { root, revision, id, name }, project: { generation, replacements } };
   }
 
   get dragging() { return this.moved && !this.closed; }
@@ -118,12 +118,12 @@ export class PlacementDrag {
   }
 }
 
-const layers = ["drag", "menu", "find", "overlay", "row", "waiting"] as const;
+const layers = ["drag", "menu", "find", "overlay", "placement", "row", "waiting"] as const;
 type Layer = typeof layers[number];
 
 // Screen C rule 3. Silencing is independent of closing the top layer.
 // Keeping the waiting sound takes precedence over clearing the last layer.
-export function placementEscape(state: Readonly<Record<Layer | "preview", boolean>>) {
+export function placementEscape(state: Readonly<Record<Exclude<Layer, "placement"> | "preview", boolean> & { placement?: boolean }>) {
   const dismiss = layers.find(layer => state[layer] && !(layer === "waiting" && state.preview));
   return { stopPreview: state.preview, dismiss };
 }

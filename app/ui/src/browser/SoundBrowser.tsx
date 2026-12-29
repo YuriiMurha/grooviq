@@ -267,6 +267,7 @@ export function SoundBrowser({ model, narrow, density = "compact" }: {
     function escape(event: globalThis.KeyboardEvent) {
       if (event.key !== "Escape" || event.isComposing || event.repeat || event.defaultPrevented) return;
       if (narrow && expanded) close();
+      else if (model.cancelPlacement()) model.stop();
       else if (model.auditionPending) model.stop();
       else if (model.selected) model.clearSelection();
       else return;

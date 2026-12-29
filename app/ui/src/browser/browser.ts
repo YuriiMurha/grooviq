@@ -1,4 +1,5 @@
 import { Details } from "./details";
+import { placementProblem, sameProject } from "./placementFlow";
 import { copyDestination, type Placement } from "./placement";
 
 export const categories = ["All", "Drums", "Bass", "Loops", "Voices", "Effects"] as const;
@@ -53,11 +54,16 @@ export interface BrowserHost {
   waiting: (sound: Sound | null) => void;
   current: () => Placement["project"] | null;
   report: (message: string) => void;
+  // Release only this hint. The host may have displayed another action since.
+  progress?: (message: string) => () => void;
+  cancelPlacement?: (teardown?: boolean) => boolean;
   place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void>;
 }
 
 type PendingPlacement = {
   request: Placement;
+  name: string;
+  started: number;
   pick?: number;
   done: () => void;
 };
@@ -145,6 +151,7 @@ export class BrowserModel {
   get playing() { return !!this.voice; }
   get card() { return this.selected ?? this.voice; }
   private placements: PendingPlacement[] = [];
+  private finishProgress?: () => void;
   notice = "";
   private message = "";
   private failedPage?: number;
@@ -238,6 +245,8 @@ export class BrowserModel {
       this.connected = false;
       const retired = this.placements;
       this.placements = [];
+      if (retired.length) this.host.cancelPlacement?.(true);
+      this.finishProgress?.();
       for (const item of retired) item.done();
       unwatch();
       this.stop();
@@ -458,22 +467,9 @@ export class BrowserModel {
   }
 
   private refuse(reason: unknown) {
-    switch (reason) {
-      case "online": this.message = cloudNotice; break;
-      case "missing": this.message = "Reconnect the drive and refresh the folder."; break;
-      case "gone": this.message = "That sound is no longer there."; break;
-      case "busy": this.message = "A drive is busy. Try again in a moment."; break;
-      case "timeout": this.message = "That took too long. Try again."; break;
-      case "memoryFull": this.message = "Not enough memory. Let exports finish or remove unused sounds."; break;
-      case "unreadable": this.message = "This file can’t be read. Try another sound."; break;
-      case "queueFull": this.message = "Eight sounds are waiting. Try again when one finishes."; break;
-      case "unknownFolder":
-      case "stale": this.message = "This folder changed. Choose the sound again."; break;
-      case "projectChanged": this.message = "The project changed. Place the sound again."; break;
-      case "patternChanged": this.message = "The pattern changed. Pick a step again."; break;
-      case "trackChanged": this.message = "That track changed. Drop the sound again."; break;
-      default: this.message = "Couldn’t add this sound. Try again.";
-    }
+    const { message } = placementProblem(reason);
+    if (!message) return;
+    this.message = message;
     this.host.report(this.message);
     this.changed();
   }
@@ -505,9 +501,34 @@ export class BrowserModel {
       this.changed();
     }
     return new Promise<void>(done => {
-      this.placements.push({ request: item, pick: picked ? this.pick : undefined, done });
+      const name = soundName(sound.name ?? (picked ? this.selected?.name : undefined) ?? "");
+      this.placements.push({ request: item, name, started: performance.now(), pick: picked ? this.pick : undefined, done });
       if (this.placements.length === 1) void this.drain(this.placements);
     });
+  }
+
+  cancelPlacement() {
+    if (!this.placements.length || !this.host.cancelPlacement?.()) return false;
+    this.finishProgress?.();
+    return true;
+  }
+
+  private showProgress(item: PendingPlacement) {
+    if (!this.host.progress) return;
+    let hide: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const show = () => {
+      if (this.placements[0] !== item || !sameProject(this.host.current(), item.request.project)) return;
+      hide = this.host.progress?.(item.name ? "Adding " + item.name + "…" : "Adding sound…");
+    };
+    this.finishProgress = () => {
+      clearTimeout(timer);
+      this.finishProgress = undefined;
+      hide?.();
+    };
+    const remaining = item.started + 300 - performance.now();
+    if (remaining <= 0) show();
+    else timer = setTimeout(show, remaining);
   }
 
   // Only placements wait here. Unrelated project edits remain independent.
@@ -519,14 +540,17 @@ export class BrowserModel {
         // A description can finish while this request waits behind another.
         const detail = this.isSelected(sound) ? this.selectedDetail : this.details.get(sound);
         if (typeof detail === "string") throw detail;
+        this.showProgress(queue[0]);
         await this.host.place(sound, { project, destination });
         if (queue === this.placements && pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
         if (queue !== this.placements) return;
-        if (reason === "gone" && pick === this.pick && this.isSelected(sound)) this.clearSelection();
-        if (reason === "online" && pick === this.pick && this.isSelected(sound)) this.online = this.selected;
+        const { code } = placementProblem(reason);
+        if (code === "gone" && pick === this.pick && this.isSelected(sound)) this.clearSelection();
+        if (code === "online" && pick === this.pick && this.isSelected(sound)) this.online = this.selected;
         this.refuse(reason);
       } finally {
+        if (queue === this.placements) this.finishProgress?.();
         queue.shift();
         done();
       }

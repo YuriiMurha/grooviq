@@ -1,0 +1,185 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { registerAdjustment } from "../project/pending";
+import { placementFlow, placementProblem, placementRequest, type PlacementCommands, type PlacementSession } from "./placementFlow";
+
+afterEach(() => vi.useRealTimers());
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function fixture() {
+  const project = { generation: 7, replacements: 4 };
+  const sound = { root: 3, revision: "9007199254740993", id: "a".repeat(32) };
+  const input = {
+    project: { ...project }, sound,
+    destination: { kind: "hit" as const, pattern: { generation: 7, revision: 3, patternId: 23 }, step: 4 },
+  };
+  const receipt = { undo: { token: "7:1:42" } };
+  type Commands = PlacementCommands<typeof receipt>;
+  const commands = {
+    prepare: vi.fn<Commands["prepare"]>().mockResolvedValue(11),
+    commit: vi.fn<Commands["commit"]>().mockResolvedValue(receipt),
+    clear: vi.fn<Commands["clear"]>().mockResolvedValue(null),
+  };
+  const session = {
+    current: vi.fn(() => project),
+    settle: vi.fn(async () => true),
+    ordered: vi.fn(async (edit: () => Promise<void>) => edit()),
+    publish: vi.fn(),
+    recover: vi.fn(async () => {}),
+  } satisfies PlacementSession<typeof receipt>;
+  const flow = placementFlow(commands, session);
+  return { project, receipt, commands, session, input, flow };
+}
+
+test("all destinations keep IDs and full precision while excluding native paths and display fields", () => {
+  const { input } = fixture();
+  const sound = { ...input.sound, name: "Bell", folder: "Pack", path: "other.wav" };
+  const expected = { generation: 7, ...input.sound };
+  expect(placementRequest({ ...input, sound })).toEqual({ ...expected, destination: { kind: "hit", pattern: 23, step: 4 } });
+  expect(placementRequest({ ...input, sound, destination: { kind: "append" } })).toEqual({ ...expected, destination: { kind: "append" } });
+  expect(placementRequest({ ...input, sound, destination: { kind: "clip", stamp: { generation: 7, revision: 1 }, track: 42, startTick: 960 } }))
+    .toEqual({ ...expected, destination: { kind: "clip", track: 42, startTick: 960 } });
+});
+
+test("one page reset finishes before any preparation and cannot rebind the captured request", async () => {
+  const { flow, commands, session, input, receipt } = fixture();
+  const gate = deferred<void>();
+  commands.clear.mockReturnValueOnce(gate.promise);
+  const started = flow.start();
+  expect(flow.start()).toBe(started);
+  const pending = flow.submit(input);
+  const expected = placementRequest(input);
+  input.sound.id = "changed";
+  input.destination.step++;
+  input.project.generation++;
+  expect(commands.prepare).not.toHaveBeenCalled();
+  gate.resolve();
+  await pending;
+  expect(commands.clear).toHaveBeenCalledTimes(1);
+  expect(commands.prepare).toHaveBeenCalledExactlyOnceWith(expected);
+  expect(commands.commit).toHaveBeenCalledExactlyOnceWith(11);
+  expect(session.publish).toHaveBeenCalledExactlyOnceWith(receipt, { generation: 7, replacements: 4 }, false);
+});
+
+test("Escape during startup never prepares or cancels someone else's ticket", async () => {
+  const { flow, commands, input } = fixture();
+  const gate = deferred<void>();
+  commands.clear.mockReturnValueOnce(gate.promise);
+  const pending = flow.submit(input);
+  expect(flow.cancelPlacement()).toBe(true);
+  gate.resolve();
+  await expect(pending).rejects.toBe("cancelled");
+  expect(commands.prepare).not.toHaveBeenCalled();
+  expect(commands.clear).toHaveBeenCalledTimes(1);
+});
+
+test("Escape while preparing waits for the page-wide clear and retires a late ticket by ID", async () => {
+  const { flow, commands, input, session } = fixture();
+  const slow = deferred<number>();
+  const gate = deferred<void>();
+  await flow.start();
+  commands.clear.mockReturnValueOnce(gate.promise);
+  commands.prepare.mockReturnValueOnce(slow.promise);
+  const pending = flow.submit(input);
+  await Promise.resolve();
+  expect(flow.cancelPlacement()).toBe(true);
+  expect(commands.clear.mock.calls).toEqual([[undefined], [undefined]]);
+  slow.resolve(27);
+  await expect(flow.submit(input)).rejects.toBe("busy");
+  gate.resolve();
+  await expect(pending).rejects.toBe("cancelled");
+  expect(commands.clear.mock.calls.at(-1)).toEqual([27]);
+  expect(session.ordered).not.toHaveBeenCalled();
+  await flow.submit(input);
+  expect(commands.commit).toHaveBeenCalledExactlyOnceWith(11);
+});
+
+test("the project queue stays free while decoding, then settles the last control before publication", async () => {
+  const { flow, commands, input, session } = fixture();
+  const slow = deferred<number>();
+  commands.prepare.mockReturnValueOnce(slow.promise);
+  const finish = vi.fn();
+  const unregister = registerAdjustment(finish, () => false);
+  try {
+    const pending = flow.submit(input);
+    await Promise.resolve();
+    expect(session.ordered).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+    slow.resolve(9);
+    await pending;
+    expect(finish).toHaveBeenCalledBefore(session.settle);
+    expect(session.settle).toHaveBeenCalledBefore(session.ordered);
+    expect(commands.commit).toHaveBeenCalledExactlyOnceWith(9);
+  } finally { unregister(); }
+});
+
+for (const cause of ["escape", "replacement", "refused"] as const) {
+  test(cause + " before queue admission releases only the prepared ticket", async () => {
+    const { flow, commands, project, input, session } = fixture();
+    session.settle.mockImplementationOnce(async () => {
+      if (cause === "escape") flow.cancelPlacement();
+      if (cause === "replacement") project.replacements++;
+      return cause !== "refused";
+    });
+    await expect(flow.submit(input)).rejects.toBe(cause === "refused" ? "unsettled" : "cancelled");
+    expect(commands.clear.mock.calls).toEqual([[undefined], [11]]);
+    expect(commands.commit).not.toHaveBeenCalled();
+    expect(session.ordered).not.toHaveBeenCalled();
+  });
+}
+
+test("a replacement inside the queue cannot receive the held edit", async () => {
+  const { flow, commands, project, input, session } = fixture();
+  session.ordered.mockImplementationOnce(async edit => { project.generation++; await edit(); });
+  await expect(flow.submit(input)).rejects.toBe("cancelled");
+  expect(commands.commit).not.toHaveBeenCalled();
+  expect(commands.clear).toHaveBeenLastCalledWith(11);
+});
+
+test("Escape after send never clears the edit, and publication carries its Undo and late-arrival signal", async () => {
+  const { flow, commands, project, input, session, receipt } = fixture();
+  commands.commit.mockImplementationOnce(async () => {
+    expect(flow.cancelPlacement()).toBe(true);
+    return receipt;
+  });
+  await flow.submit(input);
+  expect(commands.commit).toHaveBeenCalledTimes(1);
+  expect(commands.clear).toHaveBeenCalledTimes(1);
+  expect(session.publish).toHaveBeenCalledExactlyOnceWith(receipt, project, true);
+  expect(flow.cancelPlacement()).toBe(false);
+});
+
+test("a replaced project cannot adopt a late commit or retry it", async () => {
+  const { flow, commands, project, input, session, receipt } = fixture();
+  commands.commit.mockImplementationOnce(async () => { project.replacements++; return receipt; });
+  await expect(flow.submit(input)).rejects.toBe("cancelled");
+  expect(session.publish).not.toHaveBeenCalled();
+  expect(commands.commit).toHaveBeenCalledTimes(1);
+});
+
+test("a lost commit reply triggers one refresh and no second edit", async () => {
+  const { flow, commands, project, input, session } = fixture();
+  commands.commit.mockRejectedValueOnce(new Error("lost reply"));
+  await expect(flow.submit(input)).rejects.toBe("uncertain");
+  expect(session.recover).toHaveBeenCalledExactlyOnceWith(project);
+  expect(session.publish).not.toHaveBeenCalled();
+  expect(commands.commit).toHaveBeenCalledTimes(1);
+});
+
+test("native rejections keep their identity and never cause a retry", async () => {
+  const { flow, commands, input, session } = fixture();
+  commands.prepare.mockRejectedValueOnce({ kind: "library", reason: "stale" });
+  await expect(flow.submit(input)).rejects.toBe("stale");
+  const expired = { kind: "expired" };
+  commands.commit.mockRejectedValueOnce(expired);
+  await expect(flow.submit(input)).rejects.toBe(expired);
+  expect(session.recover).not.toHaveBeenCalled();
+  expect(placementProblem({ kind: "library", reason: "busy" }).code).toBe("busy");
+  expect(placementProblem({ kind: "driveUnresponsive" }).code).toBe("driveUnresponsive");
+  expect(placementProblem({ kind: "cancelled" }).code).toBe("cancelled");
+});

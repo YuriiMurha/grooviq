@@ -9,6 +9,9 @@ export interface PlacementPort {
   current: () => ProjectStamp | null;
   waiting: (sound: Sound | null) => void;
   report: (message: string) => void;
+  progress?: BrowserHost["progress"];
+  start?: () => Promise<boolean>;
+  cancelPlacement?: BrowserHost["cancelPlacement"];
   // The project queue must recheck the captured stamp when the edit runs.
   submit: (request: {
     project: ProjectStamp;
@@ -21,6 +24,12 @@ export function placementHost(port: PlacementPort, library = nativeLibrary()): B
   const waiting = settledWaiting<Sound>(port.waiting);
   return {
     ...library,
+    watch(update) {
+      void port.start?.();
+      return library.watch(update);
+    },
+    progress: port.progress,
+    cancelPlacement: port.cancelPlacement,
     waiting: waiting.waiting,
     current: () => port.current(),
     report: message => port.report(message),
