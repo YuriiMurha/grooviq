@@ -41,6 +41,7 @@ export function useSession(onError: (message: string) => void) {
 
   const adopt = useCallback((view: ProjectView, readback = false) => {
     const prev = latest.current;
+    if (prev.view === view) return;
     // A late reply about a project that was replaced since: the open one is drawn, not it.
     if (prev.view && (view.generation < prev.view.generation ||
       (view.generation === prev.view.generation && view.patternRevision < prev.view.patternRevision))) return;

@@ -3,7 +3,10 @@ const step = ". Click to add a hit, right-click to clear it, drag up or down to 
 
 /** Keep the operation and its modifiers visible when the full explanation won't fit. */
 export function compactHint(text: string, name: string, rackControl: string) {
-  if (rackControl) return { narrow: rackControl + ". Drag or use ↑↓. Double-click to reset." };
+  if (rackControl) return {
+    short: rackControl + ". Drag up or down or use the arrow keys. Double-click to reset.",
+    narrow: rackControl + ". Drag or ↑↓. Double-click resets.",
+  };
   if (text.endsWith(gestures)) {
     const subject = name ? name + ". " : "";
     return {

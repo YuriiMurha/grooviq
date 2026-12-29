@@ -37,7 +37,7 @@ import {
 } from "./audio";
 import { AudioReplay } from "./toast/audioReplay";
 import { HintBar } from "./hint/HintBar";
-import { RecordingEnd } from "./hint/recordingEnd";
+import { RecordingEnd, RecordPresses } from "./hint/recordingEnd";
 import { MeterHistory, type MeterContext } from "./meter/history";
 import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
@@ -225,18 +225,17 @@ export function App() {
   const { latest: accepted, undoLine } = session;
   const { stamp } = session.context;
   const [recordingEnd] = useState(() => new RecordingEnd());
+  const [recordPresses] = useState(() => new RecordPresses());
   const toggleRecord = useCallback(() => {
-    if (isProjectReplacementPending()) return;
     const origin = stamp();
-    // Save and other transitions can be ahead of us. Resolve the toggle only
-    // when it reaches the front, then recheck the project after any wait.
-    void runCommand(async () => {
-      const on = !accepted.current.view?.recording;
+    void recordPresses.toggle(origin, recording, on => runCommand(async () => {
       if (on) await recordingEnd.waitForSent();
+      const current = accepted.current.view;
       if (isProjectReplacementPending() || projectGeneration() !== origin.replacements ||
-          accepted.current.view?.generation !== origin.generation) {
+          current?.generation !== origin.generation) {
         throw new Error("The project changed. Check recording in the current project.");
       }
+      if (current.recording === on) return current;
       const view = await recordSet(on);
       if (view.recording) return view;
       try {
@@ -245,8 +244,8 @@ export function App() {
         toast(errorText(error), true);
         return undoLine.withoutHead(view);
       }
-    });
-  }, [accepted, recordingEnd, runCommand, stamp, toast, undoLine]);
+    }));
+  }, [accepted, recording, recordingEnd, recordPresses, runCommand, stamp, toast, undoLine]);
   // Recording switched itself off (the pattern is full): say what was lost, show it off.
   useEffect(() => {
     const listening = onRecordingStopped((s) => {

@@ -1,3 +1,4 @@
+import { openPatterns } from "./patternHelpers";
 import type { Page } from "@playwright/test";
 import { clickCell, expect, project, soundsFor, test } from "./fixture";
 
@@ -99,6 +100,7 @@ test("Open clears the previous project's history during and after replacement", 
     await app.getByRole("button", { name: /Don.t save/i }).click();
     await expect.poll(async () => (await mock.view()).path).toBe("/qa/other.grooviq");
     await expect(button).toBeDisabled();
+    await expect(app.locator(".undo-action")).toBeEmpty();
   } finally { await mock.eval("m => m.releaseReply('project_open')"); }
   await expect(app.getByRole("slider", { name: "Snare volume" })).toBeVisible();
   await expect(button).toBeDisabled();
@@ -234,6 +236,78 @@ test("rack gesture help fits while the preceding action remains visible at 640 p
     await app.getByRole("slider", { name, exact: true }).hover();
     await expectHintFits(app, 640);
   }
+});
+
+test.describe("long rack labels", () => {
+  const name = "Electric Piano Pad";
+  test.use({ seed: { project: project([name]), files: soundsFor([name]) } });
+  test("volume and pan help fit beside a long action at 900 and 640 px", async ({ app }) => {
+    await clickCell(app, 0, 4);
+    for (const [width, height] of [[900, 560], [640, 400]]) {
+      await app.setViewportSize({ width, height });
+      for (const control of ["volume", "pan"]) {
+        await app.getByRole("slider", { name: name + " " + control, exact: true }).hover();
+        await expectHintFits(app, width);
+      }
+    }
+  });
+});
+
+for (const active of [false, true]) {
+  test(`Record keeps its intent while Save settles outside the queue, active=${active}`, async ({ app, mock }) => {
+    const record = app.getByRole("button", { name: "Record", exact: true });
+    if (active) {
+      await record.click();
+      await expect(record).toHaveAttribute("aria-pressed", "true");
+    }
+    const lists = (await mock.calls("pattern_list")).length;
+    await mock.eval("m => { m.queueDialog('/qa/settle.grooviq'); m.holdCommand('pattern_list'); }");
+    try {
+      await app.keyboard.press("ControlOrMeta+s");
+      await expect.poll(async () => (await mock.calls("pattern_list")).length).toBeGreaterThan(lists);
+      await record.click();
+      expect.soft((await mock.calls("record_set")).length).toBe(Number(active));
+    } finally { await mock.eval("m => m.releaseCommand('pattern_list')"); }
+    await expect.poll(async () => (await mock.view()).path).toBe("/qa/settle.grooviq");
+    await expect(record).toHaveAttribute("aria-pressed", String(!active));
+    expect((await mock.view()).recording).toBe(!active);
+    // Save itself disarms an existing take. A pending stop must not rearm it.
+    expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true]);
+  });
+}
+
+test("a Record press waiting for New cannot start in either project", async ({ app, mock }) => {
+  const original = (await mock.view()).generation;
+  const lists = (await mock.calls("pattern_list")).length;
+  await mock.eval("m => m.holdCommand('pattern_list')");
+  try {
+    await app.keyboard.press("ControlOrMeta+n");
+    await expect.poll(async () => (await mock.calls("pattern_list")).length).toBeGreaterThan(lists);
+    await app.getByRole("button", { name: "Record", exact: true }).click();
+  } finally { await mock.eval("m => m.releaseCommand('pattern_list')"); }
+  await expect.poll(async () => (await mock.view()).generation).toBeGreaterThan(original);
+  await expect(app.getByRole("slider", { name: "Kick volume", exact: true })).toHaveCount(0);
+  expect(await mock.calls("record_set")).toHaveLength(0);
+  expect((await mock.view()).recording).toBe(false);
+});
+
+test.describe("record during pattern selection", () => {
+  const patterns = [beat.pattern, { ...beat.pattern, id: 2, name: "Bridge" }];
+  test.use({ seed: { project: { ...beat, patterns, nextId: 3 }, files: soundsFor(["Kick"]) } });
+  test("Record waits for selection to settle before starting the take", async ({ app, mock }) => {
+    const list = await openPatterns(app);
+    // Select already has the bank, so the first native call is the settle edit.
+    await mock.eval("m => { m.holdCommand('pattern_list'); m.holdCommand('pattern_edit'); }");
+    try {
+      await list.getByRole("button", { name: "Bridge", exact: true }).click();
+      await expect.poll(async () => (await mock.calls("pattern_edit")).length).toBe(1);
+      await app.getByRole("button", { name: "Record", exact: true }).click();
+      expect.soft(await mock.calls("record_set")).toHaveLength(0);
+    } finally { await mock.eval("m => { m.releaseCommand('pattern_edit'); m.releaseCommand('pattern_list'); }"); }
+    await expect.poll(() => mock.eval("m => m.view().pattern.id")).toBe(2);
+    await expect.poll(async () => (await mock.view()).recording).toBe(true);
+    expect((await mock.calls("record_set")).map(c => c.args.on)).toEqual([true]);
+  });
 });
 
 test("Record pressed during Save waits for the save and starts once", async ({ app, mock }) => {
