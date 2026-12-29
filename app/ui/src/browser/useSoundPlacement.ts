@@ -26,7 +26,7 @@ function describeClip(destination: { startTick: number; trackName?: string }, { 
   const view = session.view;
   if (!view) return "";
   const { bar, beat } = clipPosition(destination.startTick, view.timeSignature);
-  return (destination.trackName ? " to " + destination.trackName : "") + " at bar " + bar + ", beat " + beat;
+  return " at bar " + bar + ", beat " + beat + (destination.trackName ? " on " + destination.trackName : "");
 }
 
 function bind(

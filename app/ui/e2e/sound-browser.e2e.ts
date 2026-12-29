@@ -161,7 +161,7 @@ test.describe("known sound duration", () => {
     const shown = await pixels();
     expect(shown[0]).toEqual(before[0]);
     expect(shown[2]).toEqual(before[2]);
-    await expect(app.locator(".sound-action")).toContainText("to Room");
+    await expect(app.locator(".sound-action")).toContainText("at bar 1, beat 2 on Room");
     await app.mouse.up();
     await app.waitForFunction(() => (window as unknown as Host).probe.preparing);
     const selection = playlist.getByRole("button", { name: /^Selected playlist clip:/ });
@@ -193,14 +193,23 @@ test.describe("full Playlist", () => {
     await app.mouse.down();
     await app.mouse.move(box.x + 60, box.y + 32, { steps: 8 });
     const line = app.locator(".sound-action");
-    await expect(line).toContainText("to Row 1");
+    await expect(line).toContainText("on Row 1");
     await app.evaluate(() => (window as unknown as Host).probe.release?.());
-    await expect(line).toContainText("No room");
+    await expect(line).toContainText("256 tracks");
     const reason = await line.locator(".sound-message").innerText();
     await app.mouse.up();
     await expect(app.getByRole("status").filter({ hasText: reason })).toHaveCount(1);
     expect(await app.evaluate(() => (window as unknown as Host).probe.preparing)).toBe(false);
     expect(await mock.calls("audio_import")).toHaveLength(0);
+
+    // A second drop past the occupied span must replace the refusal.
+    await app.getByRole("option", { name: /Bell/ }).hover();
+    await app.mouse.down();
+    await app.mouse.move(box.x + 390, box.y + 32, { steps: 8 });
+    await expect(line).toContainText("on Row 1");
+    await app.mouse.up();
+    await expect(line).toContainText("Added Bell");
+    await expect(line).not.toContainText(reason);
   });
 });
 

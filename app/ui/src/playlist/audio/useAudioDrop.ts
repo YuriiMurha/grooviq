@@ -60,8 +60,8 @@ export function useAudioDrop(options: Options) {
           ? audioDropPreview(hit.destination, surface.snapshot.tracks, lanes, surface.view.tickWidth, bpm, name, seconds)
           : null;
         showPreview(preview?.clip ?? null);
-        if (preview?.reason === "songEnd") return { reason: "This sound extends past the end of the song. Drop it earlier." };
-        if (preview?.reason === "trackLimit") return { reason: "No room on this track or below. Try another track or time." };
+        if (preview?.reason === "songEnd") return { reason: "The sound extends past the end of the Playlist. Drop it earlier." };
+        if (preview?.reason === "trackLimit") return { reason: "The Playlist already has 256 tracks. Drop the sound on a free track or at a different time." };
         if (!surface || !preview?.clip) return;
         const row = preview.clip.trackIndex;
         const track = surface.snapshot.tracks[row];

@@ -131,7 +131,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       const result = drag.release(point(e), source(), target);
       // A duration can arrive after the last frame and before pointerup.
       const reason = result?.kind === "place" && target?.destination.kind === "clip"
-        ? shown?.clip?.reason ?? preview(target)?.reason : undefined;
+        ? preview(target)?.reason : undefined;
       stop();
       if (reason) model.host.report({ kind: "refused", text: reason });
       else if (result?.kind === "place") void model.place(result.request);
