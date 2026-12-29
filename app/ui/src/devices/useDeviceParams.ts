@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { channelParamLive } from "../api/notes";
-import { decideSampler, requestSampler, type SamplerAction, type SamplerReply, type SamplerRequest, type SamplerTarget } from "../api/sampler";
+import { analyseSampler, decideSampler, requestSampler, type SamplerAction, type SamplerReply, type SamplerRequest, type SamplerTarget } from "../api/sampler";
 import type { Edit } from "../api/project";
 import { registerGestureCancellation } from "../project/pending";
 import { useProject } from "../project/context";
@@ -9,7 +9,13 @@ import { DEAD_GESTURE, DEAD_GROUP, ParamGestures, type Gesture, type GestureGrou
 import { editorSink, trimSink, type GuardedEdit, type GuardedTrim } from "./paramSink";
 
 type SamplerCommand = Extract<SamplerRequest, { kind: "view" | "peaks" | "apply" }>
+  | { kind: "analyse"; target: SamplerTarget; signal: AbortSignal }
   | { kind: "edit"; target: SamplerTarget; action: SamplerAction };
+
+export function useSamplerTiming() {
+  const { view } = useProject();
+  return JSON.stringify([view?.bpm, view?.timeSignature, view?.key]);
+}
 
 /** Recheck the editor at queue execution. Once sent, the project still owns the
  * accepted view even if the person closes the window during the round trip. */
@@ -28,8 +34,9 @@ export function useSamplerCommands(channel: number) {
         now.generation === origin.generation && now.replacements === origin.replacements;
     };
     if (!current() || (request.kind === "view" ? request.channel : request.target.channel) !== channel) return null;
-    if (request.kind === "view" || request.kind === "peaks") {
-      const reply = await requestSampler(request);
+    if (request.kind === "view" || request.kind === "peaks" || request.kind === "analyse") {
+      const reply = request.kind === "analyse"
+        ? await analyseSampler(request.target, false, request.signal) : await requestSampler(request);
       return current() ? reply : null;
     }
     if (isProjectReplacing()) return null;

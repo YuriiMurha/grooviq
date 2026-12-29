@@ -125,7 +125,26 @@
   background: var(--warn);
   clip-path: polygon(0 0, 100% 0, 100% 46%, 2px 65%, 2px 100%, 0 100%);
 }
-.block-surface .wmark { z-index: 2; }
+.block-suggestion {
+  position: absolute;
+  inset-block: 0;
+  width: 14px;
+  margin-left: -7px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  z-index: 2;
+}
+.block-suggestion::before {
+  content: "";
+  position: absolute;
+  inset: 1px auto 0 6px;
+  border-left: 2px dashed var(--text);
+  filter: drop-shadow(1px 0 var(--well));
+}
+.block-suggestion:hover::before, .block-suggestion:focus-visible::before { border-left-style: solid; }
+.block-surface .wmark { z-index: 3; }
 .block-surface .wmark[aria-disabled=true] { cursor: default; }
 .block-keys button:focus-visible { outline: 2px solid var(--well); outline-offset: -4px; }
 

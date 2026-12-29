@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { Slider } from "../../kit/Slider";
+import type { SamplerSuggestions } from "../../api/generated/contract";
+import { useCuts } from "./useCuts";
 import type { useSamplerCommands } from "../useDeviceParams";
 import { subscribeThemeChange } from "../../theme/changes";
 import { useBoxSize } from "../controls/gesture";
@@ -21,6 +23,8 @@ interface Props {
   beats: number;
   unit: number;
   peaks: Float32Array;
+  suggestions?: SamplerSuggestions | null;
+  onError: (message: string) => void;
 }
 
 const seconds = (frames: number, rate: number) => (frames / rate).toFixed(3) + " s";
@@ -97,9 +101,10 @@ const SliceHit = memo(function SliceHit({ slice, left, top, width, height, selec
   </button>;
 });
 
-export function SliceBlocks({ channel, command, name, sound, controls, beats, unit, peaks }: Props) {
+export function SliceBlocks({ channel, command, name, sound, controls, beats, unit, peaks, suggestions, onError }: Props) {
   const { frames, rate, slices } = sound;
   const { reverse } = controls.region;
+  const cuts = useCuts(sound, channel, command, onError, !!controls.busy);
   const surface = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const colors = useRef<ReturnType<typeof blockColors> | null>(null);
@@ -180,7 +185,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         <i className="block-flag" key={b.slice.id} style={{ left: b.left }} />)}
     </div>
   ), [ticks, w, blocks, view.start]);
-  const hits = useMemo(() => blocks.map(({ slice, left, right, top, height }) =>
+  const sliceHits = useMemo(() => blocks.map(({ slice, left, right, top, height }) =>
     <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height}
       selected={selected.id === slice.id} reverse={reverse} pick={pick} />), [blocks, selected.id, reverse, pick]);
   return <section className="slice-blocks" aria-label="Blocks">
@@ -206,8 +211,16 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         aria-label={name + " slices"} data-hint="Select a slice with the arrow keys. Pinch or Ctrl/Cmd-scroll to zoom."
         onKeyDown={key}>
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
-        <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls} />
-        {hits}
+        <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls} busy={cuts.busy} />
+        {suggestions?.hits.map(({ frame }) => {
+          const x = position(frame / frames);
+          if (x < 0 || x >= 1 || slices.some(s => s.start === frame)) return null;
+          return <button key={frame} type="button" className="block-suggestion" style={{ left: x * w }}
+            aria-label={"Cut at " + seconds(frame, rate)} aria-disabled={cuts.busy}
+            data-hint="Cut at this hit. The other dashed marks stay suggestions."
+            onClick={e => { e.currentTarget.focus(); cuts.act({ type: "cut", frame }); }} />;
+        })}
+        {sliceHits}
       </div>
       <Slider className="block-scroll" min={0} max={frames - span} value={view.start}
         aria-label="Scroll waveform" disabled={zoom === 1} aria-valuetext={seconds(view.start, rate)}
@@ -219,5 +232,6 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
       <span>{pitch(selected.cents)}</span>{selected.reverse !== reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
     </div>
     <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} reverse={reverse} />
+    {cuts.question}
   </section>;
 }
