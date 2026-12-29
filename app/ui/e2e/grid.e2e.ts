@@ -364,6 +364,89 @@ test.describe("keyboard velocity", () => {
     expect(await mock.calls("project_edit")).toHaveLength(2);
   });
 
+  for (const move of ["ArrowRight", "click"]) {
+    test("stores a held step before " + move, async ({ app, mock }) => {
+      await hold(app);
+      if (move === "click") await clickCell(app, 0, 1);
+      else await app.keyboard.press("ArrowRight");
+      await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.6);
+      await app.keyboard.up("ArrowDown");
+      await app.clock.runFor(500);
+      const edits = (await mock.calls("project_edit")).map(c => c.args.edit);
+      expect(edits).toEqual([
+        { kind: "setStepVelocity", channel: 1, step: 0, velocity: 0.6 },
+        ...(move === "click" ? [{ kind: "toggleStep", channel: 1, step: 1 }] : []),
+      ]);
+    });
+  }
+
+  test.describe("a disappearing row", () => {
+    test.use({ seed: { project: project(["Kick", "Hat"], { 1: [0] }), files: soundsFor(["Kick", "Hat"]) } });
+
+    test("removing the focused channel retires the held velocity", async ({ app, mock }) => {
+      await hold(app);
+      await expect(status(app)).toContainText("60%");
+      // An outside edit publishes notes-changed without blurring the canvas.
+      await app.evaluate(async () => {
+        const { invoke } = (window as unknown as {
+          __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> };
+        }).__TAURI_INTERNALS__;
+        await invoke("project_edit", { generation: 0, edit: { kind: "removeChannel", channel: 1 } });
+      });
+      await expect(status(app)).toContainText("Hat, step 1, off");
+      await app.keyboard.up("ArrowDown");
+      await app.clock.runFor(500);
+      expect((await mock.calls("project_edit")).map(c => c.args.edit)).toEqual([{ kind: "removeChannel", channel: 1 }]);
+      const at = await gridCells(app);
+      const [first, empty] = await pixelsAt(app, grid(app), [at(0, 0), at(0, 1)]);
+      expect(colourDistance(first, empty)).toBeLessThan(10);
+    });
+  });
+
+  test("the keyboard preview takes over a drag waiting for its reply", async ({ app, mock }) => {
+    const canvas = grid(app);
+    const cell = (await gridCells(app))(0, 0);
+    const box = (await canvas.boundingBox())!;
+    const sample = async () => (await pixelsAt(app, canvas, [{ x: cell.x, y: cell.top + 0.6 * (cell.bottom - cell.top) }]))[0];
+    const lit = await sample();
+    await mock.eval("m => m.holdCommand('project_edit')");
+    try {
+      await app.mouse.move(box.x + cell.x, box.y + cell.y);
+      await app.mouse.down();
+      await app.mouse.move(box.x + cell.x, box.y + cell.y + 50);
+      await app.mouse.up();
+      await app.clock.runFor(32);
+      await expect.poll(async () => colourDistance(await sample(), lit)).toBeGreaterThan(100);
+      await hold(app, "ArrowUp");
+      await expect(status(app)).toContainText("50%");
+      await expect.poll(async () => colourDistance(await sample(), lit)).toBeLessThan(10);
+      await app.keyboard.up("ArrowUp");
+    } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.5);
+  });
+
+  test("an older reply cannot clear the second paused velocity", async ({ app, mock }) => {
+    await mock.eval("m => m.holdCommand('project_edit')");
+    try {
+      await hold(app);
+      await app.clock.runFor(300);
+      await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(1);
+      await app.keyboard.down("Alt");
+      await app.keyboard.down("ArrowDown");
+      await app.keyboard.up("Alt");
+      await app.clock.runFor(300);
+      // The first command already holds its promise. Block its successor separately.
+      await mock.eval("m => { m.releaseCommand('project_edit'); m.holdCommand('project_edit'); }");
+      await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(2);
+      await app.clock.runFor(64);
+      expect((await mock.view()).pattern.cells["1"][0]).toBe(0.6);
+      await expect(status(app)).toContainText("50%");
+    } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
+    await app.keyboard.up("ArrowDown");
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).toBe(0.5);
+    expect(await mock.calls("project_edit")).toHaveLength(2);
+  });
+
   for (const action of ["Undo", "Save", "switch pattern"]) {
     test("commits before " + action, async ({ app, mock }) => {
       await hold(app);

@@ -113,6 +113,7 @@ interface Press {
 
 /** What the draw loop reads; React keeps it current without restarting the loop. */
 interface Scene extends PlayedRows {
+  keyOverride: Override | null;
   inks: number[];
   layout: GridLayout;
   focus: Cell | null;
@@ -174,11 +175,6 @@ export function StepGrid({
   const shown = keyValue && keyValue.channel === focusedChannel?.id && !focusedChannel.roll &&
     keyValue.row === focusCell.row && keyValue.step === focusCell.step && keyValue.origin.patternId === pattern.id &&
     keyValue.origin.generation === projectView?.generation ? keyValue : null;
-  const keyOverride = useRef<Override | null>(null);
-  useLayoutEffect(() => {
-    keyOverride.current = shown;
-    markDirty();
-  }, [shown, markDirty]);
   // Set once a velocity edit is applied: the next view holds the value, so the override goes.
   const settled = useRef(false);
   const press = useRef<Press | null>(null);
@@ -204,6 +200,7 @@ export function StepGrid({
       settled.current = false;
     }
     scene.current = {
+      keyOverride: shown,
       cells: channels.map((c) => pattern.cells[c.id] ?? []),
       roll: channels.map((c, i) => (c.roll ? rollInstances(layout, i, notes, c.id, c.color, focusRow === i) : null)),
       silent: silentRows(channels),
@@ -216,7 +213,7 @@ export function StepGrid({
       sampleRate,
     };
     markDirty();
-  }, [channels, pattern, notes, layout, focusRow, focusStep, bpm, sampleRate, playMode, markDirty]);
+  }, [channels, pattern, notes, layout, focusRow, focusStep, bpm, sampleRate, playMode, shown, markDirty]);
 
   useEffect(() => {
     if (!reveal.current || !hasFocus) return;
@@ -328,12 +325,14 @@ export function StepGrid({
       const p = palette.current;
       if (!s || !r || !p) return false;
       if (changed) {
-        const o = override.current ?? keyOverride.current;
-        const shownCells = o
+        const drag = override.current;
+        const key = s.keyOverride;
+        const shownCells = drag || key
           ? s.cells.map((row, i) => {
-              if (i !== o.row) return row;
+              if (i !== drag?.row && i !== key?.row) return row;
               const copy = row.slice();
-              copy[o.step] = o.velocity;
+              if (drag?.row === i) copy[drag.step] = drag.velocity;
+              if (key?.row === i) copy[key.step] = key.velocity;
               return copy;
             })
           : s.cells;
@@ -451,10 +450,9 @@ export function StepGrid({
   };
 
   useEffect(() => registerGestureCancellation(() => {
-    keys.cancel();
     if (!press.current && !override.current) return;
     press.current = null; override.current = null; markDirty();
-  }), [keys, markDirty]);
+  }), [markDirty]);
 
   useLayoutEffect(() => {
     keys.cancel();
@@ -488,7 +486,9 @@ export function StepGrid({
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
       if (!ch || value === null || press.current || isProjectReplacing()) return;
-      const current = keys.current(e.key, shown?.velocity ?? value);
+      const drag = override.current;
+      const base = drag?.row === focusCell.row && drag.step === focusCell.step ? drag.velocity : value;
+      const current = keys.current(e.key, shown?.velocity ?? base);
       const velocity = round2(clamp01(current + (e.key === "ArrowUp" ? VELOCITY_KEY_STEP : -VELOCITY_KEY_STEP)));
       // A repeat at the limit still arms the pause for an unfinished change.
       if (velocity === current && !(e.repeat && preview)) return;
