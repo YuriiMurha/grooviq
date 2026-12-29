@@ -126,60 +126,12 @@ fn valid_spans(source: &[u64], dest: &[u64]) -> bool {
     })
 }
 
-fn map(frame: u64, source: &[u64], dest: &[u64]) -> u64 {
-    match source.binary_search(&frame) {
-        Ok(i) => dest[i],
-        Err(i) => {
-            let len = source[i] - source[i - 1];
-            dest[i - 1] + ((frame - source[i - 1]) * (dest[i] - dest[i - 1]) + len / 2) / len
-        }
-    }
-}
-
 struct Geometry {
     rate: u32,
     source: Vec<u64>,
     dest: Vec<u64>,
     trim: Range<u64>,
-    hits: Vec<u64>,
-}
-
-impl Geometry {
-    fn sections(&self, plan: &RenderPlan) -> Vec<Section> {
-        let mut cuts = self.source.clone();
-        let drums = plan.mode == WarpMode::Drums;
-        if drums {
-            cuts.extend_from_slice(&self.hits);
-            cuts.sort_unstable();
-            cuts.dedup();
-        }
-        let mut sections: Vec<Section> = Vec::new();
-        for pair in cuts.windows(2) {
-            let i = self.source.partition_point(|&f| f <= pair[0]) - 1;
-            let at = |f| map(f, &self.source, &self.dest) as usize;
-            // A protected hit splits an already validated interval. Both pieces
-            // inherit its speed even when rounding gives one a half-frame less.
-            let section = Section {
-                source: pair[0] as usize..pair[1] as usize,
-                dest: at(pair[0])..at(pair[1]),
-                cents: plan.cents[i],
-                tempo: (self.source[i + 1] - self.source[i]) as f64
-                    / (self.dest[i + 1] - self.dest[i]) as f64,
-            };
-            let protected = drums && self.hits.binary_search(&pair[0]).is_ok();
-            if let Some(last) = sections.last_mut()
-                && !protected
-                && last.cents == section.cents
-                && last.tempo == section.tempo
-            {
-                last.source.end = section.source.end;
-                last.dest.end = section.dest.end;
-            } else {
-                sections.push(section);
-            }
-        }
-        sections
-    }
+    sections: Vec<Section>,
 }
 
 impl RenderPlan {
@@ -208,9 +160,10 @@ impl RenderPlan {
             || !valid_spans(&self.source, &self.destination)
             || self.trim.is_empty()
             || self.trim.end > n
-            || self.hits.len() > 63
-            || self.hits.iter().any(|&h| h == 0 || h >= n)
-            || !self.hits.is_sorted_by(|a, b| a < b)
+            || self.mode == WarpMode::Drums
+                && (self.hits.len() > 63
+                    || self.hits.iter().any(|&h| h >= n)
+                    || !self.hits.is_sorted())
         {
             return Err(RenderError::InvalidPlan);
         }
@@ -222,44 +175,69 @@ impl RenderPlan {
         let convert =
             |f: u64| (f * u64::from(rate) + u64::from(input.rate) / 2) / u64::from(input.rate);
         let source: Vec<_> = self.source.iter().copied().map(convert).collect();
-        let mut dest = vec![0];
-        let mut end = 0.;
-        for (pair, &cents) in self.destination.windows(2).zip(&self.cents) {
-            let ratio = match self.mode {
-                WarpMode::Tape => pitch(cents),
-                WarpMode::Music | WarpMode::Drums => 1.,
-            };
-            end += (pair[1] - pair[0]) as f64 / ratio;
-            dest.push((end * f64::from(rate) / f64::from(input.rate)).round() as u64);
-        }
-        if !valid_spans(&source, &dest) || dest.last().unwrap() > &(u64::from(rate) * 600) {
+        let dest: Vec<_> = self.destination.iter().copied().map(convert).collect();
+        if !source.is_sorted_by(|a, b| a < b) || !dest.is_sorted_by(|a, b| a < b) {
             return Err(RenderError::InvalidPlan);
         }
-        let project = |f| map(convert(f), &source, &dest);
+        // Map in the original interval, rounding only the final output frame.
+        let project = |f: u64| {
+            let i = self.source.partition_point(|&x| x < f).max(1);
+            let len = self.source[i] - self.source[i - 1];
+            let pos = self.destination[i - 1] * len
+                + (f - self.source[i - 1]) * (self.destination[i] - self.destination[i - 1]);
+            let den = u128::from(len) * u128::from(input.rate);
+            ((u128::from(pos) * u128::from(rate) + den / 2) / den) as u64
+        };
         let trim = project(self.trim.start)..project(self.trim.end);
         if trim.is_empty() {
             return Err(RenderError::InvalidPlan);
         }
-        let mut last = 0;
-        for &hit in &self.hits {
-            let at = project(hit);
-            let distinct = self.source.binary_search(&hit).is_err();
-            if at <= last
-                || at >= *dest.last().unwrap()
-                || distinct
-                    && (source.binary_search(&convert(hit)).is_ok()
-                        || dest.binary_search(&at).is_ok())
-            {
-                return Err(RenderError::InvalidPlan);
+        let mut cuts: Vec<_> = source
+            .iter()
+            .copied()
+            .zip(dest.iter().copied())
+            .map(|(s, d)| (s, d, false))
+            .collect();
+        if self.mode == WarpMode::Drums {
+            for &hit in &self.hits {
+                let (s, d) = (convert(hit), project(hit));
+                if let Some(cut) = cuts.iter_mut().find(|c| c.0 == s || c.1 == d) {
+                    cut.2 = true;
+                } else {
+                    cuts.push((s, d, true));
+                }
             }
-            last = at;
+            cuts.sort_unstable();
+        }
+        let mut sections: Vec<Section> = Vec::with_capacity(cuts.len() - 1);
+        for pair in cuts.windows(2) {
+            let (s, d, protected) = pair[0];
+            let i = source.partition_point(|&x| x <= s) - 1;
+            let section = Section {
+                source: s as usize..pair[1].0 as usize,
+                dest: d as usize..pair[1].1 as usize,
+                cents: self.cents[i],
+                tempo: (self.source[i + 1] - self.source[i]) as f64
+                    / (self.destination[i + 1] - self.destination[i]) as f64,
+            };
+            if let Some(last) = sections.last_mut()
+                && self.mode != WarpMode::Tape
+                && !protected
+                && last.cents == section.cents
+                && last.tempo == section.tempo
+            {
+                last.source.end = section.source.end;
+                last.dest.end = section.dest.end;
+            } else {
+                sections.push(section);
+            }
         }
         Ok(Geometry {
             rate,
             source,
             dest,
             trim,
-            hits: self.hits.iter().copied().map(convert).collect(),
+            sections,
         })
     }
 }
@@ -338,6 +316,73 @@ fn resample(
     Ok(())
 }
 
+fn tape(
+    input: StereoView<'_>,
+    source: &[u64],
+    dest: &[u64],
+    cents: &[i16],
+    out: &mut Stereo,
+    cancel: &AtomicBool,
+) -> Result<(), RenderError> {
+    let release = (input.rate as f32 * 0.002).round() as usize;
+    let mut gaps = Vec::with_capacity(cents.len());
+    for (i, &pitch_cents) in cents.iter().enumerate() {
+        let span = source[i] as usize..source[i + 1] as usize;
+        let slot = (dest[i + 1] - dest[i]) as usize;
+        let speed = span.len() as f64 / slot as f64 * libm::pow(2., f64::from(pitch_cents) / 1200.);
+        let filter = (speed != 1.).then(|| Resampler::new(speed));
+        let audio = StereoView {
+            left: &input.left[span.clone()],
+            right: &input.right[span.clone()],
+            rate: input.rate,
+        };
+        let mut written = 0;
+        for j in 0..slot {
+            if j % 1024 == 0 {
+                check(cancel)?;
+            }
+            let at = j as f64 * speed;
+            let [l, r] = if at < span.len() as f64 {
+                written += 1;
+                if let Some(filter) = &filter {
+                    filter.sample(audio, at)
+                } else {
+                    [audio.left[j], audio.right[j]]
+                }
+            } else {
+                [0., 0.]
+            };
+            let gain = if pitch_cents < 0 && slot > 1 {
+                ((slot - 1 - j) as f32 / release.min(slot - 1) as f32).min(1.)
+            } else {
+                1.
+            };
+            out.left.push(l * gain);
+            out.right.push(r * gain);
+        }
+        if written < slot || pitch_cents < 0 {
+            gaps.push(dest[i] as usize + written..dest[i + 1] as usize);
+        }
+    }
+    // As in the continuous sampler, measure unmodified endpoints in reverse.
+    // Even a one-frame gap gets the whole release, overlapping the next slot.
+    for gap in gaps.into_iter().rev() {
+        for channel in [&mut out.left, &mut out.right] {
+            if let Some(&first) = channel.get(gap.end) {
+                for (i, x) in channel[gap.end..].iter_mut().take(release).enumerate() {
+                    *x -= first * (1. - i as f32 / release as f32);
+                }
+            }
+            let last = channel[gap.start - 1];
+            let n = release.min(channel.len() - gap.start);
+            for (i, x) in channel[gap.start..].iter_mut().take(n).enumerate() {
+                *x += last * (1. - (i + 1) as f32 / n as f32);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn prepare_warp(
     input: StereoView<'_>,
     plan: &RenderPlan,
@@ -363,13 +408,9 @@ pub fn prepare_warp(
     };
     let mut pcm = Stereo::new(*geo.dest.last().unwrap() as usize + extra);
     match plan.mode {
-        WarpMode::Drums => crate::drums::drums(input, geo.sections(plan), &mut pcm, cancel)?,
-        WarpMode::Music => crate::music::music(input, geo.sections(plan), &mut pcm, cancel)?,
-        WarpMode::Tape => {
-            for (s, d) in geo.source.windows(2).zip(geo.dest.windows(2)) {
-                resample(input, s[0]..s[1], (d[1] - d[0]) as usize, &mut pcm, cancel)?;
-            }
-        }
+        WarpMode::Drums => crate::drums::drums(input, geo.sections, &mut pcm, cancel)?,
+        WarpMode::Music => crate::music::music(input, geo.sections, &mut pcm, cancel)?,
+        WarpMode::Tape => tape(input, &geo.source, &geo.dest, &plan.cents, &mut pcm, cancel)?,
     }
     finite(pcm.view(geo.rate), cancel)?;
     check(cancel)?;

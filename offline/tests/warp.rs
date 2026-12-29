@@ -44,21 +44,22 @@ fn render<'a>(
 }
 
 #[test]
-fn tape_couples_measured_pitch_and_duration() {
+fn tape_keeps_fixed_slots_and_couples_pitch_to_speed() {
     let l = tone(48000, 48000, 330.);
     let r = tone(48000, 48000, 490.);
     for (out, cents, n, ratio) in [
         (24000, 0, 24000, 2.),
         (96000, 0, 96000, 0.5),
         (96000, 1200, 48000, 1.),
-        (48000, -1200, 96000, 0.5),
+        (48000, -1200, 48000, 0.5),
+        (96000, -1200, 96000, 0.25),
     ] {
         let mut p = plan(48000, out, WarpMode::Tape);
         p.cents[0] = cents;
         let audio = render(&l, &r, 48000, &p).unwrap();
         assert_eq!(
             (audio.frames(), audio.left().len(), audio.right().len()),
-            (n, n, n)
+            (out as usize, out as usize, out as usize)
         );
         for (samples, hz) in [(audio.left(), 330.), (audio.right(), 490.)] {
             assert!((frequency(&samples[200..n - 200], 48000) - hz * ratio).abs() < 0.01);
@@ -74,9 +75,9 @@ fn absolute_tape_endpoints_and_converted_trim() {
     p.cents = vec![1200; 3];
     p.trim = 5..10;
     let a = render(&[0.; 15], &[0.; 15], 44100, &p).unwrap();
-    assert_eq!(a.boundaries(), [0, 4, 7, 11]);
-    assert_eq!(a.trim(), 4..7);
-    assert_eq!(a.frames(), 11);
+    assert_eq!(a.boundaries(), [0, 7, 14, 21]);
+    assert_eq!(a.trim(), 7..14);
+    assert_eq!(a.frames(), 21);
     p.cents.fill(0);
     for (rate, actual, bounds) in [
         (8000, 48000, [0, 42, 84, 126]),
@@ -103,6 +104,7 @@ fn reject_invalid_plan_before_publishing_audio() {
     p.cents[0] = 1201;
     bad(&p);
     p.cents[0] = 0;
+    p.mode = WarpMode::Drums;
     p.hits = vec![8, 2];
     bad(&p);
     p.hits.clear();
@@ -114,9 +116,6 @@ fn reject_invalid_plan_before_publishing_audio() {
     p.destination[1] = 4;
     bad(&p);
     p.destination[1] = 20;
-    p.cents[0] = -1200;
-    bad(&p);
-    p.cents[0] = 0;
     assert!(render(s, s, 7999, &p).is_err());
     assert!(render(s, &s[1..], 48000, &p).is_err());
     assert!(render(&[f32::NAN; 10], s, 48000, &p).is_err());
@@ -369,16 +368,70 @@ fn odd_attack_does_not_invalidate_double_speed() {
 }
 
 #[test]
-fn converted_hits_cannot_merge_with_a_distinct_cut() {
-    let mut p = plan(320, 320, WarpMode::Drums);
-    p.source = vec![0, 160, 320];
+fn tape_matches_continuous_region_cuts_and_gap_decays() {
+    // The continuous sampler uses a 96-frame release at 48 kHz, even
+    // when the gap ends inside that release.
+    let mut p = plan(3000, 3000, WarpMode::Tape);
+    p.source = vec![0, 1000, 2000, 3000];
     p.destination = p.source.clone();
-    p.cents.push(0);
-    p.hits = vec![161];
-    assert!(matches!(
-        render(&[0.; 320], &[0.; 320], 384000, &p),
-        Err(RenderError::InvalidPlan)
-    ));
+    p.cents = vec![-1200, 1200, 0];
+    let a = render(&[1.; 3000], &[1.; 3000], 48000, &p).unwrap();
+    assert_eq!(a.boundaries(), [0, 1000, 2000, 3000]);
+    for (i, expected) in [
+        (903, 1.),
+        (951, 0.5),
+        (999, 0.),
+        (1000, 0.),
+        (1048, 0.5),
+        (1499, 1.),
+        (1547, 0.5),
+        (1595, 0.),
+        (1999, 0.),
+        (2000, 0.),
+        (2048, 0.5),
+        (2096, 1.),
+    ] {
+        assert!((a.left()[i] - expected).abs() < 1e-6, "frame {i}");
+    }
+}
+
+#[test]
+fn rounding_does_not_invalidate_exact_speed_limits() {
+    for rate in [11025, 22050, 352800, 384000] {
+        for slot in [101, 404] {
+            for mode in [WarpMode::Tape, WarpMode::Music, WarpMode::Drums] {
+                let mut p = plan(1616, 8 * slot, mode);
+                p.source = (0..=8).map(|i| i * 202).collect();
+                p.destination = (0..=8).map(|i| i * slot).collect();
+                p.cents = vec![0; 8];
+                let a = render(&[0.; 1616], &[0.; 1616], rate, &p).unwrap();
+                assert_eq!(
+                    a.frames(),
+                    ((8 * slot * 48000 + u64::from(rate) / 2) / u64::from(rate)) as usize
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn only_drums_considers_hits_and_merges_collisions() {
+    let l = tone(320, 384000, 440.);
+    for mode in [WarpMode::Tape, WarpMode::Music, WarpMode::Drums] {
+        let mut p = plan(320, 160, mode);
+        p.source = vec![0, 160, 320];
+        p.destination = vec![0, 80, 160];
+        p.cents.push(0);
+        p.hits = vec![1, 64, 65, 152, 161, 319];
+        let merged = render(&l, &l, 384000, &p).unwrap();
+        p.hits = if mode == WarpMode::Drums {
+            vec![64, 160]
+        } else {
+            vec![]
+        };
+        let expected = render(&l, &l, 384000, &p).unwrap();
+        assert_eq!(merged.left(), expected.left());
+    }
 }
 
 #[test]
