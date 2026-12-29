@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
-const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const test = require("node:test");
@@ -135,6 +135,16 @@ function readGitHubYaml(file) {
 function readWorkflow(file = "ci.yml") {
   return readGitHubYaml(`workflows/${file}`);
 }
+
+test("every checkout can retry stalled Git transfers", () => {
+  const limits = { GIT_HTTP_LOW_SPEED_LIMIT: "1000", GIT_HTTP_LOW_SPEED_TIME: "15" };
+  for (const file of readdirSync(join(__dirname, "../.github/workflows")).filter(f => /\.ya?ml$/.test(f))) {
+    const { jobs, env } = readWorkflow(file);
+    for (const job of Object.values(jobs)) for (const step of job.steps ?? [])
+      if (/^actions\/checkout@/i.test(step.uses))
+        assert.partialDeepStrictEqual({ ...env, ...job.env, ...step.env }, limits, file);
+  }
+});
 
 test("Windows batch evidence covers exactly the successful native body", () => {
   const { steps } = readWorkflow().jobs["rust-windows"];

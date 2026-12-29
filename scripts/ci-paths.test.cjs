@@ -28,16 +28,6 @@ function request(files) {
 const check = async (expected, ...paths) =>
   assert.deepEqual(await selectJobs(request(paths.map(file))), expected, paths.join(", "));
 
-test("every checkout can retry stalled Git transfers", () => {
-  const cwd = require("node:path").join(__dirname, "../.github/workflows");
-  const read = 'puts JSON.generate(Dir["*.{yml,yaml}"].to_h { |f| [f, Psych.safe_load(File.read(f), aliases: true)] })';
-  const workflows = JSON.parse(execFileSync("ruby", ["-rjson", "-rpsych", "-e", read], { cwd }));
-  const limits = { GIT_HTTP_LOW_SPEED_LIMIT: "1000", GIT_HTTP_LOW_SPEED_TIME: "15" };
-  for (const [file, { jobs, env }] of Object.entries(workflows)) for (const job of Object.values(jobs))
-    for (const step of job.steps ?? []) if (/^actions\/checkout@/i.test(step.uses))
-      assert.partialDeepStrictEqual({ ...env, ...job.env, ...step.env }, limits, file);
-});
-
 test("UI, Rust, and inert paths skip only unrelated checks", async () => {
   await check(uiOnly, "app/ui/src/App.tsx", "app/ui/public/icon.svg", "README.md");
   await check(rustOnly, "engine/tests/data/blip.mp3", "docs/images/banner.png");
