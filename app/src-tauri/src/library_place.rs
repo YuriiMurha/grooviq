@@ -2,16 +2,13 @@
 //! ticket crosses into publication. The window never supplies a name or path.
 
 use super::{Error, Library, display, lock};
-use crate::library_media::{Permit, Slots, Source};
+use crate::library_media::{Occupied, Permit, Slots, Source};
 use grooviq_engine::{
     MAX_SAMPLE_SECONDS, SampleBuf, SampleError, decode_sample_budgeted,
     media_budget::{MediaBudget, ORIGINAL_BYTES},
-    waveform::PeakBuildError,
+    waveform::{PeakBuildError, PeakPyramid},
 };
-use grooviq_project::{
-    MAX_SONG_TICKS, MAX_STEPS, SampleFile,
-    audio_assets::{AssetError, ClipPreparer, PreparedAudio},
-};
+use grooviq_project::{MAX_SONG_TICKS, MAX_STEPS, SampleFile, audio_assets::PreparedAudio};
 use grooviq_sound_index::{Index, OpenError, Opened};
 use std::io::{self, Read};
 use std::path::Path;
@@ -99,9 +96,6 @@ struct State {
 pub struct Preparations {
     state: Arc<Mutex<State>>,
     budget: MediaBudget,
-    // Use a separate import lane so browser jobs cannot supersede a Playlist
-    // file drop with the same import key. Both use the project media budget.
-    assets: Arc<ClipPreparer>,
     workers: Slots<2, 4>,
 }
 
@@ -122,7 +116,6 @@ impl Preparations {
     pub fn new(budget: MediaBudget) -> Self {
         Self {
             state: Arc::default(),
-            assets: Arc::new(ClipPreparer::new(budget.clone())),
             budget,
             workers: Slots::default(),
         }
@@ -151,8 +144,11 @@ impl Preparations {
         }
         let permit = self
             .workers
-            .take(source.root)
-            .map_err(|_| Refusal::DriveUnresponsive)?;
+            .try_take(source.root)
+            .map_err(|reason| match reason {
+                Occupied::FileAccess => Refusal::DriveUnresponsive,
+                Occupied::Busy => Error::Busy.into(),
+            })?;
         state.next = state.next.checked_add(1).ok_or(Refusal::InvalidTicket)?;
         let ticket = Ticket(state.next);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -238,17 +234,17 @@ impl Job<'_> {
     }
 
     pub async fn prepare(self) -> Result<Ticket, Refusal> {
-        self.run(READY_LIFETIME, |_| {}).await
+        self.run(READY_LIFETIME, |_| {}, || {}).await
     }
 
     async fn run(
         mut self,
         lifetime: Duration,
         after_open: impl FnOnce(&Opened<'_>) + Send + 'static,
+        after_decode: impl FnOnce() + Send + 'static,
     ) -> Result<Ticket, Refusal> {
         let index = self.index.clone();
         let budget = self.owner.budget.clone();
-        let assets = self.owner.assets.clone();
         let cancelled = self.cancelled.clone();
         let source = self.source;
         let target = self.target;
@@ -256,7 +252,6 @@ impl Job<'_> {
         let ticket = self.ticket;
         let permit = self.permit.take().unwrap();
         let mut worker = async_runtime::spawn_blocking(move || {
-            let _permit = permit;
             let check = || {
                 if cancelled.load(Ordering::Acquire) {
                     return Err(Refusal::Cancelled);
@@ -267,6 +262,7 @@ impl Job<'_> {
                 Ok(())
             };
             check()?;
+            permit.reading.store(true, Ordering::Release);
             let opened = index.open_named(source.id).map_err(|error| match error {
                 OpenError::OnlineOnly => Error::Online,
                 OpenError::MissingRoot => Error::Missing,
@@ -276,21 +272,28 @@ impl Job<'_> {
             after_open(&opened);
             let name = display(&opened.name.to_string_lossy());
             let file = read_original(opened.file, name, &budget, check)?;
+            permit.reading.store(false, Ordering::Release);
             check()?;
-            if matches!(target, Target::Clip { .. }) {
-                return assets
-                    .prepare(ticket.0, file, cancelled)
-                    .map(Prepared::Clip)
-                    .map_err(asset_error);
-            }
             let hint = Path::new(&file.name).extension().and_then(|s| s.to_str());
             let sample = decode_sample_budgeted(&file.bytes, hint, MAX_SAMPLE_SECONDS, &budget)
                 .map_err(sample_error)?;
+            after_decode();
+            check()?;
+            if matches!(target, Target::Clip { .. }) {
+                let peaks =
+                    PeakPyramid::try_budgeted(sample, &budget).map_err(|reason| match reason {
+                        PeakBuildError::Memory(_) => Error::MemoryFull,
+                        PeakBuildError::Invalid(_) => Error::Unreadable,
+                    })?;
+                return Ok(Prepared::Clip(Arc::new(PreparedAudio::from_browser(
+                    file, peaks,
+                ))));
+            }
             Ok(Prepared::Sampler { file, sample })
         });
         // An open on an unavailable disk can outlive the caller. Only this
         // future can deliver the result, and the worker retains its own lease.
-        let result = loop {
+        let result: Result<Prepared, Refusal> = loop {
             if self.cancelled.load(Ordering::Acquire) {
                 return Err(Refusal::Cancelled);
             }
@@ -300,6 +303,9 @@ impl Job<'_> {
             }
             let wake = deadline.min(now + Duration::from_millis(20));
             if let Ok(result) = timeout_at(wake, &mut worker).await {
+                if self.cancelled.load(Ordering::Acquire) {
+                    return Err(Refusal::Cancelled);
+                }
                 break result.map_err(|_| Error::WorkerFailed)?;
             }
         };
@@ -343,18 +349,6 @@ fn sample_error(error: SampleError) -> Refusal {
         // With in-memory input only budget failures produce Unreadable.
         SampleError::Unreadable(_) => Error::MemoryFull.into(),
         _ => Error::Unreadable.into(),
-    }
-}
-
-fn asset_error(error: AssetError) -> Refusal {
-    match error {
-        AssetError::Busy => Error::Busy.into(),
-        AssetError::Cancelled => Refusal::Cancelled,
-        AssetError::TooLarge => Refusal::TooLarge,
-        AssetError::WorkerFailed => Error::WorkerFailed.into(),
-        AssetError::Decode(error) => sample_error(error),
-        AssetError::Peaks(PeakBuildError::Memory(_)) => Error::MemoryFull.into(),
-        AssetError::Peaks(PeakBuildError::Invalid(_)) => Error::Unreadable.into(),
     }
 }
 

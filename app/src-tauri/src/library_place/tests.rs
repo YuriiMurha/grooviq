@@ -100,11 +100,15 @@ fn original_name_bytes_and_pattern_are_bound_to_one_ticket() {
     let job = f.begin(HIT);
     let id = job.ticket();
     assert_eq!(f.publish(id), Err(Refusal::InvalidTicket));
-    let ticket = block_on(job.run(READY_LIFETIME, move |opened| {
-        assert_eq!(opened.name, "Bell 04.WaV");
-        fs::rename(&path, path.with_file_name("moved.wav")).unwrap();
-        fs::write(&path, wav(-16384)).unwrap();
-    }))
+    let ticket = block_on(job.run(
+        READY_LIFETIME,
+        move |opened| {
+            assert_eq!(opened.name, "Bell 04.WaV");
+            fs::rename(&path, path.with_file_name("moved.wav")).unwrap();
+            fs::write(&path, wav(-16384)).unwrap();
+        },
+        || {},
+    ))
     .unwrap();
     assert_eq!(ticket, id);
     assert!(matches!(
@@ -216,7 +220,7 @@ fn cancelling_expiring_or_abandoning_a_ticket_releases_media() {
     }
     assert_eq!(f.publish(late), Err(Refusal::Expired));
     f.empty();
-    let expired = block_on(f.begin(CLIP).run(Duration::ZERO, |_| {})).unwrap();
+    let expired = block_on(f.begin(CLIP).run(Duration::ZERO, |_| {}, || {})).unwrap();
     f.empty();
     assert_eq!(f.publish(expired), Err(Refusal::Expired));
     let ready = block_on(f.begin(Target::Append).prepare()).unwrap();
@@ -268,6 +272,79 @@ fn refused_sources_targets_and_memory_leave_no_prepared_media() {
     f.empty();
 }
 
+enum Stage {
+    Reading,
+    Decoded,
+}
+
+fn hold_cancelled_clip(f: &Fixture, source: Source, stage: Stage) -> mpsc::Sender<()> {
+    let job = f.service.begin(&f.library, 5, source, CLIP).unwrap();
+    let ticket = job.ticket();
+    let (entered, wait) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let hold = move || {
+        entered.send(()).unwrap();
+        let _ = gate.recv_timeout(Duration::from_secs(8));
+    };
+    std::thread::scope(|scope| {
+        let task = scope.spawn(move || match stage {
+            Stage::Reading => block_on(job.run(READY_LIFETIME, move |_| hold(), || {})),
+            Stage::Decoded => block_on(job.run(READY_LIFETIME, |_| {}, hold)),
+        });
+        wait.recv_timeout(Duration::from_secs(8)).unwrap();
+        f.service.cancel(ticket);
+        assert_eq!(task.join().unwrap(), Err(Refusal::Cancelled));
+    });
+    resume
+}
+
+#[test]
+fn a_cancelled_decode_neither_blocks_the_next_clip_nor_blames_the_drive() {
+    let f = Fixture::new();
+    let decode = hold_cancelled_clip(&f, f.source, Stage::Decoded);
+    let next = block_on(f.begin(CLIP).prepare()).unwrap();
+    assert_eq!(f.publish(next), Ok(CLIP));
+    let read = hold_cancelled_clip(&f, f.source, Stage::Reading);
+    assert!(matches!(
+        f.service.begin(&f.library, 5, f.source, HIT),
+        Err(Refusal::Library(Error::Busy))
+    ));
+    decode.send(()).unwrap();
+    read.send(()).unwrap();
+    f.empty();
+}
+
+#[test]
+fn a_clip_worker_panic_releases_its_permit_and_the_next_clip_succeeds() {
+    let f = Fixture::new();
+    for cancel in [false, true] {
+        let job = f.begin(CLIP);
+        let token = job.cancelled.clone();
+        let failed = block_on(job.run(
+            READY_LIFETIME,
+            |_| {},
+            move || {
+                if cancel {
+                    token.store(true, Ordering::Release);
+                }
+                panic!("injected worker failure");
+            },
+        ));
+        assert_eq!(
+            failed,
+            Err(if cancel {
+                Refusal::Cancelled
+            } else {
+                Refusal::Library(Error::WorkerFailed)
+            })
+        );
+        f.empty();
+    }
+    let next = block_on(f.begin(CLIP).prepare()).unwrap();
+    assert_eq!(f.publish(next), Ok(CLIP));
+    f.empty();
+}
+
 #[test]
 fn cancelled_workers_keep_their_permits_and_cannot_overwrite_a_later_result() {
     let f = Fixture::new();
@@ -302,22 +379,7 @@ fn cancelled_workers_keep_their_permits_and_cannot_overwrite_a_later_result() {
     let mut gates = vec![];
     for &source in &sources[..2] {
         for _ in 0..2 {
-            let job = f.service.begin(&f.library, 5, source, HIT).unwrap();
-            let ticket = job.ticket();
-            let (entered, wait) = mpsc::channel();
-            let (resume, gate) = mpsc::channel();
-            gates.push(resume);
-            std::thread::scope(|scope| {
-                let task = scope.spawn(move || {
-                    block_on(job.run(READY_LIFETIME, move |_| {
-                        entered.send(()).unwrap();
-                        let _ = gate.recv_timeout(Duration::from_secs(8));
-                    }))
-                });
-                wait.recv_timeout(Duration::from_secs(8)).unwrap();
-                f.service.cancel(ticket);
-                assert_eq!(task.join().unwrap(), Err(Refusal::Cancelled));
-            });
+            gates.push(hold_cancelled_clip(&f, source, Stage::Reading));
         }
         assert!(matches!(
             f.service.begin(&f.library, 5, source, HIT),
@@ -342,9 +404,13 @@ fn a_timed_out_open_cannot_block_the_next_placement() {
     let job = f.begin(HIT);
     let ticket = job.ticket();
     let (release, gate) = mpsc::channel::<()>();
-    let result = block_on(job.run(READY_LIFETIME, move |_| {
-        let _ = gate.recv_timeout(Duration::from_secs(30));
-    }));
+    let result = block_on(job.run(
+        READY_LIFETIME,
+        move |_| {
+            let _ = gate.recv_timeout(Duration::from_secs(30));
+        },
+        || {},
+    ));
     assert_eq!(result, Err(Refusal::Library(Error::Timeout)));
     let next = block_on(f.begin(Target::Append).prepare()).unwrap();
     release.send(()).unwrap();
@@ -381,10 +447,14 @@ fn a_refresh_during_the_read_never_yields_a_ticket_for_the_old_revision() {
     let (resume, wait) = mpsc::channel();
     std::thread::scope(|scope| {
         let pending = scope.spawn(move || {
-            block_on(job.run(READY_LIFETIME, move |_| {
-                arrive.send(()).unwrap();
-                wait.recv_timeout(Duration::from_secs(8)).unwrap();
-            }))
+            block_on(job.run(
+                READY_LIFETIME,
+                move |_| {
+                    arrive.send(()).unwrap();
+                    wait.recv_timeout(Duration::from_secs(8)).unwrap();
+                },
+                || {},
+            ))
         });
         entered.recv_timeout(Duration::from_secs(8)).unwrap();
         f.library.refresh(f.source.root).unwrap();
@@ -483,4 +553,50 @@ fn names_for_both_destinations_replace_controls_and_direction_overrides() {
             .unwrap();
         f.empty();
     }
+}
+
+#[test]
+fn cancelled_jobs_waiting_for_a_worker_do_not_blame_the_drive() {
+    let f = Fixture::new();
+    let pending = [HIT, CLIP].map(|target| {
+        let job = f.begin(target);
+        f.service.cancel(job.ticket());
+        job
+    });
+    assert!(matches!(
+        f.service.begin(&f.library, 5, f.source, HIT),
+        Err(Refusal::Library(Error::Busy))
+    ));
+    drop(pending);
+    drop(f.begin(CLIP));
+}
+
+#[test]
+fn a_clip_can_run_out_of_memory_only_when_building_peaks() {
+    let f = Fixture::new();
+    // Enough mono frames for the pyramid to exceed the decoder's scratch space.
+    let mut bytes = wav(0);
+    let len = 2_u32 * 262144;
+    bytes[4..8].copy_from_slice(&(36 + len).to_le_bytes());
+    bytes[40..44].copy_from_slice(&len.to_le_bytes());
+    bytes.resize(44 + len as usize, 0);
+    fs::write(&f.path, bytes).unwrap();
+
+    let ticket = block_on(f.begin(HIT).prepare()).unwrap();
+    f.publish(ticket).unwrap();
+    f.empty();
+    let service = Preparations::new(MediaBudget::with_limit(f.service.budget.high_water()));
+    let prepare = |target| {
+        block_on(
+            service
+                .begin(&f.library, 5, f.source, target)
+                .unwrap()
+                .prepare(),
+        )
+    };
+    let ticket = prepare(HIT).unwrap();
+    service.cancel(ticket);
+    assert_eq!(service.budget.used(), 0);
+    assert_eq!(prepare(CLIP), Err(Refusal::Library(Error::MemoryFull)));
+    assert_eq!(service.budget.used(), 0);
 }

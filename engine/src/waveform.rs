@@ -239,20 +239,29 @@ mod tests {
             l: vec![f32::NAN],
             r: vec![0.0],
         });
-        for (limit, expected) in [
-            (0, PeakBuildError::Memory(MediaLimit)),
-            (4096, PeakBuildError::Invalid("Invalid waveform")),
+        for (limit, expected, message) in [
+            (
+                0,
+                PeakBuildError::Memory(MediaLimit),
+                "Retained media exceeds its shared memory budget; remove unused media/history or close held exports.",
+            ),
+            (
+                4096,
+                PeakBuildError::Invalid("Invalid waveform"),
+                "Invalid waveform",
+            ),
         ] {
             let budget = MediaBudget::with_limit(limit);
             let reason = PeakPyramid::try_budgeted(sample.clone(), &budget)
                 .err()
                 .unwrap();
             assert_eq!(reason, expected);
+            assert_eq!(reason.to_string(), message);
             assert_eq!(
                 PeakPyramid::budgeted(sample.clone(), &budget)
                     .err()
                     .unwrap(),
-                reason.to_string()
+                message
             );
         }
     }
