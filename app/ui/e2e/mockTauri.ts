@@ -1216,6 +1216,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
 
   // --- The live stream: a fake WebSocket that sends v3 frames at 60 Hz. ---
   const LIVE_PORT = 47999;
+  let automationCapture: CommandReply<"automation_meter"> = null;
   let synthObservation: number[] | null = null;
   type SynthMotionSnapshot = { ampStage: number; filterStage: number; lfoPhase: number; ampLevel: number; filterLevel: number; lfoValue: number; voices: number; frames?: number };
   let synthMotion: SynthMotionSnapshot | null = null;
@@ -3113,6 +3114,16 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       });
     },
     channel_note: (a) => (a.on ? liveOn(a.channel, a.key, a.velocity) : liveOff(a.channel, a.key, a.press)),
+    automation_meter: (a) => {
+      // Replay accepted native targets. Do not evaluate automation curves in the mock.
+      const capture = automationCapture;
+      if (!capture || !s.transport.playing || s.project.playMode !== "song" || a.generation !== s.generation ||
+          capture.generation !== a.generation || capture.channel !== a.channel ||
+          (a.instance != null && a.instance !== capture.instance) ||
+          capture.appliedSeekId !== String(appliedSeekId)) return null;
+      const channel = s.project.channels.find(c => c.id === a.channel);
+      return channel && (channel.kind ?? "sampler") === capture.kind ? capture : null;
+    },
     synth_meter: (a) => {
       if (a.generation !== s.generation) return null;
       const channel = s.project.channels.find((c) => c.id === a.channel && c.kind === "synth");
@@ -3676,6 +3687,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     notes_edit: { edit: notesEditArg },
     channel_add_synth: { preset: str, generation: u64 },
     channel_note: { channel: u32, key: u8, velocity: f32, on: bool, press: optional(u64) },
+    automation_meter: { channel: u32, generation: u64, instance: optional(str) },
     synth_meter: { channel: u32, generation: u64, instance: optional(u64) },
     channel_mix_live: { generation: u64, channel: u32, field: str, value: optional(f32) },
     channel_param_live: { generation: u64, channel: u32, param: str, value: optional(f32) },
@@ -3757,6 +3769,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       const { volume, pan, mute, solo } = row;
       return { volume, pan, mute, solo, ...heldMix.get(row) };
     },
+    setAutomationCapture: (capture: CommandReply<"automation_meter">) => { automationCapture = capture; },
     setSynthMotion: (snapshot: SynthMotionSnapshot | null) => { synthMotion = snapshot; },
     trimState: trimView,
     trimInverseCount: () => trimUndo.length,

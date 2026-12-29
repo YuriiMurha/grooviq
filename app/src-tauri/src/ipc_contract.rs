@@ -48,6 +48,7 @@ const MIGRATED: &[&str] = &[
     "library_place_cmds::library_prepare_placement",
     "midi_cmds::midi_inputs",
     "midi_cmds::midi_set_enabled",
+    "notes_cmds::automation_meter",
     "notes_cmds::channel_add_synth",
     "notes_cmds::channel_mix_live",
     "notes_cmds::channel_note",

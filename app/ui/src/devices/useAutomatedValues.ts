@@ -1,11 +1,12 @@
 import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { readAutomationMeter } from "../api/automationMeter";
 import { subscribeInstrumentTransport } from "../live/client";
 import { isProjectReplacementPending, onProjectReplacing } from "../project/replacement";
 import { createAutomationReader, displayedParam, type AutomationReader, type InstrumentTarget, type ReadAutomation } from "./automatedValues";
 
 /** Mount once in the channel host, never in the individual surfaces. */
 export function useAutomatedValues(generation: number, channel: number, kind: InstrumentTarget["kind"],
-  active: boolean, read: ReadAutomation): AutomationReader {
+  active: boolean, read: ReadAutomation = readAutomationMeter): AutomationReader {
   const host = useMemo(() => createAutomationReader({ generation, channel, kind }), [generation, channel, kind]);
   useLayoutEffect(() => {
     if (!active) return;

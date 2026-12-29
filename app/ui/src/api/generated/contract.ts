@@ -128,6 +128,12 @@ export type AudioEventKind = "opened" | "switched" | "guard-stopped" | "lost" | 
 
 export type AudioSettings = { output: string, guard: boolean, };
 
+export type AutomationCapture = {
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements.
+ */
+generation: number, channel: number, kind: ChannelKind, instance: string, frames: string, appliedSeekId: string, values: { [key in string]: number }, };
+
 export type AutomationPoint = {
 /**
  * JSON range: 0 through MAX_SONG_TICKS for admitted points.
@@ -699,6 +705,7 @@ export type CommandMap = {
   audio_select: { args: { id: string }; reply: null };
   audio_set_guard: { args: { on: boolean }; reply: null };
   audio_settings: { args: undefined; reply: AudioSettings };
+  automation_meter: { args: { channel: number; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; instance?: string | null }; reply: AutomationCapture | null };
   autosave_status: { args: undefined; reply: AutosaveStatus };
   channel_add: { args: { path: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };
   channel_add_synth: { args: { preset: string; /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number }; reply: ProjectView };

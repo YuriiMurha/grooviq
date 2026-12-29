@@ -266,6 +266,27 @@ mod tests {
     use grooviq_engine::{EngineConfig, engine};
 
     #[test]
+    fn automation_wire_keeps_full_width_clocks_and_only_present_parameters() {
+        let mut meter = grooviq_engine::AutomationMeter {
+            instance: u64::MAX,
+            frames: u64::MAX - 1,
+            applied_seek_id: (1 << 53) + 1,
+            kind: grooviq_engine::InstrumentKind::Sampler,
+            values: std::array::from_fn(|_| None),
+        };
+        meter.values[0] = Some(60.);
+        let capture = AutomationCapture::new(4, 7, meter);
+        assert_eq!(
+            serde_json::json!(capture),
+            serde_json::json!({
+                "generation": 4, "channel": 7, "kind": "sampler",
+                "instance": "18446744073709551615", "frames": "18446744073709551614",
+                "appliedSeekId": "9007199254740993", "values": {"root": 60.0}
+            })
+        );
+    }
+
+    #[test]
     fn synth_meter_wire_uses_capture_frame_and_appends_motion() {
         assert_eq!(encode_synth_meter(7, 9000, None), vec![7.0, 9000.0]);
         let encoded = encode_synth_meter(
@@ -301,6 +322,56 @@ mod tests {
         });
         assert_eq!(bytes, lock(&session).notes());
     }
+}
+
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationCapture {
+    /// JSON range: 0 through 2^53 - 1 project replacements.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    generation: u64,
+    channel: u32,
+    kind: grooviq_project::session::ChannelKind,
+    instance: String,
+    frames: String,
+    applied_seek_id: String,
+    values: std::collections::BTreeMap<&'static str, f32>,
+}
+
+impl AutomationCapture {
+    fn new(generation: u64, channel: u32, meter: grooviq_engine::AutomationMeter) -> Self {
+        use grooviq_engine::InstrumentKind;
+        use grooviq_project::session::ChannelKind;
+        Self {
+            generation,
+            channel,
+            kind: match meter.kind {
+                InstrumentKind::Synth => ChannelKind::Synth,
+                InstrumentKind::Sampler => ChannelKind::Sampler,
+            },
+            instance: meter.instance.to_string(),
+            frames: meter.frames.to_string(),
+            applied_seek_id: meter.applied_seek_id.to_string(),
+            values: meter.parameters().collect(),
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn automation_meter(
+    audio: State<'_, Audio>,
+    channel: u32,
+    generation: u64,
+    instance: Option<String>,
+) -> Result<Option<AutomationCapture>, String> {
+    let instance = instance
+        .as_deref()
+        .map(str::parse::<u64>)
+        .transpose()
+        .map_err(|_| "Invalid channel instance".to_owned())?;
+    let meter = lock(&audio.session).automated_values(generation, channel, instance);
+    Ok(meter.map(|m| AutomationCapture::new(generation, channel, m)))
 }
 
 /// Read-only display request, fenced to the project and channel incarnation.
