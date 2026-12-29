@@ -153,3 +153,17 @@ test("instrument readers lose the transport on a drop, resume on a fresh frame a
   }
   expect(events).toEqual([1n, null, 2n, null]);
 });
+
+test("a throwing transport observer cannot strand reconnect or leave a stopped socket open", () => {
+  const stop = connectLive(endpoint, () => {}, { WebSocketImpl });
+  const off = subscribeInstrumentTransport(() => { throw new Error("detached display"); });
+  try {
+    expect(() => FakeSocket.all[0].drop()).toThrow("detached display");
+    vi.advanceTimersByTime(250);
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(stop).toThrow("detached display");
+    expect(FakeSocket.all[1].closed).toBe(true);
+    vi.advanceTimersByTime(500);
+    expect(FakeSocket.all).toHaveLength(2);
+  } finally { off(); }
+});

@@ -17,7 +17,11 @@ export function createInstrumentClock(now = () => performance.now()) {
     last = now();
     try {
       // Subscriptions added while a request settles start on the next tick.
-      for (const poll of [...polls]) if (polls.has(poll)) await poll();
+      for (const poll of [...polls]) {
+        if (!polls.has(poll)) continue;
+        // A broken display must not starve the other subscribers.
+        try { await poll(); } catch { continue; }
+      }
     } finally {
       running = false;
       schedule();

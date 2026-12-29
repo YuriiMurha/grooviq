@@ -35,8 +35,9 @@ export function createAutomationReader(target: InstrumentTarget, schedule = subs
   let values = empty;
   let epoch = 0;
   let instance: string | null = null;
-  let lastFrame = -1n, firstFrame = 0n;
-  let transport: Transport | null = null;
+  let lastFrame = -1n;
+  let transportFrame: bigint | null = null;
+  let seekId = 0n;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let unsubscribe: (() => void) | undefined;
 
@@ -49,18 +50,23 @@ export function createAutomationReader(target: InstrumentTarget, schedule = subs
   }
 
   function clear() {
-    clearTimeout(expiry);
     if (values !== empty) publish(empty);
   }
 
-  function reset() {
+  function expire() {
+    // A reply requested for the retired instance may still be in flight.
     epoch++;
+    instance = null;
+    clear();
+  }
+
+  function reset() {
     unsubscribe?.();
     unsubscribe = undefined;
-    instance = null;
+    clearTimeout(expiry);
     lastFrame = -1n;
-    transport = null;
-    clear();
+    transportFrame = null;
+    expire();
   }
 
   async function poll(read: ReadAutomation) {
@@ -72,37 +78,40 @@ export function createAutomationReader(target: InstrumentTarget, schedule = subs
       if (at === epoch) clear();
       return;
     }
-    if (epoch !== at || !transport) return;
-    if (performance.now() - started >= expiryMs || !capture || capture.generation !== target.generation || capture.channel !== target.channel ||
+    // A racing publication can miss one read. Keep the last value until its original expiry.
+    if (epoch !== at || transportFrame === null || capture === null) return;
+    if (performance.now() - started >= expiryMs || capture.generation !== target.generation || capture.channel !== target.channel ||
         capture.kind !== target.kind || (instance !== null && instance !== capture.instance) ||
         typeof capture.instance !== "string" || typeof capture.frames !== "string" ||
         !/^[1-9]\d{0,19}$/.test(capture.instance) || BigInt(capture.instance) > 0xffffffffffffffffn ||
         !/^(0|[1-9]\d{0,19})$/.test(capture.frames) ||
-        capture.appliedSeekId !== String(transport.appliedSeekId) || !validValues(target.kind, capture.values)) {
+        capture.appliedSeekId !== String(seekId) || !validValues(target.kind, capture.values)) {
       clear();
       return;
     }
     const frame = BigInt(capture.frames);
-    if (frame < firstFrame || frame <= lastFrame || frame > 0xffffffffffffffffn) return;
+    if (frame <= lastFrame || frame > 0xffffffffffffffffn) return;
     instance = capture.instance;
     lastFrame = frame;
     clearTimeout(expiry);
     publish(capture.values);
     // Repeated reads of a frozen clock cannot keep an old value alive.
-    expiry = setTimeout(clear, expiryMs);
+    expiry = setTimeout(expire, expiryMs);
   }
 
   function observe(frame: Transport | null, read: ReadAutomation) {
+    // A torn live packet carries zero. Once a seek has landed its receipt persists.
+    const sought = !!frame && frame.appliedSeekId !== 0n && frame.appliedSeekId !== seekId;
+    if (sought) seekId = frame.appliedSeekId;
     if (!frame?.playing) {
-      if (transport) reset();
+      if (transportFrame !== null) reset();
       return;
     }
-    if (!transport || transport.appliedSeekId !== frame.appliedSeekId || frame.frames < transport.frames) {
+    if (transportFrame === null || sought || frame.frames < transportFrame) {
       reset();
-      firstFrame = frame.frames;
       unsubscribe = schedule(() => poll(read));
     }
-    transport = frame;
+    transportFrame = frame.frames;
   }
 
   const reader: AutomationReader = {
@@ -121,5 +130,5 @@ export function createAutomationReader(target: InstrumentTarget, schedule = subs
 }
 
 export function displayedParam(moving: number | undefined, automated: number | undefined, stored: number) {
-  return moving ?? automated ?? stored;
+  return { value: moving ?? automated ?? stored, automated: automated !== undefined };
 }
