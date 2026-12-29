@@ -1,5 +1,5 @@
 import { Details } from "./details";
-import { folderNotice, placementProblem, sameProject, unreadableNotice } from "./placementFlow";
+import { completionNotice, folderNotice, placementProblem, sameProject, unreadableNotice, type RecoveredPlacement } from "./placementFlow";
 import { copyDestination, type Placement } from "./placement";
 
 export const categories = ["All", "Drums", "Bass", "Loops", "Voices", "Effects"] as const;
@@ -56,8 +56,9 @@ export interface BrowserHost {
   report: (message: string) => void;
   // Release only this hint. The host may have displayed another action since.
   progress?: (message: string) => () => void;
+  active?: () => boolean;
   cancelPlacement?: (teardown?: boolean) => boolean;
-  place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void | "recovered">;
+  place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void | RecoveredPlacement>;
 }
 
 type PendingPlacement = {
@@ -556,7 +557,7 @@ export class BrowserModel {
         this.showProgress(queue[0]);
         const result = await this.host.place(sound, { project, destination });
         if (queue !== this.placements) return;
-        if (result === "recovered") this.host.report("Added " + (queue[0].name || "sound") + ".");
+        if (result) this.host.report(completionNotice("Added " + (queue[0].name || "sound"), result.escapeAfterSend));
         if (pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
         if (queue !== this.placements) return;

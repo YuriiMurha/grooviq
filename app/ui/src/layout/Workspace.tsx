@@ -1,6 +1,5 @@
 import { SoundBrowser } from "../browser/SoundBrowser";
 import type { SoundPlacement } from "../browser/useSoundPlacement";
-import { placementEscape } from "../browser/placement";
 import { isCompactWindow } from "./compactWindow";
 import { memo, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -24,7 +23,6 @@ import { readEditorHeight, rememberEditorHeight } from "./editorHeight";
 import { changePanels, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type PanelAction } from "./workspacePanels";
 import { PlaylistVisible } from "./playlistVisibility";
 import { TRACK_HEIGHT } from "../playlist/viewport";
-import { historyDragActive } from "../project/noteHistory";
 import { rollTarget } from "./panels";
 import { SelectionContext, type Selection } from "./selection";
 
@@ -175,7 +173,6 @@ interface Props {
 /** The rack and optional notes sit above one lower panel, Playlist or Mixer. */
 export function Workspace({ sounds, latest, sampleRate, playMode, songReader, onError, keyboard, releaseKeys, panelControls, playlist }: Props) {
   const project = useProject();
-  const overlay = useRef<(() => void) | null>(null);
   const { view, runFor, stamp } = project;
   const [editor, setEditor] = useState(project);
   if (!sameEditors(editor, project)) setEditor(project);
@@ -305,52 +302,20 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
     }
   }, [panels, editing, channel]);
 
+  const handlePanelKey = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+        event.isComposing || modalIsOpen() || isTypingTarget(event.target, "project")) return;
+    const action = panelShortcut(event.key, channel, collapsed);
+    if (action) {
+      event.preventDefault();
+      if (!event.repeat) dispatch(action);
+    }
+  });
   useEffect(() => {
-    // A menu or editor may consume Escape before it bubbles. Remember the
-    // press that stopped listening so it cannot also clear the waiting row.
-    let silenced: globalThis.KeyboardEvent | undefined;
-    const silence = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && !event.repeat && !event.isComposing && sounds.model.auditionPending) {
-        silenced = event;
-        sounds.model.stop();
-      }
-    };
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
-          event.isComposing || modalIsOpen()) return;
-      if (event.key === "Escape" && !event.repeat) {
-        if (isTypingTarget(event.target, "project") &&
-            !(event.target instanceof Element && event.target.closest(".sb-host"))) return;
-        const { model } = sounds;
-        const { stopPreview, dismiss } = placementEscape({
-          drag: historyDragActive(),
-          menu: !!document.querySelector('[role="menu"], [role="dialog"]:not([data-device-window]), [role="listbox"]:not(.sb-results):not([hidden]), .roll-feel[open]'),
-          find: false, overlay: !!overlay.current, placement: sounds.active(), row: editing,
-          waiting: !!model.selected, preview: silenced === event || model.auditionPending,
-        });
-        if (stopPreview && silenced !== event) model.stop();
-        if (dismiss === "overlay") overlay.current?.();
-        else if (dismiss === "placement") model.cancelPlacement();
-        else if (dismiss === "row") dispatch({ type: "rack" });
-        else if (dismiss === "waiting") model.clearSelection();
-        else if (dismiss || !stopPreview) return;
-        event.preventDefault();
-        return;
-      }
-      if (isTypingTarget(event.target, "project")) return;
-      const action = panelShortcut(event.key, channel, collapsed);
-      if (action) {
-        event.preventDefault();
-        if (!event.repeat) dispatch(action);
-      }
-    };
-    window.addEventListener("keydown", silence, true);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", silence, true);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [channel, collapsed, dispatch, editing, sounds]);
+    const key = (event: globalThis.KeyboardEvent) => handlePanelKey(event);
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
   if (!view) return null;
 
   return (
@@ -371,7 +336,8 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
               <Icon name="sliders-vertical" /><span>Mixer</span>
             </button>
           </div>, panelControls)}
-        <SoundBrowser model={sounds.model} narrow={isCompactWindow(size?.width ?? window.innerWidth)} overlayRef={overlay} startDrag={sounds.startDrag} />
+        <SoundBrowser model={sounds.model} narrow={isCompactWindow(size?.width ?? window.innerWidth)} startDrag={sounds.startDrag}
+          cancelDrag={sounds.cancelDrag} closeRow={editing ? () => dispatch({ type: "rack" }) : undefined} />
         <div ref={area} className="pattern-workspace-content">
           <ProjectContext.Provider value={editor}>
             <div className="workspace-viewport" style={layout ? { flexBasis: layout.rack } : undefined}>

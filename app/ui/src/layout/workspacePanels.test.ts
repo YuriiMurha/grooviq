@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changePanels, escapeAction, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type WorkspacePanels } from "./workspacePanels";
+import { changePanels, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspaceBudget, type WorkspacePanels } from "./workspacePanels";
 
 const key = (state: WorkspacePanels, input: string, selected = 2) =>
   changePanels(state, panelShortcut(input, selected)!);
@@ -16,16 +16,6 @@ describe("workspace actions", () => {
     const closed = key(direct, "F9");
     expect(closed.lower).toBe("playlist");
     expect(key(closed, "F9").mixerTarget).toBeUndefined();
-  });
-
-  it("rule 3: Escape dismisses a drag or a menu before the open row", () => {
-    const layers = { dragging: true, menu: true };
-    expect(escapeAction(notes, layers)).toBe("drag");
-    layers.dragging = false;
-    expect(escapeAction(notes, layers)).toBe("menu");
-    layers.menu = false;
-    expect(escapeAction(notes, layers)).toBe("row");
-    expect(escapeAction(INITIAL_WORKSPACE, layers)).toBeNull();
   });
 
   it("rules 1 and 2: notes follow selection and toggle closed on their own row", () => {

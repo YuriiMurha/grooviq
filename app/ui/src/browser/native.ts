@@ -165,7 +165,7 @@ export function nativeLibrary(invoke = invokeCommand) {
   async function stopNative(ticket: string) {
     const id = actionId;
     try { await invoke("library_stop", { ticket }); }
-    catch { report(id, "workerFailed"); }
+    catch { report(id, "workerFailed", "Couldn’t stop the preview."); }
   }
 
   function stop(ticket: number) {

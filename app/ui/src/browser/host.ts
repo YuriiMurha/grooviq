@@ -1,6 +1,7 @@
 import type { CommandMap } from "../api/generated/contract";
 import type { ProjectStamp } from "../project/context";
 import type { BrowserHost, Sound } from "./browser";
+import type { RecoveredPlacement } from "./placementFlow";
 import { nativeLibrary } from "./native";
 import { copyDestination, settledWaiting, validDestination, type Destination } from "./placement";
 
@@ -11,13 +12,14 @@ export interface PlacementPort {
   report: (message: string) => void;
   progress?: BrowserHost["progress"];
   start?: () => Promise<boolean>;
+  active?: BrowserHost["active"];
   cancelPlacement?: BrowserHost["cancelPlacement"];
   // The project queue must recheck the captured stamp when the edit runs.
   submit: (request: {
     project: ProjectStamp;
     sound: CommandMap["library_contains"]["args"];
     destination: Destination;
-  }) => Promise<void | "recovered">;
+  }) => Promise<void | RecoveredPlacement>;
 }
 
 export function placementHost(port: PlacementPort, library = nativeLibrary()): BrowserHost {
@@ -29,6 +31,7 @@ export function placementHost(port: PlacementPort, library = nativeLibrary()): B
       return library.watch(update);
     },
     progress: port.progress,
+    active: port.active,
     cancelPlacement: port.cancelPlacement,
     waiting: waiting.waiting,
     current: () => port.current(),

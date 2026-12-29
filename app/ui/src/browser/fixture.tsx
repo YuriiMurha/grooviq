@@ -103,7 +103,7 @@ function silentHost(
   });
 
   return {
-    current, report, progress, cancelPlacement: flow.cancelPlacement,
+    current, report, progress, active: flow.active, cancelPlacement: flow.cancelPlacement,
     watch(next) {
       void flow.start();
       update = next;

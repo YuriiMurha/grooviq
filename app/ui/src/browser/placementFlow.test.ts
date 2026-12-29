@@ -1,5 +1,9 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { registerAdjustment } from "../project/pending";
+import { setRollHistory, trackDrags } from "../project/noteHistory";
+import { CommitQueue } from "../roll/commitQueue";
+import { NoteStore } from "../roll/noteStore";
+import { publishInOrder, waitForDialog } from "./placementBinding";
+import { ProjectCommandQueue, TransitionWork, registerAdjustment } from "../project/pending";
 import { placementFlow, placementProblem, placementRequest, type PlacementCommands, type PlacementSession } from "./placementFlow";
 
 afterEach(() => vi.useRealTimers());
@@ -30,7 +34,7 @@ function fixture() {
     stamp: () => project,
     ids: vi.fn<PlacementSession<typeof receipt>["ids"]>(() => [1]),
     settle: vi.fn(async () => true),
-    ordered: vi.fn(async (edit: () => Promise<void>) => edit()),
+    ordered: vi.fn<PlacementSession<typeof receipt>["ordered"]>(edit => edit()),
     publish: vi.fn(),
     recover: vi.fn<PlacementSession<typeof receipt>["recover"]>().mockResolvedValue([1]),
   } satisfies PlacementSession<typeof receipt>;
@@ -122,15 +126,15 @@ test("the project queue stays free while decoding, then settles the last control
   } finally { unregister(); }
 });
 
-for (const cause of ["escape", "replacement", "refused"] as const) {
+for (const cause of ["escape", "replacement"] as const) {
   test(cause + " before queue admission releases only the prepared ticket", async () => {
     const { flow, commands, project, input, session } = fixture();
     session.settle.mockImplementationOnce(async () => {
       if (cause === "escape") flow.cancelPlacement();
       if (cause === "replacement") project.replacements++;
-      return cause !== "refused";
+      return true;
     });
-    await expect(flow.submit(input)).rejects.toBe(cause === "refused" ? "unsettled" : "cancelled");
+    await expect(flow.submit(input)).rejects.toBe("cancelled");
     expect(commands.clear.mock.calls).toEqual([[undefined], [11]]);
     expect(commands.commit).not.toHaveBeenCalled();
     expect(session.ordered).not.toHaveBeenCalled();
@@ -241,7 +245,7 @@ test("readback finds a new clip without a second command or a guessed Undo", asy
   const { flow, commands, session, input } = fixture();
   commands.commit.mockRejectedValueOnce(new Error("reply lost"));
   session.recover.mockResolvedValueOnce([1, 3]);
-  await expect(flow.submit({ ...input, destination: {kind:"clip", track:9, startTick:240, stamp:{generation:7, revision:3}} })).resolves.toBe("recovered");
+  await expect(flow.submit({ ...input, destination: {kind:"clip", track:9, startTick:240, stamp:{generation:7, revision:3}} })).resolves.toEqual({ escapeAfterSend: false });
   expect(session.recover.mock.calls[0][1]).toBe(true);
   expect(session.publish).not.toHaveBeenCalled();
   expect(commands.commit).toHaveBeenCalledTimes(1);
@@ -292,7 +296,7 @@ test("two waiters recheck ownership when the same active placement finishes", as
 test("failed ticket cleanup requires another page clear before the next read", async () => {
   const { flow, session, commands, input } = fixture();
   await flow.start();
-  session.settle.mockResolvedValueOnce(false);
+  session.ordered.mockRejectedValueOnce(new Error("queue unavailable"));
   commands.clear.mockRejectedValueOnce(new Error("disconnected"));
   await expect(flow.submit(input)).rejects.toBe("unsettled");
   await flow.submit(input);
@@ -345,4 +349,77 @@ test("queue admission failure is distinct from a media worker failure", async ()
   expect(placementProblem("unsettled").code).toBe("unsettled");
   expect(commands.commit).not.toHaveBeenCalled();
   expect(commands.clear).toHaveBeenLastCalledWith(11);
+});
+
+test("Escape drops a waiter while the closed panel is still clearing its preparation", async () => {
+  const { flow, commands, input } = fixture();
+  await flow.start();
+  const clearing = deferred<void>();
+  const preparing = deferred<number>();
+  commands.clear.mockReturnValueOnce(clearing.promise);
+  commands.prepare.mockReturnValueOnce(preparing.promise);
+  const old = expect(flow.submit(input)).rejects.toBe("cancelled");
+  await vi.waitFor(() => expect(commands.prepare).toHaveBeenCalledTimes(1));
+  flow.cancelPlacement(true);
+  expect(flow.active()).toBe(false);
+  const next = expect(flow.submit(input)).rejects.toBe("cancelled");
+  expect(flow.active()).toBe(true);
+  expect(flow.cancelPlacement()).toBe(true);
+  await next;
+  expect(flow.cancelPlacement()).toBe(false);
+  expect(flow.active()).toBe(false);
+  clearing.resolve();
+  preparing.resolve(45);
+  await old;
+  expect(commands.prepare).toHaveBeenCalledTimes(1);
+  expect(commands.commit).not.toHaveBeenCalled();
+});
+
+test("readback keeps the late Escape when the commit reply was lost", async () => {
+  const { flow, commands, session, input } = fixture();
+  commands.commit.mockImplementationOnce(async () => {
+    flow.cancelPlacement();
+    throw new Error("lost reply");
+  });
+  session.recover.mockResolvedValueOnce([1, 2]);
+  await expect(flow.submit(input)).resolves.toEqual({ escapeAfterSend: true });
+  expect(commands.commit).toHaveBeenCalledTimes(1);
+});
+
+test("a previous refusal and a second drag delay the first sound without losing it", async () => {
+  vi.useFakeTimers();
+  const { flow, commands, session, input } = fixture();
+  const queue = new ProjectCommandQueue();
+  const work = new TransitionWork();
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: vi.fn() });
+  const close = setRollHistory(roll);
+  const win = new EventTarget();
+  const untrack = trackDrags(win);
+  const expires = performance.now() + 30_000;
+  const valid = () => true;
+  try {
+    await queue.enqueue(async () => { throw "already reported"; }).catch(() => {});
+    session.settle.mockImplementation(async () => {
+      await waitForDialog(valid, valid, expires);
+      return queue.flush();
+    });
+    const enqueue = vi.fn((job: () => Promise<void>) => queue.enqueue(job));
+    enqueue.mockImplementationOnce(job => {
+      const queued = queue.enqueue(job);
+      win.dispatchEvent(new Event("pointerdown"));
+      return queued;
+    });
+    session.ordered.mockImplementation(edit => publishInOrder(enqueue, work, valid, valid, edit, expires));
+    const first = flow.submit(input);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(commands.commit).not.toHaveBeenCalled();
+    expect(work.unsettled()).toBe(false);
+    expect(flow.active()).toBe(true);
+    win.dispatchEvent(new Event("pointerup"));
+    await vi.advanceTimersByTimeAsync(40);
+    await first;
+    expect(commands.prepare).toHaveBeenCalledTimes(1);
+    expect(commands.commit).toHaveBeenCalledExactlyOnceWith(11);
+  } finally { untrack(); close(); await roll.flush(); }
 });

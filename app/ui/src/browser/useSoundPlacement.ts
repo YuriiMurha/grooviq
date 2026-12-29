@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { PlacementReply, PlacementRequest } from "../api/generated/contract";
 import { invokeCommand } from "../api/ipc";
 import { arrangementView } from "../api/arrangement";
@@ -13,11 +13,11 @@ import type { useSession } from "../project/useSession";
 import { BrowserModel, soundName, type Sound } from "./browser";
 import { soundDrag, type DragPreview } from "./soundDrag";
 import { acceptedClipIds, clipPosition, publishInOrder, waitForDialog } from "./placementBinding";
+import { soundNotices } from "./notices";
 import { placementHost } from "./host";
 import { completionNotice, placementFlow, placementProblem, sameProject } from "./placementFlow";
 
 type Session = ReturnType<typeof useSession>;
-type Notice = { text: string; reveal?: number; token?: string; pending?: boolean };
 type Binding = { session: Session; playlist: PlaylistModel };
 
 function describeClip(destination: { track: number; startTick: number }, { session, playlist }: Binding) {
@@ -30,8 +30,10 @@ function describeClip(destination: { track: number; startTick: number }, { sessi
 function bind(
   latest: Binding, waiting: (sound: Sound | null) => void,
   preview: (preview: DragPreview | null) => void,
-  show: (notice: Notice) => void, hide: (notice: Notice) => void,
+  reveal: (id: number) => void,
 ) {
+  const notices = soundNotices();
+  const { show, hide } = notices;
   const stamp = () => latest.session.context.stamp();
   const current = () => latest.session.latest.current.view && !isProjectReplacing() && !modalIsOpen() ? stamp() : null;
   const work = new TransitionWork();
@@ -59,28 +61,23 @@ function bind(
       if (!job) throw "cancelled";
       const origin = stamp();
       const valid = () => pending === job && sameProject(stamp(), origin);
-      do {
-        await waitForDialog(() => !!current(), valid, job.expires);
-        if (!await settleProjectEdits(latest.playlist.settleMedia)) return false;
-      } while (!current());
-      return true;
+      await waitForDialog(() => !!current(), valid, job.expires);
+      return settleProjectEdits(latest.playlist.settleMedia);
     },
     async ordered(edit) {
       const job = pending;
       if (!job) throw "cancelled";
       const origin = stamp();
       const valid = () => pending === job && sameProject(stamp(), origin);
-      await publishInOrder(latest.session.enqueueMutation, work, valid, () => !!current(), async () => {
-        if (job.destination.kind === "clip") {
-          // React may still show the previous edit. Certify the controller's
-          // accepted pages against the current revision inside this lane.
-          const version = await Promise.resolve(latest.playlist.historyStamp()).catch(() => null);
-          const { snapshot, requiresRefresh } = latest.playlist.automationContext().state;
-          job.clips = version && !requiresRefresh ? acceptedClipIds(snapshot, version, origin.generation) : null;
-          if (!valid() || !current()) throw "unsettled";
-        }
-        await edit();
-      });
+      const captureClips = async () => {
+        // Certify accepted pages inside the project queue, before the final
+        // pointer and dialog check. React may still show the previous edit.
+        const version = await Promise.resolve(latest.playlist.historyStamp()).catch(() => null);
+        const { snapshot, requiresRefresh } = latest.playlist.automationContext().state;
+        job.clips = version && !requiresRefresh ? acceptedClipIds(snapshot, version, origin.generation) : null;
+      };
+      return publishInOrder(latest.session.enqueueMutation, work, valid, () => !!current(), edit, job.expires,
+        job.destination.kind === "clip" ? captureClips : undefined);
     },
     ids(clip) {
       if (clip) {
@@ -116,6 +113,7 @@ function bind(
       if (reply.kind === "sampler") {
         const { view } = reply;
         const channel = view.channels.at(-1)!;
+        reveal(channel.id);
         message = "Added " + channel.name;
         if (reply.pattern && destination?.kind === "hit") {
           const { id, revision, name } = reply.pattern;
@@ -130,8 +128,7 @@ function bind(
           message += describeClip(destination, latest);
         }
       }
-      show({ text: completionNotice(message, late), token: reply.undo?.token,
-        reveal: reply.kind === "sampler" ? reply.view.channels.at(-1)?.id : undefined });
+      show({ text: completionNotice(message, late), token: reply.undo?.token });
     },
   });
   const host = placementHost({
@@ -145,15 +142,14 @@ function bind(
   });
   const model = new BrowserModel({ ...host, current });
   const drag = soundDrag(model, () => latest.session.latest.current.view, preview);
-  return { model, work, flow, latest, drag };
+  return { model, work, flow, latest, drag, notices };
 }
 
 export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
   const [waiting, setWaiting] = useState<Sound | null>(null);
   const [preview, setPreview] = useState<DragPreview | null>(null);
-  const [notice, setNotice] = useState<Notice | null>(null);
-  const [binding] = useState(() => bind({ session, playlist }, setWaiting, setPreview, setNotice,
-    previous => setNotice(value => previous === value ? null : value)));
+  const [reveal, setReveal] = useState<number>();
+  const [binding] = useState(() => bind({ session, playlist }, setWaiting, setPreview, setReveal));
   useLayoutEffect(() => { Object.assign(binding.latest, { session, playlist }); }, [binding, session, playlist]);
   useEffect(() => {
     void binding.flow.start();
@@ -161,29 +157,26 @@ export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
     let interrupted: string | undefined;
     const retiring = onProjectReplacing(() => { interrupted = binding.model.retirePlacements(); });
     const reportInterrupted = () => {
-      if (interrupted) setNotice({ text: placementProblem("notAdded", interrupted).message });
+      if (interrupted) binding.notices.show({ text: placementProblem("notAdded", interrupted).message });
       interrupted = undefined;
     };
     const failed = onProjectReplaceFailed(reportInterrupted);
     const replaced = onProjectReplaced(() => {
       binding.model.stop();
       binding.model.clearSelection();
-      setNotice(null);
+      setReveal(undefined);
+      binding.notices.show(null);
       reportInterrupted();
     });
     return () => { binding.drag.cancel(); unregister(); retiring(); replaced(); failed(); };
   }, [binding]);
-  useEffect(() => {
-    if (!notice || notice.pending) return;
-    const id = setTimeout(() => setNotice(value => value === notice ? null : value), 5000);
-    return () => clearTimeout(id);
-  }, [notice]);
-  const display: Notice | null = preview ? { text: preview.offTrack ? "Drop on a Playlist track." :
+  const previewText = preview ? preview.offTrack ? "Drop on a Playlist track." :
     "Add " + soundName(preview.sound.name) + (preview.clip ? describeClip(preview.clip, { session, playlist }) :
-      preview.step !== undefined ? " at step " + (preview.step + 1) : " as a new channel") } : notice;
-  return { model: binding.model, waiting, preview: preview?.clip || preview?.offTrack ? null : preview,
-    startDrag: binding.drag.start, notice: display, unsettled: binding.work.unsettled,
-    active: binding.flow.active, dismiss: () => setNotice(null) };
+      preview.step !== undefined ? " at step " + (preview.step + 1) : " as a new channel") : undefined;
+  return useMemo(() => ({
+    model: binding.model, waiting, reveal, preview: preview?.clip || preview?.offTrack ? null : preview,
+    startDrag: binding.drag.start, cancelDrag: binding.drag.cancel, notices: binding.notices, previewText, unsettled: binding.work.unsettled,
+  }), [binding, waiting, reveal, preview, previewText]);
 }
 
 export type SoundPlacement = ReturnType<typeof useSoundPlacement>;

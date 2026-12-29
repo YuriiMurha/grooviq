@@ -1,0 +1,162 @@
+import type { Page } from "@playwright/test";
+import type { PlacementRequest, ProjectView } from "../src/api/generated/contract";
+import { expect, generatedWav, grid, gridCells, project, soundsFor, test, workspaceReady } from "./fixture";
+
+const nextProject = "/qa/next.grooviq";
+const bell = "/qa/sounds/Bell.wav";
+test.use({ seed: {
+  project: project(["Kick"], {}, { arrangement: {
+    tracks: [{ id: 7, name: "Hits", color: 3, mute: false }], clips: [], audioAssets: [], loopRegion: null,
+  } }),
+  files: { ...soundsFor(["Kick", "Rim", "Hat"]), [bell]: { kind: "sample", wav: generatedWav() },
+    [nextProject]: { kind: "project", project: project(["Hat"]) } },
+} });
+
+type Probe = { preparing: boolean; ready: boolean; release?: () => void };
+type Shell = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+type Host = Window & { __TAURI_INTERNALS__: Shell; probe: Probe };
+
+// Supply generated library results to the empty-library mock. Exercise its
+// existing rack, Playlist and history commands for the resulting edits.
+async function openLibrary(app: Page, hold = false) {
+  await app.evaluate(hold => {
+    const host = window as unknown as Host;
+    const shell = host.__TAURI_INTERNALS__;
+    const invoke = shell.invoke;
+    const probe = host.probe = { preparing: false, ready: false } as Probe;
+    const hits = ["Bell", "Rim"].map((name, i) => ({ id: String(i + 1).repeat(32), name, folder: "" }));
+    let request: PlacementRequest;
+    let ticket = 0;
+    shell.invoke = async (cmd, args) => {
+      if (cmd === "library_folders") return { ticket: "0", restoring: false, notice: null, folders: [
+        { id: 1, revision: "1", status: "ready", sounds: hits.length, name: "Kit", limits: [], unreadable: 0 },
+      ] };
+      if (cmd === "library_search") return { revision: "1", next: null, hits };
+      if (cmd === "library_describe") return { kind: "audio", seconds: 1, peaks: [1] };
+      if (cmd === "library_preview") return;
+      if (cmd === "library_prepare_placement") {
+        request = args?.request as PlacementRequest;
+        probe.preparing = true;
+        if (hold && !ticket) await new Promise<void>(resolve => { probe.release = resolve; });
+        probe.ready = true;
+        return ++ticket;
+      }
+      if (cmd !== "library_commit_placement") return invoke(cmd, args);
+      if (args?.ticket !== ticket) throw new Error("Unexpected ticket");
+      const { generation, destination, id } = request;
+      const name = hits.find(h => h.id === id)!.name;
+      const path = "/qa/sounds/" + name + ".wav";
+      if (destination.kind === "clip") {
+        const { revision } = await invoke("arrangement_view", { offset: 0, limit: 1 }) as { revision: number };
+        const arrangement = await invoke("audio_import", { generation, revision, path, ticket, name,
+          track: destination.track, startTick: destination.startTick });
+        return { kind: "clip", arrangement, undo: await invoke("history_head", { undo: true }) };
+      }
+      let view = await invoke("channel_add", { generation, path }) as ProjectView;
+      if (destination.kind === "hit") {
+        view = await invoke("project_edit", { generation,
+          stamp: { generation, patternId: destination.pattern, revision: view.notesRevision },
+          edit: { kind: "toggleStep", channel: view.channels.at(-1)!.id, step: destination.step },
+        }) as ProjectView;
+      }
+      return { kind: "sampler", view, pattern: null, undo: await invoke("history_head", { undo: true }) };
+    };
+  }, hold);
+  await app.getByRole("button", { name: "Add folder" }).click();
+}
+
+async function startBell(app: Page) {
+  await app.getByRole("option", { name: /Bell/ }).click();
+  await app.getByRole("listbox").press("Enter");
+  await app.waitForFunction(() => (window as unknown as Host).probe.preparing);
+}
+
+async function ready(app: Page) {
+  await app.evaluate(() => (window as unknown as Host).probe.release?.());
+  await app.waitForFunction(() => (window as unknown as Host).probe.ready);
+}
+
+async function dragToStep(app: Page) {
+  const box = (await grid(app).boundingBox())!;
+  const cell = (await gridCells(app))(0, 3);
+  await app.getByRole("option", { name: /Rim/ }).hover();
+  await app.mouse.down();
+  await app.mouse.move(box.x + cell.x, box.y + cell.y, { steps: 6 });
+  await expect(app.getByRole("button", { name: "Add Rim at step 4", exact: true })).toBeVisible();
+}
+
+test("a second drag keeps the first prepared sound and the captured step", async ({ app, mock }) => {
+  await openLibrary(app, true);
+  await startBell(app);
+  await dragToStep(app);
+  await ready(app);
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+  await app.mouse.up();
+  await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Bell", "Rim"]);
+  await expect.poll(async () => (await mock.calls("project_edit")).map(c => c.args.edit)).toContainEqual({
+    kind: "toggleStep", channel: (await mock.view()).channels[2].id, step: 3,
+  });
+});
+
+test("drop a named sound on a Playlist track without adding a channel", async ({ app, mock }) => {
+  await openLibrary(app);
+  const canvas = app.getByRole("application", { name: "Playlist clips" });
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  const box = (await canvas.boundingBox())!;
+  await app.getByRole("option", { name: /Bell/ }).hover();
+  await app.mouse.down();
+  await app.mouse.move(box.x + 60, box.y + 32, { steps: 8 });
+  await app.mouse.up();
+  await expect(app.locator(".sound-action")).toContainText("Bell");
+  expect((await mock.calls("audio_import"))[0].args).toMatchObject({ name: "Bell", track: 7, startTick: 960 });
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+});
+
+test("Escape cancels the drag and preserves the earlier choice and Playlist position", async ({ app, mock }) => {
+  await openLibrary(app);
+  const canvas = app.getByRole("application", { name: "Playlist clips" });
+  const before = await canvas.boundingBox();
+  await app.getByRole("option", { name: /Bell/ }).click();
+  const waiting = app.getByRole("button", { name: "Add Bell at step 4", exact: true });
+  await expect(waiting).toBeVisible();
+  expect(await canvas.boundingBox()).toEqual(before);
+  await dragToStep(app);
+  expect(await canvas.boundingBox()).toEqual(before);
+  await app.keyboard.press("Escape");
+  await app.mouse.up();
+  await expect(waiting).toBeVisible();
+  await app.keyboard.press("Escape");
+  await expect(waiting).toHaveCount(0);
+  expect(await canvas.boundingBox()).toEqual(before);
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+});
+
+test("Enter keeps the list focused and Undo removes the new channel", async ({ app, mock }) => {
+  await openLibrary(app);
+  await startBell(app);
+  await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
+  await expect(app.getByRole("listbox")).toBeFocused();
+  await app.locator(".sound-action").getByRole("button", { name: "Undo" }).click();
+  await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick"]);
+});
+
+test("the Open picker holds a ready sound until Cancel or a different project", async ({ app, mock }) => {
+  const modifier = await app.evaluate(() => /^Mac/.test(navigator.platform) ? "Meta" : "Control");
+  for (const chosen of [null, nextProject]) {
+    if (chosen) { await app.reload(); await workspaceReady(app); }
+    await openLibrary(app, true);
+    await mock.eval("m => m.holdCommand('plugin:dialog|open')");
+    await mock.eval("m => m.queueDialog(" + JSON.stringify(chosen) + ")");
+    await startBell(app);
+    await app.keyboard.press(modifier + "+o");
+    await expect.poll(async () => (await mock.calls("plugin:dialog|open")).length).toBe(1);
+    await ready(app);
+    expect(await mock.calls("channel_add")).toHaveLength(0);
+    await mock.eval("m => m.releaseCommand('plugin:dialog|open')");
+    await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(chosen ? ["Hat"] : ["Kick", "Bell"]);
+    if (chosen) {
+      await expect(app.locator(".sound-action")).toContainText("Bell");
+      expect(await mock.calls("channel_add")).toHaveLength(0);
+    }
+  }
+});

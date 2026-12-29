@@ -47,6 +47,8 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     const unregister = registerGestureCancellation(stop);
     const retire = onProjectReplacing(stop);
     let shown: DragPreview | null = null;
+    let last = event;
+    let frame = 0;
     function hit(e: PointerEvent) {
       const target = document.elementFromPoint(e.clientX, e.clientY);
       const project = view();
@@ -56,6 +58,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     function stop() {
       drag.cancel();
       events.abort();
+      cancelAnimationFrame(frame);
       unregister();
       retire();
       if (host.hasPointerCapture(id)) host.releasePointerCapture(id);
@@ -64,8 +67,9 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       cancel = undefined;
     }
     cancel = stop;
-    window.addEventListener("pointermove", e => {
+    function move(e: PointerEvent) {
       if (e.pointerId !== id) return;
+      last = e;
       const now = source();
       if (!now) return stop();
       if (!drag.dragging) {
@@ -92,7 +96,14 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
         shown = target || offTrack ? { sound, step, clip, offTrack } : null;
         show(shown);
       }
-    }, options);
+    }
+    function refresh() {
+      if (!drag.dragging || frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; move(last); });
+    }
+    window.addEventListener("pointermove", move, options);
+    window.addEventListener("scroll", refresh, options);
+    window.addEventListener("wheel", refresh, { ...options, passive: true });
     window.addEventListener("pointerup", e => {
       if (e.pointerId !== id) return;
       const result = drag.release(point(e), source(), drag.dragging ? hit(e) : null);
@@ -103,13 +114,10 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     host.addEventListener("lostpointercapture", e => { if (e.target === host) lost(e); }, options);
     window.addEventListener("pointercancel", lost, options);
     window.addEventListener("blur", stop, { signal: events.signal });
-    window.addEventListener("keydown", e => {
-      if (e.key !== "Escape" || e.isComposing || e.repeat) return;
-      model.stop();
-      stop();
-      e.preventDefault();
-      e.stopPropagation();
-    }, options);
   };
-  return { start, cancel: () => cancel?.() };
+  return { start, cancel() {
+    if (!cancel) return false;
+    cancel();
+    return true;
+  } };
 }

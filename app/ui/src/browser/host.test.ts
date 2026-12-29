@@ -3,6 +3,7 @@ import type { invokeCommand } from "../api/ipc";
 import type { LibrarySnapshot } from "../api/generated/contract";
 import { BrowserModel } from "./browser";
 import { placementHost, type PlacementPort } from "./host";
+import type { RecoveredPlacement } from "./placementFlow";
 import { nativeLibrary } from "./native";
 import { PlacementDrag, type Destination } from "./placement";
 
@@ -329,20 +330,24 @@ test("teardown withdraws a visible hint once and a late answer cannot hide anoth
   expect(hidden).toHaveBeenCalledTimes(1);
 });
 
-test("recovery crosses the native adapter and host once with the captured name", async () => {
+test("the native adapter and host report the recovered pick and distinguish a late Escape", async () => {
   const { model, submit, report, waiting } = await fixture();
-  submit.mockResolvedValueOnce("recovered");
-  model.move(0);
-  await model.place();
-  expect(report).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(model.row(0)!.name));
-  expect(waiting).toHaveBeenLastCalledWith(null);
-  expect(model.selected).toBeUndefined();
+  for (const escapeAfterSend of [false, true]) {
+    submit.mockResolvedValueOnce({ escapeAfterSend });
+    model.audition(0);
+    await model.place();
+    expect(report).toHaveBeenLastCalledWith(expect.stringContaining(model.row(0)!.name));
+    expect(waiting).toHaveBeenLastCalledWith(null);
+    expect(model.selected).toBeUndefined();
+  }
+  expect(report).toHaveBeenCalledTimes(2);
+  expect(report.mock.calls[0][0]).not.toBe(report.mock.calls[1][0]);
 });
 
 test("a retired queue cannot report recovery or clear the remounted choice", async () => {
   const { model, submit, report, close } = await fixture();
-  let resolve!: (result: "recovered") => void;
-  submit.mockReturnValueOnce(new Promise<"recovered">(done => { resolve = done; }));
+  let resolve!: (result: RecoveredPlacement) => void;
+  submit.mockReturnValueOnce(new Promise<RecoveredPlacement>(done => { resolve = done; }));
   model.move(0);
   const pending = model.place();
   close();
@@ -352,7 +357,7 @@ test("a retired queue cannot report recovery or clear the remounted choice", asy
   model.move(1);
   const picked = model.selected!;
   expect(picked).toBeDefined();
-  resolve("recovered");
+  resolve({ escapeAfterSend: false });
   await vi.advanceTimersByTimeAsync(0);
   expect(report).not.toHaveBeenCalled();
   expect(model.selected).toBe(picked);
@@ -381,4 +386,17 @@ test("a second pointer click only repeats the add when a different pick is waiti
   model.addClick(3);
   await vi.advanceTimersByTimeAsync(0);
   expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([model.row(0)!.id, model.row(1)!.id]);
+});
+
+test("two separate single clicks on the same waiting pick both add it", async () => {
+  const { model, submit } = await fixture();
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  model.move(0);
+  model.addClick(1);
+  await vi.advanceTimersByTimeAsync(1500);
+  model.addClick(1);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(submit.mock.calls.map(([r]) => r.sound.id)).toEqual([model.row(0)!.id, model.row(0)!.id]);
 });

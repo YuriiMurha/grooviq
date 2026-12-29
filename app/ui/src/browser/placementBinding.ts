@@ -10,20 +10,41 @@ export async function publishInOrder(
   valid: () => boolean,
   allowed: () => boolean,
   edit: () => Promise<void>,
-) {
+  expires: number,
+  beforeSend?: () => Promise<void>,
+): Promise<void | "deferred"> {
+  let deferred = false;
   let delivered = false;
   let refusal: { reason: unknown } | undefined;
-  const result = await withRollHistoryBarrier(still => enqueue(async () => {
-    if (!still() || !allowed() || historyDragActive()) return;
-    await work.run(async () => {
-      try { await edit(); }
-      catch (reason) { refusal = { reason }; }
-    }, () => true);
-    delivered = true;
-  }), valid);
+  let queued: Promise<void> | undefined;
+  const result = await withRollHistoryBarrier(still => {
+    queued = enqueue(async () => {
+      if (!valid()) return;
+      if (beforeSend) await beforeSend();
+      if (performance.now() >= expires) {
+        refusal = { reason: "notAdded" };
+        return;
+      }
+      // The roll barrier's still() checks the pointer again at this turn.
+      if (!still() || !allowed()) {
+        deferred = true;
+        return;
+      }
+      await work.run(async () => {
+        try { await edit(); }
+        catch (reason) { refusal = { reason }; }
+      }, () => true);
+      delivered = true;
+    });
+    return queued;
+  }, valid);
+  // Detaching the roll releases its barrier immediately. A project command
+  // already sent still owns this placement until its answer arrives.
+  await queued;
   if (refusal) throw refusal.reason;
-  // A roll can close after dispatch. The same project's answer still counts.
-  if (!delivered) throw result.status === "cancelled" ? result.error ?? "unsettled" : "unsettled";
+  if (delivered) return;
+  if (deferred || (result.status === "cancelled" && result.reason === "blocked")) return "deferred";
+  throw result.status === "cancelled" ? result.error ?? "unsettled" : "unsettled";
 }
 
 export function clipPosition(
@@ -40,7 +61,7 @@ export function clipPosition(
 export async function waitForDialog(ready: () => boolean, valid: () => boolean, expires: number) {
   while (valid()) {
     if (performance.now() >= expires) throw "notAdded";
-    if (ready()) return;
+    if (ready() && !historyDragActive()) return;
     await new Promise(resolve => setTimeout(resolve, 40));
   }
   throw "cancelled";

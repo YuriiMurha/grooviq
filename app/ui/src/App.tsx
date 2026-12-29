@@ -37,8 +37,8 @@ import {
   type Output,
 } from "./audio";
 import { AudioReplay } from "./toast/audioReplay";
-import { HintBar } from "./hint/HintBar";
 import { RecordingEnd, RecordPresses } from "./hint/recordingEnd";
+import { SoundAction } from "./browser/SoundAction";
 import { MeterHistory, type MeterContext } from "./meter/history";
 import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
@@ -556,14 +556,9 @@ export function App() {
           )}
           {view && <Workspace sounds={sounds} panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
-        {sounds.notice ? <footer className="hintbar sound-action" role="status">
-          <span>{sounds.notice.text}</span>
-          {sounds.notice.token && <button type="button" onClick={() => {
-            if (sounds.notice?.token) stepHistory(false, sounds.notice.token);
-            sounds.dismiss();
-          }}>Undo</button>}
-        </footer> : <HintBar history={{ line: session.undoLine, undo: token => stepHistory(false, token),
-          patterns: patterns.state.canonical, view }} />}
+        <SoundAction notices={sounds.notices} preview={sounds.previewText}
+          history={{ line: session.undoLine, undo: token => stepHistory(false, token),
+            patterns: patterns.state.canonical, view }} />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
         {flows.dialogs}
       </div>

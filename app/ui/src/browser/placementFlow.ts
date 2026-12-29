@@ -3,6 +3,8 @@ import { finishAdjustments } from "../project/pending";
 import type { PlacementPort } from "./host";
 import { validDestination } from "./placement";
 
+export type RecoveredPlacement = { escapeAfterSend: boolean };
+
 type Submission = Parameters<PlacementPort["submit"]>[0];
 
 // Capture the exact native revision string. Labels and the UI replacement
@@ -37,7 +39,7 @@ export type PlacementSession<Reply> = {
   // After sending, an open dialog cannot invalidate a committed edit.
   stamp: () => ProjectStamp;
   settle: () => Promise<boolean>;
-  ordered: (edit: () => Promise<void>) => Promise<void>;
+  ordered: (edit: () => Promise<void>) => Promise<void | "deferred">;
   publish: (reply: Reply, origin: ProjectStamp, escapeAfterSend: boolean) => void | Promise<void>;
   ids: (clip: boolean) => readonly number[] | null;
   recover: (origin: ProjectStamp, clip: boolean, signal: AbortSignal) => Promise<readonly number[]>;
@@ -93,7 +95,7 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
     return true;
   }
 
-  async function submit(input: Submission) {
+  async function submit(input: Submission): Promise<void | RecoveredPlacement> {
     const origin = { ...input.project };
     const request = placementRequest(input);
     let finish!: () => void;
@@ -138,10 +140,8 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
       }));
       check();
       finishAdjustments();
-      if (!await wait(session.settle())) throw "unsettled";
-      check();
       let result: "added" | "recovered" | undefined;
-      await wait(session.ordered(async () => {
+      const send = async () => {
         if (job.stage !== "ready") return;
         check();
         const clip = request.destination.kind === "clip";
@@ -166,13 +166,20 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
         check();
         await session.publish(reply, origin, job.escapeAfterSend);
         result = "added";
-      }).catch(reason => {
-        if (job.stage !== "sent") throw "unsettled";
-        throw reason;
-      }));
-      check();
+      };
+      for (;;) {
+        // Wait for earlier edits, including ones whose refusal was already shown.
+        await wait(session.settle());
+        check();
+        const turn = await wait(session.ordered(send).catch(reason => {
+          if (job.stage !== "sent" && reason !== "notAdded") throw "unsettled";
+          throw reason;
+        }));
+        check();
+        if (turn !== "deferred" || result) break;
+      }
       if (!result) throw "unsettled";
-      if (result === "recovered") return result;
+      if (result === "recovered") return { escapeAfterSend: job.escapeAfterSend };
     } catch (reason) {
       check();
       if (isRefusal(reason) && reason.kind === "library") throw reason.reason;

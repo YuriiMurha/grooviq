@@ -1,4 +1,7 @@
 import { expect, test, vi } from "vitest";
+import { setRollHistory, trackDrags } from "../project/noteHistory";
+import { CommitQueue } from "../roll/commitQueue";
+import { NoteStore } from "../roll/noteStore";
 import { ProjectCommandQueue, TransitionWork } from "../project/pending";
 import { acceptedClipIds, clipPosition, publishInOrder, waitForDialog } from "./placementBinding";
 
@@ -7,7 +10,7 @@ function fixture() {
   const work = new TransitionWork();
   const valid = vi.fn(() => true);
   const allowed = vi.fn(() => true);
-  const run = (edit: () => Promise<void>) => publishInOrder(job => queue.enqueue(job), work, valid, allowed, edit);
+  const run = (edit: () => Promise<void>) => publishInOrder(job => queue.enqueue(job), work, valid, allowed, edit, performance.now() + 30_000);
   return { queue, work, valid, allowed, run };
 }
 
@@ -27,11 +30,11 @@ test("a transition starting before the queue turn prevents the send", async () =
   const edit = vi.fn(async () => {});
   const turn = run(edit);
   allowed.mockReturnValue(false);
-  await expect(turn).rejects.toBe("unsettled");
+  await expect(turn).resolves.toBe("deferred");
   expect(edit).not.toHaveBeenCalled();
 });
 
-test("settlement waits for a sent edit even when the editor closes", async () => {
+test("settlement waits for a sent edit even when its origin becomes stale", async () => {
   const { work, valid, run } = fixture();
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });
@@ -44,6 +47,35 @@ test("settlement waits for a sent edit even when the editor closes", async () =>
   await edit;
   expect(await done).toBe(true);
   expect(work.unsettled()).toBe(false);
+});
+
+test.each(["applied", "refused"])("a roll closed after send waits for the project answer (%s)", async answer => {
+  const { work, run } = fixture();
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: vi.fn() });
+  const close = setRollHistory(roll);
+  let reply!: () => void;
+  const gate = new Promise<void>(resolve => { reply = resolve; });
+  const refusal = { kind: "patternChanged" };
+  const send = vi.fn(async () => {
+    await gate;
+    if (answer === "refused") throw refusal;
+  });
+  const completed = vi.fn();
+  const result = run(send).then(() => completed("applied"), error => completed("refused", error));
+  try {
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(work.unsettled()).toBe(true);
+    close();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(completed).not.toHaveBeenCalled();
+    const settled = work.settle();
+    reply();
+    await result;
+    if (answer === "refused") expect(completed).toHaveBeenCalledExactlyOnceWith("refused", refusal);
+    else expect(completed).toHaveBeenCalledExactlyOnceWith("applied");
+    expect(await settled).toBe(true);
+    expect(work.unsettled()).toBe(false);
+  } finally { close(); reply(); await roll.flush(); }
 });
 
 test("a clip position uses the visible track order and the project meter", () => {
@@ -95,4 +127,39 @@ test("a partial or superseded list cannot establish which clip the browser added
   expect(acceptedClipIds({ ...page, revision: 2 }, current, 1)).toBeNull();
   expect(acceptedClipIds({ ...page, total: 2 }, current, 1)).toBeNull();
   expect(acceptedClipIds(null, current, 1)).toBeNull();
+});
+
+test("a held pointer keeps the prepared sound out of both queues until release", async () => {
+  vi.useFakeTimers();
+  const win = new EventTarget();
+  const untrack = trackDrags(win);
+  try {
+    win.dispatchEvent(new Event("pointerdown"));
+    const admitted = vi.fn();
+    const waiting = waitForDialog(() => true, () => true, performance.now() + 30_000).then(admitted);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(admitted).not.toHaveBeenCalled();
+    win.dispatchEvent(new Event("pointerup"));
+    await vi.advanceTimersByTimeAsync(40);
+    await waiting;
+    expect(admitted).toHaveBeenCalledTimes(1);
+  } finally { untrack(); vi.useRealTimers(); }
+});
+
+test("a dialog opening during the clip revision read defers an unsent edit", async () => {
+  const { queue, work, valid, allowed } = fixture();
+  const send = vi.fn(async () => {});
+  const before = async () => { allowed.mockReturnValue(false); };
+  const turn = publishInOrder(job => queue.enqueue(job), work, valid, allowed, send, performance.now() + 30_000, before);
+  await expect(turn).resolves.toBe("deferred");
+  expect(send).not.toHaveBeenCalled();
+  expect(await queue.flush()).toBe(true);
+});
+
+test("a ticket expiring in the queue cannot send or block the next project edit", async () => {
+  const { queue, work, valid, allowed } = fixture();
+  const send = vi.fn(async () => {});
+  await expect(publishInOrder(job => queue.enqueue(job), work, valid, allowed, send, 0)).rejects.toBe("notAdded");
+  expect(send).not.toHaveBeenCalled();
+  expect(await queue.flush()).toBe(true);
 });

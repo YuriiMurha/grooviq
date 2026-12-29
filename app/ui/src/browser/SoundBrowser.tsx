@@ -1,5 +1,8 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent, RefObject } from "react";
+import { historyDragActive } from "../project/noteHistory";
+import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
+import { placementEscape } from "./placement";
 import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
 import { BrowserModel, busy, categories, nameParts, peakHeight, problem, soundName, time, visibleRange } from "./browser";
@@ -209,8 +212,8 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
 
 // The workspace and the panel share one model so a drop and Enter go
 // through the same placement guard, even when the overlay is hidden.
-export function SoundBrowser({ model, narrow, density = "compact", overlayRef, startDrag }: {
-  model: BrowserModel; narrow: boolean; density?: Density; startDrag?: StartDrag; overlayRef?: RefObject<(() => void) | null>;
+export function SoundBrowser({ model, narrow, density = "compact", closeRow, startDrag, cancelDrag }: {
+  model: BrowserModel; narrow: boolean; density?: Density; startDrag?: StartDrag; cancelDrag?: () => boolean; closeRow?: () => void;
 }) {
   useSyncExternalStore(model.subscribe, model.snapshot);
   useEffect(() => model.connect(), [model]);
@@ -267,36 +270,47 @@ export function SoundBrowser({ model, narrow, density = "compact", overlayRef, s
     };
   }, [expanded, narrow, model]);
 
-  useLayoutEffect(() => {
-    if (!overlayRef) return;
-    overlayRef.current = narrow && expanded ? close : null;
-    return () => { overlayRef.current = null; };
-  }, [overlayRef, narrow, expanded, close]);
-
+  const escape = useEffectEvent((event: globalThis.KeyboardEvent, silenced: boolean) => {
+    if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || modalIsOpen()) return;
+    if (isTypingTarget(event.target, "project") &&
+        !(event.target instanceof Element && event.target.closest(".sb-host"))) return;
+    const { dismiss } = placementEscape({
+      drag: historyDragActive(),
+      menu: !!document.querySelector('[role="menu"], [role="dialog"]:not([data-device-window]), [role="listbox"]:not(.sb-results):not([hidden]), .roll-feel[open]'),
+      find: false, overlay: narrow && expanded, placement: model.host.active?.(), row: !!closeRow,
+      waiting: !!model.selected, preview: silenced,
+    });
+    if (dismiss === "overlay") close();
+    else if (dismiss === "placement") model.cancelPlacement();
+    else if (dismiss === "row") closeRow?.();
+    else if (dismiss === "waiting") model.clearSelection();
+    else if (dismiss || !silenced) return;
+    event.preventDefault();
+  });
   useEffect(() => {
-    if (overlayRef) return;
-    function escape(event: globalThis.KeyboardEvent) {
-      if (event.key !== "Escape" || event.isComposing || event.repeat || event.defaultPrevented) return;
-      if (narrow && expanded) close();
-      else if (model.cancelPlacement()) model.stop();
-      else if (model.auditionPending) model.stop();
-      else if (model.selected) model.clearSelection();
-      else return;
-      event.stopPropagation();
-      event.preventDefault();
+    // Menus may consume Escape during capture. A press that silenced the
+    // preview must never also discard the waiting choice.
+    let silenced: globalThis.KeyboardEvent | undefined;
+    function capture(event: globalThis.KeyboardEvent) {
+      if (event.key !== "Escape" || event.isComposing || event.repeat) return;
+      if (model.auditionPending) {
+        model.stop();
+        silenced = event;
+      }
+      if (cancelDrag?.()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }
-    // Kit menus consume Escape during capture. Let the menu close first.
-    function silenceMenu(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape" && !event.isComposing && !event.repeat &&
-          panel.current?.querySelector('[aria-haspopup="menu"][aria-expanded="true"]')) model.stop();
-    }
-    window.addEventListener("keydown", silenceMenu, true);
-    window.addEventListener("keydown", escape);
+    const key = (event: globalThis.KeyboardEvent) => escape(event, silenced === event);
+    window.addEventListener("keydown", capture, true);
+    window.addEventListener("keydown", key);
     return () => {
-      window.removeEventListener("keydown", silenceMenu, true);
-      window.removeEventListener("keydown", escape);
+      window.removeEventListener("keydown", capture, true);
+      window.removeEventListener("keydown", key);
     };
-  }, [expanded, narrow, model, close, overlayRef]);
+  }, [model, cancelDrag]);
 
   return (
     <div className="sb-host" data-narrow={narrow}
@@ -316,7 +330,7 @@ export function SoundBrowser({ model, narrow, density = "compact", overlayRef, s
         aria-expanded={expanded} ref={trigger} title="Sounds" aria-label="Sounds" onClick={() => expanded ? close() : setExpanded(true)}>
         <Glyph name="audio-waveform" />
       </button>}
-      {overlayRef && narrow && expanded && <div aria-hidden="true" className="sb-dismiss" />}
+      {narrow && expanded && <div aria-hidden="true" className="sb-dismiss" />}
       {open && <aside className="sb-panel" id={panelId} aria-label="Sound browser" ref={panel}
         data-density={density} style={{ "--sb-pitch": pitch + "px" } as React.CSSProperties}>
         <header className="sb-title">
