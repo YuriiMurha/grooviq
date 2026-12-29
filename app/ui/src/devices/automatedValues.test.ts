@@ -194,6 +194,13 @@ it("keeps a value through a missing capture, expires it and acquires the replace
     read.mockRejectedValueOnce(new Error("command failed"));
     await tick();
     expect(host.reader.value("tune")).toBeUndefined();
+    // A failed command clears the display but must not pin the old instance forever.
+    result = null;
+    await vi.advanceTimersByTimeAsync(250);
+    result = capture({ tune: 11 }, { instance: "15", frames: "4096" });
+    await tick();
+    expect(read).toHaveBeenLastCalledWith(target, null);
+    expect(host.reader.value("tune")).toBe(11);
   } finally { host.reset(); }
 });
 
