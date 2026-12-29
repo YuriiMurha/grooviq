@@ -762,7 +762,14 @@ fn starter_manifest_filters_stale_entries_and_preserves_normal_ids() {
         fs::write(&manifest, bad).unwrap();
         assert!(Index::starter(&f.folder).is_err(), "{bad}");
     }
-    fs::write(&manifest, vec![b'x'; 65_537]).unwrap();
+    // Zero-pad a valid revision so the extra newline is the only difference.
+    let header = "Grooviq starter sounds v1\n";
+    let tail = "42\nDrums/Kick.wav";
+    let padding = "0".repeat(65_536 - header.len() - tail.len());
+    let limit = format!("{header}{padding}{tail}");
+    fs::write(&manifest, &limit).unwrap();
+    assert_eq!(Index::starter(&f.folder).unwrap().unwrap().0, 42);
+    fs::write(&manifest, format!("{limit}\n")).unwrap();
     assert!(Index::starter(&f.folder).is_err());
     fs::write(&manifest, "Grooviq starter sounds v1\n42\nDrums/Kick.wav\n").unwrap();
     let (version, index) = Index::starter(&f.folder).unwrap().unwrap();
