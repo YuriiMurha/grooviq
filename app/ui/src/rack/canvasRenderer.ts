@@ -2,7 +2,7 @@ import { EDGE } from "./rackLayout";
 import { RING_GAP, RING_WIDTH } from "./glRenderer";
 import { FLAG_BAR, FLAG_BEAT_B, FLAG_FOCUS, FLAG_SILENT, STRIDE, fillHeight, type GridLayout } from "./gridModel";
 import type { GridRenderer, Palette, Rgba } from "./palette";
-import { BAND_ALPHA, EMPTY_LIGHT, TOP_SHARE, bandHeight, bandLeft, bandRadius, bandWidth, createRepaint } from "./playheadColumn";
+import { BAND_ALPHA, EMPTY_LIGHT, MIN_FACE_LIGHT, TOP_SHARE, bandHeight, bandLeft, bandRadius, bandWidth, createRepaint } from "./playheadColumn";
 
 // The same picture as the WebGL2 renderer, with the Canvas 2D API, for a machine without WebGL2.
 // It walks the cell records twice: the offset second ink first, then the cells.
@@ -117,9 +117,10 @@ export function createCanvasRenderer(canvas: HTMLCanvasElement): GridRenderer {
             const fill = fillHeight(h, velocity);
             ctx.fillStyle = css(ink);
             ctx.fillRect(x, y + h - fill, w, fill);
-            if (inBand && !(flags & FLAG_SILENT)) {
-              lighten(ctx, flash * TOP_SHARE, x, y, w, h - fill);
-              lighten(ctx, flash, x, y + h - fill, w, fill);
+            if (inBand) {
+              const pulse = flags & FLAG_SILENT ? 0 : flash;
+              lighten(ctx, Math.max(MIN_FACE_LIGHT, pulse * TOP_SHARE), x, y, w, h - fill);
+              if (pulse > 0) lighten(ctx, pulse, x, y + h - fill, w, fill);
             }
           } else {
             // A roll row's well is lit only where the band crosses it.

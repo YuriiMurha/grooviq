@@ -13,6 +13,8 @@ export const TICKS_PER_STEP = 240;
 export const BAND_ALPHA = 0.1;
 /** How much white an empty step takes, and a roll row's well inside the band. */
 export const EMPTY_LIGHT = 0.2;
+/** Equal light on both faces loses the 1.25:1 contrast in Slate. Keep this below the faintest flash. */
+export const MIN_FACE_LIGHT = 0.22;
 /** The unfilled top of a lit step takes this much of the flash. */
 export const TOP_SHARE = 0.5;
 /** The band reaches this far past the cells on each side, and `EDGE` above and below them. */

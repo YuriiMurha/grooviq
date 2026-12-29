@@ -5,6 +5,8 @@ import type { Page } from "@playwright/test";
 import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
 import { choosePickerOption } from "./listPickerHelpers";
 import { nextFrame } from "./rollHelpers";
+import { contrastRatio } from "../src/theme/contrast";
+import { THEME_PREFERENCE_KEY } from "../src/theme/preference";
 
 const beat = project(["Kick", "Bass", "Snare"], { 1: [4, 8, 13], 3: [4, 12, 13] });
 Object.assign(beat.channels[1], { kind: "synth", sample: null, preset: "Init" });
@@ -83,6 +85,37 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
         count(WebGL2RenderingContext.prototype, "bufferData", "uploads");
         count(WebGL2RenderingContext.prototype, "bufferSubData", "uploads");
       }, backend === "webgl2");
+    });
+
+    test.describe("quiet hits", () => {
+      const names = ["Kick", "Snare", "Hat"];
+      const pattern = project(names, { 1: [8], 3: [1, 5, 8] });
+      pattern.channels[0].mute = true;
+      for (const step of [1, 5]) pattern.pattern.notes.push({ channel: 1, tick: step * 240, velocity: 0 });
+      test.use({ seed: { project: pattern, files: soundsFor(names) } });
+      test.beforeEach(async ({ page }) => {
+        // Slate has the smallest margin between a quiet hit and an empty step.
+        await page.addInitScript(key => localStorage.setItem(key, "slate-system"), THEME_PREFERENCE_KEY);
+      });
+
+      test("the playhead keeps a muted hit distinct from both empty shades without flashing its fill", async ({ app, mock }) => {
+        await mock.eval("(m) => { m.pauseLive(true); m.state.transport.playing = true; }");
+        await playThrough(app, [0]);
+        expect((await counts(app)).uploads > 0).toBe(backend === "webgl2");
+        const at = await gridCells(app);
+        const [fill] = await pixelsAt(app, grid(app), [at(0, 8)]);
+        for (const step of [1, 5]) {
+          await playThrough(app, [step * 240]);
+          const [face, empty] = (await pixelsAt(app, grid(app), [at(0, step), at(1, step)]))
+            .map(([r, g, b]) => [r / 255, g / 255, b / 255] as const);
+          // Compare against black to keep the direction. A darker hit could also pass a symmetric ratio.
+          const black = [0, 0, 0] as const;
+          expect(contrastRatio(face, black) / contrastRatio(empty, black)).toBeGreaterThanOrEqual(1.25);
+        }
+        await playThrough(app, [8 * 240]);
+        const [underPlayhead] = await pixelsAt(app, grid(app), [at(0, 8)]);
+        expect(underPlayhead).toEqual(fill);
+      });
     });
 
     test("a hit draws while it flashes, then the column rests", async ({ app, mock }) => {
