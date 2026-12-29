@@ -254,7 +254,15 @@ fn signature(
     let imports = imports(module, items);
     let mut args = Vec::new();
     let mut names = BTreeSet::new();
-    if !item.sig.generics.params.is_empty() || item.sig.variadic.is_some() {
+    // Only the injected picker handle depends on the window runtime.
+    let picker_runtime = path == "library_cmds::library_choose"
+        && item.sig.generics.params.len() == 1
+        && item
+            .sig
+            .generics
+            .type_params()
+            .any(|param| param.ident == "R");
+    if (!item.sig.generics.params.is_empty() && !picker_runtime) || item.sig.variadic.is_some() {
         return Err("generic or variadic IPC command".into());
     }
     for arg in &item.sig.inputs {
@@ -369,7 +377,12 @@ fn signature(
             match (name.as_str(), params.as_slice()) {
                 ("Result", [ok, error]) => {
                     let error = ty(error, &imports)?;
-                    if error.name != "String" || !error.params.is_empty() {
+                    if module == "library_cmds"
+                        && error.name == "crate::library::Error"
+                        && error.params.is_empty()
+                    {
+                        declarations.reference::<crate::library::Error>();
+                    } else if error.name != "String" || !error.params.is_empty() {
                         return Err("expected Result<T, String> for an IPC reply".into());
                     }
                     match (path, ty(ok, &imports)?) {
@@ -546,6 +559,15 @@ fn ts_type(
         }
         ("crate::events::OutputDto", []) => {
             Ok(declarations.reference::<crate::events::OutputDto>())
+        }
+        ("crate::library_media::LibraryDetail", []) => {
+            Ok(declarations.reference::<crate::library_media::LibraryDetail>())
+        }
+        ("crate::library_cmds::LibraryPage", []) => {
+            Ok(declarations.reference::<crate::library_cmds::LibraryPage>())
+        }
+        ("crate::library_cmds::LibrarySnapshot", []) => {
+            Ok(declarations.reference::<crate::library_cmds::LibrarySnapshot>())
         }
         ("crate::midi_cmds::MidiInputView", []) => {
             Ok(declarations.reference::<crate::midi_cmds::MidiInputView>())

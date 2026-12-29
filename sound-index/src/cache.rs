@@ -33,6 +33,42 @@ impl Index {
         Ok(storage.join(format!("{key}.gqsi")))
     }
 
+    /// Startup reads local storage only. A miss never scans the selected
+    /// disk. Only the instance holding the library writer lock may clean up.
+    pub fn load_cached(&self, storage: &Path, cleanup: bool) -> io::Result<Self> {
+        self.read_cache(storage, &Cancel::default(), cleanup)
+    }
+
+    /// The host must own the library writer lock and have a valid selection.
+    /// Never infer ownership from a partial filename or follow links.
+    pub fn retain_caches<'a>(
+        storage: &Path,
+        chosen: impl Iterator<Item = &'a Index>,
+    ) -> io::Result<()> {
+        let _parent = platform::root(storage)?;
+        let keep = chosen
+            .map(|index| index.cache_path(storage))
+            .collect::<io::Result<HashSet<_>>>()?;
+        for entry in std::fs::read_dir(storage)?.take(MAX_VISITS) {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(key) = name.strip_suffix(".gqsi") else {
+                continue;
+            };
+            if key.len() == 64
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && !keep.contains(&entry.path())
+                && entry.file_type()?.is_file()
+            {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
     /// The host passes canonical private storage, outside selected folders.
     /// A cache hit never probes the selected disk or refreshes the list. The
     /// host starts a separate scan for that. Serialize loads, saves and forget
@@ -44,7 +80,7 @@ impl Index {
         report: impl FnMut(Progress),
     ) -> Result<(Pending, Source), ScanError> {
         cancel.check()?;
-        let cache = self.read_cache(storage, cancel);
+        let cache = self.read_cache(storage, cancel, true);
         cancel.check()?;
         match cache {
             Ok(index) => Ok((
@@ -58,12 +94,12 @@ impl Index {
         }
     }
 
-    fn read_cache(&self, storage: &Path, cancel: &Cancel) -> io::Result<Self> {
+    fn read_cache(&self, storage: &Path, cancel: &Cancel, cleanup: bool) -> io::Result<Self> {
         let path = self.cache_path(storage)?;
         let parent = platform::root(storage)?;
         // A locked orphan must not hide a valid cache when its drive is away.
         // Another instance may still be writing a sibling of this cache.
-        if let Some(cutoff) = SystemTime::now().checked_sub(STALE_AFTER) {
+        if cleanup && let Some(cutoff) = SystemTime::now().checked_sub(STALE_AFTER) {
             let _ = Self::clean_temps(storage, &path, Some(cutoff));
         }
         let file = platform::child(&parent, path.file_name().ok_or_else(invalid)?, false)?;
@@ -340,7 +376,7 @@ mod tests {
             index.push(path).unwrap();
             index.progress.visited = 1;
             index.save(&storage).unwrap();
-            assert!(index.read_cache(&storage, &Cancel::default()).is_err());
+            assert!(index.load_cached(&storage, true).is_err());
         }
     }
 
@@ -362,7 +398,7 @@ mod tests {
         index.push("two.wav".into()).unwrap();
         index.entries[0].id = id;
         index.save(&storage).unwrap();
-        let cached = index.read_cache(&storage, &Cancel::default()).unwrap();
+        let cached = index.load_cached(&storage, true).unwrap();
         assert_eq!(cached.entries[0].id, id);
         assert!(cached.open(id).is_err());
     }
@@ -401,9 +437,7 @@ mod tests {
             assert_eq!(new.progress().sounds, 1);
             new.save(&storage).unwrap();
             assert_eq!(
-                old.read_cache(&storage, &Cancel::default())
-                    .unwrap()
-                    .progress(),
+                old.load_cached(&storage, true).unwrap().progress(),
                 new.progress()
             );
         }
@@ -427,21 +461,13 @@ mod tests {
             });
             assert_eq!(interrupted.unwrap_err().kind(), io::ErrorKind::Interrupted);
             assert_eq!(
-                index
-                    .read_cache(&storage, &Cancel::default())
-                    .unwrap()
-                    .progress()
-                    .sounds,
+                index.load_cached(&storage, true).unwrap().progress().sounds,
                 0
             );
         }
         index.save(&storage).unwrap();
         assert_eq!(
-            index
-                .read_cache(&storage, &Cancel::default())
-                .unwrap()
-                .progress()
-                .sounds,
+            index.load_cached(&storage, true).unwrap().progress().sounds,
             1
         );
     }
@@ -472,7 +498,7 @@ mod cleanup_tests {
                 Ok(())
             })
             .unwrap();
-        let latest = reader.read_cache(&storage, &Cancel::default()).unwrap();
+        let latest = reader.load_cached(&storage, true).unwrap();
         assert_eq!(latest.progress().sounds, 1);
     }
 
