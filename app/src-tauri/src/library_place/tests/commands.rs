@@ -472,3 +472,151 @@ fn an_expired_preparation_has_a_distinct_commit_refusal() {
     assert!(matches!(r.commit(ticket), Err(PlacementFailure::Expired)));
     assert!(lock(&r.session).history_head(true).is_none());
 }
+
+fn swap_request(r: &Rig, channel: u32) -> Value {
+    let s = lock(&r.session);
+    let mut args = r.args(json!({"kind":"swap","channel":channel,
+        "sampleRevision":s.sample_revision(channel),"confirmed":0}));
+    args["generation"] = json!(s.generation());
+    args
+}
+
+fn append_bell(r: &Rig) -> u32 {
+    let mut args = r.args(json!({"kind":"append"}));
+    args["generation"] = json!(lock(&r.session).generation());
+    let PlacementReply::Sampler { view, .. } = r.commit(r.prepare(args).unwrap()).unwrap() else {
+        panic!()
+    };
+    view.channels.last().unwrap().id
+}
+
+#[test]
+fn same_name_swap_in_a_full_rack_invalidates_both_old_tickets_and_old_plates() {
+    let r = Rig::new();
+    load_rack(&r, grooviq_engine::MAX_CHANNELS - 1, 0);
+    let id = append_bell(&r);
+    assert_eq!(
+        r.prepare(swap_request(&r, 1)),
+        Err(PlacementFailure::SamplerChanged)
+    );
+    let args = swap_request(&r, id);
+    let old = lock(&r.session).sample(id).unwrap();
+    let ticket = r.prepare(args.clone()).unwrap();
+    let PlacementReply::Sampler {
+        view,
+        pattern: None,
+        undo: Some(_),
+    } = r.commit(ticket).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(view.channels.len(), grooviq_engine::MAX_CHANNELS);
+    assert_eq!(view.channels.last().unwrap().id, id);
+    assert!(!Arc::ptr_eq(&old, &lock(&r.session).sample(id).unwrap()));
+    assert_eq!(r.prepare(args), Err(PlacementFailure::SamplerChanged));
+    let ticket = r.prepare(swap_request(&r, id)).unwrap();
+    let head = {
+        let mut s = lock(&r.session);
+        let (g, rev) = s.mixer_stamp();
+        s.step_project_history(g, rev, true, Now::now()).unwrap();
+        assert!(Arc::ptr_eq(&old, &s.sample(id).unwrap()));
+        s.history_head(false)
+    };
+    assert!(matches!(
+        r.commit(ticket),
+        Err(PlacementFailure::SamplerChanged)
+    ));
+    assert_eq!(lock(&r.session).history_head(false), head);
+}
+
+#[test]
+fn a_preview_does_not_retarget_a_swap_and_a_concurrent_load_cannot_overwrite_it() {
+    let (controller, mut processor) = engine(EngineConfig {
+        sample_rate: 48000.0,
+    });
+    let r = Rig::with_controller(Arc::new(Mutex::new(controller)));
+    let id = append_bell(&r);
+    let args = swap_request(&r, id);
+    let ticket = r.prepare(args).unwrap();
+    let press = lock(&r.session).preview_on(id).unwrap();
+    let mut out = [0.; 128];
+    processor.process(&mut out, 2);
+    assert!(out.iter().any(|v| *v != 0.));
+    let prior = lock(&r.session).sampler_stamp(id).unwrap();
+    r.commit(ticket).unwrap();
+    let mut s = lock(&r.session);
+    s.preview_off(id, press).unwrap();
+    let sample = s.sample(id).unwrap();
+    let bytes = Arc::new(wav(-12345));
+    let pcm = grooviq_engine::decode_sample(&bytes, Some("wav"), 600.).unwrap();
+    let file = SampleFile {
+        name: "another.wav".into(),
+        bytes,
+    };
+    assert!(
+        s.set_channel_sample_checked(
+            &prior,
+            Path::new("another.wav"),
+            file,
+            Arc::new(pcm),
+            Now::now()
+        )
+        .is_err()
+    );
+    assert!(Arc::ptr_eq(&sample, &s.sample(id).unwrap()));
+}
+
+#[test]
+fn only_the_previewed_slice_note_count_can_authorize_a_swap() {
+    use grooviq_project::{
+        sampler_edit::Playback,
+        session::{SamplerChange, SamplerDecision},
+    };
+    let r = Rig::new();
+    let id = append_bell(&r);
+    let step = |at| Edit::ToggleStep {
+        channel: id,
+        step: at,
+    };
+    {
+        let mut s = lock(&r.session);
+        s.apply(step(0), Now::now()).unwrap();
+        let plan = s
+            .plan_sampler_edit(
+                &s.sampler_stamp(id).unwrap(),
+                SamplerChange::Recut {
+                    starts: vec![0, 128],
+                    mode: Some(Playback::Slices),
+                },
+            )
+            .unwrap();
+        s.apply_sampler_edit(plan, SamplerDecision::Confirm, Now::now())
+            .unwrap();
+    }
+    let mut args = swap_request(&r, id);
+    let head = lock(&r.session).history_head(true);
+    assert_eq!(
+        r.prepare(args.clone()),
+        Err(PlacementFailure::ConfirmSwap { notes: 1 })
+    );
+    assert_eq!(lock(&r.session).history_head(true), head);
+    args["destination"]["confirmed"] = json!(1);
+    let ticket = r.prepare(args.clone()).unwrap();
+    lock(&r.session).apply(step(1), Now::now()).unwrap();
+    assert!(matches!(
+        r.commit(ticket),
+        Err(PlacementFailure::SamplerChanged)
+    ));
+    assert_eq!(
+        r.prepare(args.clone()),
+        Err(PlacementFailure::SamplerChanged)
+    );
+    args["destination"]["confirmed"] = json!(2);
+    r.commit(r.prepare(args).unwrap()).unwrap();
+    let mut s = lock(&r.session);
+    assert!(s.project().channels[0].sampler_edit.is_none());
+    let (g, rev) = s.mixer_stamp();
+    s.step_project_history(g, rev, true, Now::now()).unwrap();
+    assert!(s.project().channels[0].sampler_edit.is_some());
+    assert_eq!(s.project().patterns[0].notes.len(), 2);
+}
