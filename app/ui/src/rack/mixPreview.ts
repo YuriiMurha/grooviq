@@ -1,40 +1,20 @@
 import { invokeCommand } from "../api/ipc";
 import { LiveCoalescer } from "../devices/controls/paramDrag";
-import type { ProjectContextValue, ProjectStamp } from "../project/context";
-import type { ProjectView } from "../api/project";
+import type { ProjectStamp } from "../project/context";
+import type { PreviewQueue } from "../project/previewQueue";
 
 export type RackField = "volume" | "pan";
 type Target = { origin: ProjectStamp; channel: number; field: RackField };
 type Hold = Target & { value: number; queued: boolean; sent: boolean };
-type PreviewQueue = NonNullable<ProjectContextValue["enqueueMixPreview"]>;
-
-export function previewQueue(
-  enqueue: (work: () => Promise<void>) => Promise<void>,
-  accepted: () => ProjectView | null,
-  replacements: () => number,
-  failed: (error: unknown) => void,
-): PreviewQueue {
-  return (origin, channel, work) => enqueue(async () => {
-    const current = () => {
-      const view = accepted();
-      return view?.generation === origin.generation && replacements() === origin.replacements &&
-        view.channels.some(c => c.id === channel);
-    };
-    if (!current()) return;
-    try { await work(); }
-    catch (error) { if (current()) failed(error); }
-  });
-}
-
 type Adapter = {
   enqueue: PreviewQueue;
-  send: (channel: number, field: RackField, value: number | null) => Promise<void>;
+  send: (generation: number, channel: number, field: RackField, value: number | null) => Promise<void>;
 };
 
 export function rackMixPreview(enqueue: PreviewQueue) {
   return new MixPreview({
     enqueue,
-    send: async (channel, field, value) => { await invokeCommand("channel_mix_live", { channel, field, value }); },
+    send: async (generation, channel, field, value) => { await invokeCommand("channel_mix_live", { generation, channel, field, value }); },
   });
 }
 
@@ -54,7 +34,7 @@ export class MixPreview {
     if (value === null) {
       this.live.settle(key);
       this.holds.delete(key);
-      if (hold?.sent) this.queue(hold, () => this.adapter.send(channel, field, null));
+      if (hold?.sent) this.queue(hold, () => this.adapter.send(hold.origin.generation, channel, field, null));
       return;
     }
     if (!Number.isFinite(value)) return;
@@ -71,7 +51,7 @@ export class MixPreview {
       if (this.holds.get(key) !== hold) return;
       hold.queued = false;
       hold.sent = true;
-      await this.adapter.send(hold.channel, hold.field, hold.value);
+      await this.adapter.send(hold.origin.generation, hold.channel, hold.field, hold.value);
     });
   }
 

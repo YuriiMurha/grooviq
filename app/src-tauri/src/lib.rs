@@ -540,6 +540,14 @@ pub fn run() {
         }
     });
     let app = builder
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+                && let Some(audio) = webview.try_state::<Audio>()
+            {
+                lock(&audio.session).cancel_live_previews();
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             #[cfg(all(feature = "qa-driver", target_os = "macos"))]

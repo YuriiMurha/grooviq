@@ -23,7 +23,7 @@ interface Props {
   format: (value: number) => string;
   hint: string;
   onLive?: (value: number | null) => void;
-  /** Called with a new value (clamped, two decimals) when it differs; a drag's value stays shown
+  /** Called after movement, even back to the start; a drag's value stays shown
    * until the promise settles. */
   onCommit: (value: number) => Promise<unknown>;
 }
@@ -49,9 +49,9 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
     setDragged(null);
     onLive?.(null);
   };
-  const commit = (next: number, start: number) => {
-    const v = clamp(next);
-    if (v !== start) submit(v);
+  const commit = (next: number) => {
+    // Undo or a delayed edit may have changed the stored value during the drag.
+    submit(clamp(next));
     // End the preview after the edit, including a refusal or a return to the start.
     cancel();
   };
@@ -86,7 +86,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
     keys.input(e.key, e.repeat, clamp(next), () => ({
       alive: () => true,
       input: preview,
-      commit: (v) => commit(v, current),
+      commit,
       cancel,
     }));
   };
@@ -137,7 +137,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
     const d = drag.current;
     if (d?.pointer !== e.pointerId) return;
     d.detach();
-    if (d.value !== null) commit(d.value, d.start);
+    if (d.value !== null) commit(d.value);
   };
   const onPointerCancel = (e: PointerEvent<HTMLDivElement>) => {
     if (drag.current?.pointer === e.pointerId) drag.current.cancel();
@@ -163,7 +163,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
       onLostPointerCapture={onPointerCancel}
-      onDoubleClick={() => commit(defaultValue, shown)}
+      onDoubleClick={() => { if (shown !== defaultValue) commit(defaultValue); }}
     />
   );
 }

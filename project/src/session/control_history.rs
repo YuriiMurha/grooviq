@@ -236,10 +236,15 @@ impl Session {
                 let mut controller = lock(&self.controller);
                 let live = live_mix(&controller, *id)?;
                 let mut heard = mix;
-                if values[0].volume == values[1].volume {
+                let held = |field| {
+                    self.previews
+                        .get(&(*id, field))
+                        .is_some_and(|p| !p.restoring)
+                };
+                if held(RestoreField::Volume) && values[0].volume == values[1].volume {
                     heard.volume = live.volume;
                 }
-                if values[0].pan == values[1].pan {
+                if held(RestoreField::Pan) && values[0].pan == values[1].pan {
                     heard.pan = live.pan;
                 }
                 controller.send_at(

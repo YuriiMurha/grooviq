@@ -131,12 +131,13 @@ pub async fn tempo_live(
 #[tauri::command]
 pub async fn channel_mix_live(
     audio: State<'_, Audio>,
+    generation: u64,
     channel: u32,
     field: String,
     value: Option<f32>,
 ) -> Result<(), String> {
     lock(&audio.session)
-        .channel_mix_live(channel, &field, value)
+        .channel_mix_live(generation, channel, &field, value)
         .map_err(text)
 }
 

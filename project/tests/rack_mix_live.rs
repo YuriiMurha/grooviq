@@ -46,10 +46,12 @@ fn preview_ramps_like_a_stored_edit_through_a_note_change_and_commits_once() {
             ..Default::default()
         };
         if preview {
-            s.channel_mix_live(id, "volume", Some(0.75)).unwrap();
-            s.channel_mix_live(id, "volume", Some(target.volume))
+            s.channel_mix_live(s.generation(), id, "volume", Some(0.75))
                 .unwrap();
-            s.channel_mix_live(id, "pan", Some(target.pan)).unwrap();
+            s.channel_mix_live(s.generation(), id, "volume", Some(target.volume))
+                .unwrap();
+            s.channel_mix_live(s.generation(), id, "pan", Some(target.pan))
+                .unwrap();
             assert_eq!(s.project(), &base);
             assert_eq!(s.history_usage(), usage);
             assert_eq!(
@@ -128,8 +130,10 @@ fn cancel_follows_undo_and_preserves_a_held_sibling_and_current_switches() {
         ..Default::default()
     };
     s.apply(edit(id, stored), now).unwrap();
-    s.channel_mix_live(id, "volume", Some(1.3)).unwrap();
-    s.channel_mix_live(id, "pan", Some(-0.4)).unwrap();
+    s.channel_mix_live(s.generation(), id, "volume", Some(1.3))
+        .unwrap();
+    s.channel_mix_live(s.generation(), id, "pan", Some(-0.4))
+        .unwrap();
     let muted = ChannelMix {
         mute: true,
         solo: true,
@@ -155,8 +159,10 @@ fn cancel_follows_undo_and_preserves_a_held_sibling_and_current_switches() {
         }
     );
     history::step(&mut s, true, now).unwrap();
-    s.channel_mix_live(id, "volume", Some(1.6)).unwrap();
-    s.channel_mix_live(id, "volume", None).unwrap();
+    s.channel_mix_live(s.generation(), id, "volume", Some(1.6))
+        .unwrap();
+    s.channel_mix_live(s.generation(), id, "volume", None)
+        .unwrap();
     assert_eq!(
         heard(),
         ChannelMix {
@@ -164,25 +170,122 @@ fn cancel_follows_undo_and_preserves_a_held_sibling_and_current_switches() {
             ..Default::default()
         }
     );
-    s.channel_mix_live(id, "pan", None).unwrap();
+    s.channel_mix_live(s.generation(), id, "pan", None).unwrap();
     assert_eq!(heard(), ChannelMix::default());
     assert!(s.history_head(false).is_some());
-    assert!(s.channel_mix_live(id, "volume", Some(f32::NAN)).is_err());
-    assert!(s.channel_mix_live(id, "mute", Some(1.)).is_err());
+    assert!(
+        s.channel_mix_live(s.generation(), id, "volume", Some(f32::NAN))
+            .is_err()
+    );
+    assert!(
+        s.channel_mix_live(s.generation(), id, "mute", Some(1.))
+            .is_err()
+    );
     assert_eq!(heard(), ChannelMix::default());
+}
+
+#[test]
+fn cancel_and_reload_restore_only_held_knobs_to_the_stored_mix() {
+    let (mut s, c, mut p, id) = rig();
+    let stored = ChannelMix {
+        volume: 0.6,
+        pan: -0.3,
+        ..Default::default()
+    };
+    let now = Instant::now();
+    s.apply(edit(id, stored), now).unwrap();
+    let generation = s.generation();
+    let heard = || c.lock().unwrap().state().channels[0].mix;
+    for reload in [false, true] {
+        s.channel_mix_live(generation, id, "volume", Some(1.7))
+            .unwrap();
+        s.channel_mix_live(generation, id, "pan", Some(0.8))
+            .unwrap();
+        if reload {
+            while c.lock().unwrap().send(Command::Stop).is_ok() {}
+            s.cancel_live_previews();
+            p.process(&mut [0.; 128], 2);
+            s.collect_recorded(&[], now);
+        } else {
+            s.channel_mix_live(generation, id, "volume", None).unwrap();
+            assert_eq!(heard(), ChannelMix { pan: 0.8, ..stored });
+            s.channel_mix_live(generation, id, "pan", None).unwrap();
+        }
+        assert_eq!(heard(), stored);
+    }
+    // A mirror difference without an active gesture must not survive Mute.
+    c.lock()
+        .unwrap()
+        .send(Command::SetChannelMix {
+            channel: grooviq_engine::ChannelId(id),
+            mix: ChannelMix::default(),
+        })
+        .unwrap();
+    let muted = ChannelMix {
+        mute: true,
+        ..stored
+    };
+    s.apply(edit(id, muted), now).unwrap();
+    assert_eq!(heard(), muted);
+}
+
+#[test]
+fn dropped_moves_owe_nothing_and_a_replaced_project_rejects_old_moves_and_cancels() {
+    let (mut s, c, mut p, id) = rig();
+    let generation = s.generation();
+    while c.lock().unwrap().send(Command::Stop).is_ok() {}
+    s.channel_mix_live(generation, id, "volume", Some(0.7))
+        .unwrap();
+    p.process(&mut [0.; 128], 2);
+    let mix = ChannelMix {
+        volume: 1.25,
+        ..Default::default()
+    };
+    c.lock()
+        .unwrap()
+        .send(Command::SetChannelMix {
+            channel: grooviq_engine::ChannelId(id),
+            mix,
+        })
+        .unwrap();
+    s.cancel_live_previews();
+    assert_eq!(c.lock().unwrap().state().channels[0].mix, mix);
+    s.channel_mix_live(generation, id, "pan", Some(0.3))
+        .unwrap();
+    s.new_project().unwrap();
+    let new_id = s
+        .add_synth_channel("Init", Instant::now())
+        .unwrap()
+        .channels[0]
+        .id;
+    assert_eq!(id, new_id);
+    s.channel_mix_live(s.generation(), id, "pan", Some(-0.2))
+        .unwrap();
+    for value in [Some(0.5), None] {
+        assert!(matches!(
+            s.channel_mix_live(generation, id, "pan", value),
+            Err(grooviq_project::session::SessionError::ProjectReplaced)
+        ));
+    }
+    assert_eq!(c.lock().unwrap().state().channels[0].mix.pan, -0.2);
 }
 
 #[test]
 fn a_full_queue_retries_cancellation_unless_a_newer_preview_won() {
     for replace in [false, true] {
         let (mut s, c, mut p, id) = rig();
-        s.channel_mix_live(id, "pan", Some(0.7)).unwrap();
+        s.channel_mix_live(s.generation(), id, "pan", Some(0.7))
+            .unwrap();
         while c.lock().unwrap().send(Command::Stop).is_ok() {}
-        s.channel_mix_live(id, "pan", None).unwrap();
-        assert_eq!(c.lock().unwrap().state().channels[0].mix.pan, 0.7);
+        s.channel_mix_live(s.generation(), id, "pan", None).unwrap();
+        for _ in 0..2 {
+            s.collect_recorded(&[], Instant::now());
+            assert_eq!(c.lock().unwrap().state().channels[0].mix.pan, 0.7);
+        }
         p.process(&mut [0.0; 128], 2);
         if replace {
-            s.channel_mix_live(id, "pan", Some(-0.8)).unwrap();
+            s.channel_mix_live(s.generation(), id, "pan", Some(-0.8))
+                .unwrap();
         }
         s.collect_recorded(&[], Instant::now());
         assert_eq!(
@@ -233,7 +336,8 @@ fn a_playing_automation_clip_wins_then_returns_to_the_live_pan() {
     }
     s.live_note_on(id, 60, 0.8).unwrap();
     p.process(&mut [0.0; 1024], 2);
-    s.channel_mix_live(id, "pan", Some(-1.0)).unwrap();
+    s.channel_mix_live(s.generation(), id, "pan", Some(-1.0))
+        .unwrap();
     let mut during = [0.0; 512];
     p.process(&mut during, 2);
     assert!(
@@ -272,7 +376,8 @@ fn saving_a_held_knob_keeps_the_stored_mix_and_the_preview() {
     s.save(Some(&path), &backups).unwrap();
     let before = std::fs::read(&path).unwrap();
     let usage = s.history_usage();
-    s.channel_mix_live(id, "volume", Some(0.5)).unwrap();
+    s.channel_mix_live(s.generation(), id, "volume", Some(0.5))
+        .unwrap();
     assert!(!s.view().dirty);
     s.save(None, &backups).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), before);

@@ -49,6 +49,7 @@ impl Session {
                 controller.set_sources_and_mix(edit)?;
             }
         }
+        self.previews.retain(|(id, _), _| after.contains(id));
         self.channel_gates = gates;
         self.compiled_song = song;
         self.song_error = None;

@@ -95,10 +95,11 @@ test("a Playlist import publishes during a held preview without losing the relea
 });
 
 test("the live command restores the stored mix without storing a preview", async ({ app, mock }) => {
+  const { generation } = await mock.view();
   const request = (field: string, value: number | null) => app.evaluate(args => {
     const shell = window as unknown as { __TAURI_INTERNALS__: { invoke(name: string, args: object): Promise<unknown> } };
     return shell.__TAURI_INTERNALS__.invoke("channel_mix_live", args);
-  }, { channel: 1, field, value });
+  }, { generation, channel: 1, field, value });
   await request("pan", 0.6);
   await request("volume", 1.5);
   expect(await heard(mock, "volume")).toBe(1.5);
@@ -149,4 +150,29 @@ test.describe("replacement during preview", () => {
     expect(await heard(mock, "volume")).toBeCloseTo(0.3);
     expect(await mock.calls("project_edit")).toHaveLength(0);
   });
+});
+
+test("a click sends nothing, but returning a drag to its start wins over an earlier Undo", async ({ app, mock }) => {
+  const volume = knob(app, "volume");
+  await volume.click();
+  expect(await mock.calls("project_edit")).toHaveLength(0);
+  expect(await mock.calls("channel_mix_live")).toHaveLength(0);
+  await volume.press("ArrowDown");
+  await expect.poll(() => heard(mock, "volume")).toBeCloseTo(0.95);
+  await mock.eval("m => m.holdCommand('arrangement_history')");
+  try {
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await mock.calls("arrangement_history")).length).toBe(1);
+    const { x, y } = await drag(app);
+    await expect(volume).toHaveAttribute("aria-valuenow", "0.55");
+    await app.mouse.move(x, y);
+    await expect(volume).toHaveAttribute("aria-valuenow", "0.95");
+  } finally {
+    await app.mouse.up();
+    await mock.eval("m => m.releaseCommand('arrangement_history')");
+  }
+  await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(2);
+  await expect.poll(() => heard(mock, "volume")).toBeCloseTo(0.95);
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect.poll(() => heard(mock, "volume")).toBe(1);
 });

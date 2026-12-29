@@ -697,6 +697,11 @@ enum RestoreField {
     Pan,
 }
 
+struct LivePreview {
+    instance: u64,
+    restoring: bool,
+}
+
 fn live_mix(controller: &Controller, id: u32) -> Result<ChannelMix, ControlError> {
     controller
         .state()
@@ -782,8 +787,9 @@ pub struct Session {
     owed_disarm: bool,
     /// Accepted UI presses, kept off the audio thread until release or channel replacement.
     live_presses: Mutex<Vec<LivePress>>,
-    /// A full command queue still owes cancellation to this exact instance.
-    owed_restores: BTreeMap<(u32, RestoreField), u64>,
+    /// Only accepted moves can outlive a page. A full queue keeps the
+    /// restore here until the poll delivers it to the same instance.
+    previews: BTreeMap<(u32, RestoreField), LivePreview>,
     /// The current pattern's note changes, for undo and redo.
     history: NoteHistory,
     pattern_histories: HashMap<u32, NoteHistory>,
@@ -976,7 +982,7 @@ impl Session {
             pending: Vec::new(),
             owed_disarm: false,
             live_presses: Mutex::new(Vec::new()),
-            owed_restores: BTreeMap::new(),
+            previews: BTreeMap::new(),
             history: NoteHistory::default(),
             pattern_histories: HashMap::new(),
             precommit: None,
@@ -2910,8 +2916,11 @@ impl Session {
         drop(presses);
         // Note-offs get the first free queue slots. Retry with today's stored
         // value and never address a removed channel's replacement.
-        self.owed_restores.retain(|&(id, field), instance| {
-            if controller.channel_instance(ChannelId(id)) != Some(*instance) {
+        self.previews.retain(|&(id, field), preview| {
+            if !preview.restoring {
+                return true;
+            }
+            if controller.channel_instance(ChannelId(id)) != Some(preview.instance) {
                 return false;
             }
             let Some(row) = self.project.channels.iter().find(|c| c.id == id) else {
@@ -2922,6 +2931,14 @@ impl Session {
                 Err(ControlError::Full)
             )
         });
+    }
+
+    /// The page that owned these gestures is gone. Keep retries on the ordinary poll.
+    pub fn cancel_live_previews(&mut self) {
+        for preview in self.previews.values_mut() {
+            preview.restoring = true;
+        }
+        self.retry_live_releases();
     }
 
     /// Preview only. Cancellation resolves the stored tempo under the session lock.
@@ -2935,10 +2952,12 @@ impl Session {
     /// even when another edit or Undo changed this control during the gesture.
     pub fn channel_mix_live(
         &mut self,
+        generation: u64,
         channel: u32,
         field: &str,
         value: Option<f32>,
     ) -> Result<(), SessionError> {
+        self.same_project(generation)?;
         let field = match field {
             "volume" => RestoreField::Volume,
             "pan" => RestoreField::Pan,
@@ -2948,18 +2967,36 @@ impl Session {
                 ));
             }
         };
+        self.preview_field(channel, field, value)
+    }
+
+    fn preview_field(
+        &mut self,
+        channel: u32,
+        field: RestoreField,
+        value: Option<f32>,
+    ) -> Result<(), SessionError> {
         let row = &self.project.channels[self.channel_index(channel)?];
         let mut controller = lock(&self.controller);
+        let instance = controller
+            .channel_instance(ChannelId(channel))
+            .ok_or(ControlError::UnknownChannel)?;
         let key = (channel, field);
+        let restoring = value.is_none();
         match field.send(&mut controller, row, value) {
-            Ok(()) => {
-                self.owed_restores.remove(&key);
+            Ok(()) if restoring => {
+                self.previews.remove(&key);
             }
-            Err(ControlError::Full) if value.is_none() => {
-                let instance = controller
-                    .channel_instance(ChannelId(channel))
-                    .ok_or(ControlError::UnknownChannel)?;
-                self.owed_restores.insert(key, instance);
+            // Moves are replaceable. Only a restore must survive backpressure.
+            Err(ControlError::Full) if !restoring => {}
+            Ok(()) | Err(ControlError::Full) => {
+                self.previews.insert(
+                    key,
+                    LivePreview {
+                        instance,
+                        restoring,
+                    },
+                );
             }
             Err(error) => return Err(error.into()),
         }
@@ -3418,7 +3455,7 @@ impl Session {
             self.recorder.await_mark(mark);
         }
         self.pending.clear();
-        self.owed_restores.clear();
+        self.previews.clear();
         self.live_presses
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)

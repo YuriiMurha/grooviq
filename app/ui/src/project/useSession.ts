@@ -1,6 +1,6 @@
 import { historyHead } from "../api/arrangement";
 import { echoesView, UndoLine } from "../hint/undoLine";
-import { previewQueue } from "../rack/mixPreview";
+import { runPreview, type PreviewQueue } from "./previewQueue";
 import { sampleReplaced } from "../rack/sampleRevision";
 import { runHistoryLane, type HistoryLaneAdapter, type HistoryResult } from "./globalHistory";
 import { patternList, type PatternStamp as HistoryPatternStamp } from "../api/patterns";
@@ -58,9 +58,9 @@ export function useSession(onError: (message: string) => void) {
     return queue.current.enqueue(fn, false);
   }, []);
 
-  const enqueueMixPreview = useCallback<NonNullable<ProjectContextValue["enqueueMixPreview"]>>(
-    (origin, channel, work) => previewQueue(enqueue, () => latest.current.view, projectGeneration,
-      error => onError(errorText(error)))(origin, channel, work),
+  const enqueueMixPreview = useCallback<PreviewQueue>(
+    (origin, channel, work) => enqueue(() => runPreview(origin, channel, work,
+      () => latest.current.view, projectGeneration, error => onError(errorText(error)))),
     [enqueue, onError],
   );
 

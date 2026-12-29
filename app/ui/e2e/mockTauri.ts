@@ -2817,7 +2817,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     sampler_trim_view: (a) => trimView(a.channel),
     sampler_trim_reset: (a) => trimMutation(a.channel, a.stamp),
     sampler_trim_undo: (a) => trimMutation(a.channel, a.stamp, a.token),
-    channel_mix_live: ({ channel, field, value }) => {
+    channel_mix_live: ({ generation, channel, field, value }) => {
+      sameProject(generation);
       const row = s.project.channels[channelIndex(channel)];
       if (field !== "volume" && field !== "pan") throw "Unknown channel mix control.";
       const held = heldMix.get(row) ?? {};
@@ -3330,7 +3331,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     channel_add_synth: { preset: str, generation: u64 },
     channel_note: { channel: u32, key: u8, velocity: f32, on: bool, press: optional(u64) },
     synth_meter: { channel: u32, generation: u64, instance: optional(u64) },
-    channel_mix_live: { channel: u32, field: str, value: optional(f32) },
+    channel_mix_live: { generation: u64, channel: u32, field: str, value: optional(f32) },
     channel_param_live: { channel: u32, param: str, value: f32 },
     channel_select: { channel: optional(u32) },
     midi_set_enabled: { id: str, enabled: bool },
