@@ -1,3 +1,4 @@
+import { patternChip } from "./patternHelpers";
 import type { Page } from "@playwright/test";
 import type { ArrangementPage } from "../src/api/arrangement";
 import { expect, project, soundsFor, test } from "./fixture";
@@ -11,7 +12,7 @@ function arrangement(page: Page): Promise<ArrangementPage> {
 }
 
 async function openPlaylist(page: Page) {
-  await expect(page.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(page)).toHaveAttribute("aria-busy", "false");
   await page.keyboard.press("F5");
   const playlist = page.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });

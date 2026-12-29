@@ -44,14 +44,13 @@ for (const { id, overlay, control } of themes) {
     const stop = app.getByRole("button", { name: "Stop", exact: true });
     await expect(stop).toBeVisible();
     const outerShadow = `${rgba(control, 0.5)} 0px 1px 0px`;
-    for (const button of [stop, app.getByRole("button", { name: "Test tone", exact: true })]) {
-      expect.soft(await button.evaluate((node) => getComputedStyle(node).boxShadow), "control's outer shadow").toContain(outerShadow);
-    }
-
     const overlayShadow = `${rgba(overlay, 0.9)} 0px 22px 46px -20px`;
     await app.getByRole("button", { name: /Silent \(QA mode\)/ }).click();
     const settings = app.getByRole("dialog", { name: "Settings" });
     await expect(settings).toBeVisible();
+    for (const button of [stop, app.getByRole("button", { name: "Test tone", exact: true })]) {
+      expect.soft(await button.evaluate((node) => getComputedStyle(node).boxShadow), "control's outer shadow").toContain(outerShadow);
+    }
     expect.soft(await settings.evaluate((node) => getComputedStyle(node).boxShadow), "Settings popover shadow").toBe(overlayShadow);
     await app.keyboard.press("Escape");
     await expect(settings).toBeHidden();

@@ -1,3 +1,4 @@
+import { openPatterns } from "./patternHelpers";
 import { test, expect, project, soundsFor, gridCells, clickCell } from "./fixture";
 import { choosePickerOption, confirmPickerWithArrows, pickerButton } from "./listPickerHelpers";
 import type { PatternsView, PatternReply } from "../src/api/patterns";
@@ -105,7 +106,7 @@ test("playback mode stays disabled while a pattern edit is pending", async ({ ap
   await expect(mode).toBeEnabled();
   await mock.eval("(m) => m.holdCommand('pattern_edit')");
   try {
-    await app.getByRole("complementary", { name: "Patterns" }).getByRole("button", { name: "New", exact: true }).click();
+    await (await openPatterns(app)).getByRole("button", { name: "New", exact: true }).click();
     await expect(mode).toBeDisabled();
     await expect(mode).toHaveAccessibleDescription("Wait for the pattern edit to finish.");
     await mode.press("ArrowDown");

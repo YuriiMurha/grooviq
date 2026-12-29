@@ -22,7 +22,7 @@ export function editorFrame(compact: boolean) {
 
 /** Reconstruct the space with a regular transport before deciding. Testing the
  * enlarged workspace against the same threshold would alternate on every resize.
- * Below 890 px the project, transport and output already wrap for high zoom. */
+ * Below 890 px some transport controls move into a menu for high zoom. */
 export function fitTransport(width: number, area: number, playlist: number, toolbar: number, regular: number) {
   if (width < SINGLE_LINE_MIN_WIDTH || !isCompactWindow(width) || !Number.isFinite(regular)) return { short: false, height: area };
   const needed = editorFrame(true).minimum + 6 * openRowMinimum(true).other + playlist;

@@ -1,3 +1,4 @@
+import { observeNativeChange, patternChip } from "./patternHelpers";
 import type { Locator, Page } from "@playwright/test";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, AutomationContent, CurvePoint } from "../src/api/arrangement";
 import type { ProjectView } from "../src/api/project";
@@ -75,7 +76,7 @@ async function holdInitialCurve(page: Page) {
 }
 
 async function openDock(app: Page) {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });
@@ -168,7 +169,7 @@ test("edits a trimmed linked curve with one history entry per gesture and saves 
   const copy = await rawEdit(app, { kind: "copy", clip: 3, track: 2, startTick: 3840 });
   expect(copy.status).toBe("applied");
   expect(copy.createdIds).toHaveLength(1);
-  await playlist.getByRole("button", { name: "Refresh playlist" }).click();
+  await observeNativeChange(mock);
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
   await select();
   await expect(dock).toBeVisible();
@@ -372,12 +373,12 @@ test("drops a late successful curve read after project replacement reuses the cl
 });
 
 test("a late same-clip read cannot overwrite a newer revision", async ({ app, mock }) => {
-  const { playlist, select, graph } = await openDock(app);
+  const { select, graph } = await openDock(app);
   const release = await holdInitialCurve(app);
   await select();
   await expect.poll(async () => (await mock.calls("arrangement_curve")).length).toBe(1);
   expect((await rawEdit(app, { kind: "setAutomationPoints", clip: 3, points: otherPoints })).status).toBe("applied");
-  await playlist.getByRole("button", { name: "Refresh playlist" }).click();
+  await observeNativeChange(mock);
   const current = graph.getByRole("button", { name: /^Point at tick 1000,/ });
   await expect(current).toBeVisible();
   await release();

@@ -1,3 +1,4 @@
+import { patternChip } from "./patternHelpers";
 import type { Page } from "@playwright/test";
 import type { ArrangementOperation, ArrangementPage } from "../src/api/arrangement";
 import type { ProjectView } from "../src/api/project";
@@ -23,7 +24,7 @@ const state = (page: Page) => ipc<ArrangementPage>(page, "arrangement_view", { o
 const view = (page: Page) => ipc<ProjectView>(page, "project_view");
 
 async function openPlaylist(page: Page) {
-  await expect(page.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(page)).toHaveAttribute("aria-busy", "false");
   await page.keyboard.press("F5");
   const playlist = page.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });

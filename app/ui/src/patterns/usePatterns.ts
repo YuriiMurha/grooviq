@@ -21,6 +21,7 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
   const [state, setState] = useState<PickerState>(EMPTY);
   const current = useRef(state);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [mode, setMode] = useState<ArrangementPage["playMode"] | null>(null);
   const [modePending, setModePending] = useState(false);
@@ -36,7 +37,7 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
 
   useEffect(() => onProjectReplacing(() => {
     request.current = null; modeRequest.current = null;
-    update(EMPTY); setMode(null); setLoading(true); setModePending(false); setMessage(null);
+    update(EMPTY); setMode(null); setLoading(true); setModePending(false); setMessage(null); setLoadError(null);
   }), [update]);
 
   const reload = useCallback(async () => {
@@ -52,11 +53,12 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
         const reply = await patternList();
         if (!isCurrent()) return;
         if (canPublishPatterns(current.current.canonical, reply, generation) && publishPatterns(reply, at, "admitted")) {
+          setLoadError(null);
           update({ ...current.current, canonical: reply });
         }
       });
     } catch (error) {
-      if (isCurrent()) setMessage(errorText(error));
+      if (isCurrent()) setLoadError(errorText(error));
     } finally { if (request.current === identity) setLoading(false); }
   }, [generation, enqueue, publishPatterns, still, update]);
   // A failure keeps the same project generation, but replacement cleared both reads.
@@ -117,7 +119,8 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
       const finish = beginProjectTransition();
       try {
         if (!await work.settleOthers()) throw new Error("Pending edits were refused. The playback mode was not changed.");
-        const applied = await run(async () => {
+        // The session reports the specific reason if this command fails.
+        return await run(async () => {
           if (!currentMode()) throw new Error("The project changed before the mode change.");
           const base = await arrangementView();
           if (!currentMode() || base.generation !== generation) throw new Error("The project changed before the mode change.");
@@ -133,8 +136,6 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
           setMode(canonical.playMode);
           return fresh;
         });
-        if (!applied && currentMode()) setMessage("The playback mode could not be changed. Refresh patterns and try again.");
-        return applied;
       } catch (error) { if (currentMode()) setMessage(errorText(error)); return false; }
       finally {
         finish();
@@ -143,6 +144,6 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
     }, (accepted) => accepted);
   }, [generation, run, work]);
 
-  return { state, loading, message, mode, modePending, act, reload, changeMode, unsettled: work.unsettled };
+  return { state, loading, loadError, message, dismissMessage: () => setMessage(null), mode, modePending, act, reload, changeMode, unsettled: work.unsettled };
 }
 export type PatternPicker = ReturnType<typeof usePatterns>;

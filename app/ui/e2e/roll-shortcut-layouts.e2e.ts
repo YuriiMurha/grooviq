@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixture";
+import { patternChip } from "./patternHelpers";
 import { at, boxSelect, drag, openRoll, sessionNotes, settled, tool, twoChannels } from "./rollHelpers";
 
 // Synthetic events verify delivered-event routing, not OS layout delivery.
@@ -132,6 +133,19 @@ test("the rack leaves tool letters available without giving edit keys back to No
   await app.keyboard.press("ControlOrMeta+KeyA");
   await app.keyboard.press("Delete");
   expect(await sessionNotes(mock)).toHaveLength(3);
+});
+
+test("Delete on the pattern chip leaves the selected notes intact", async ({ app, mock }) => {
+  await openRoll(app);
+  await app.keyboard.press("ControlOrMeta+KeyA");
+  const before = await sessionNotes(mock);
+  await patternChip(app).press("Delete");
+  await expect(patternChip(app)).toBeFocused();
+  expect(await sessionNotes(mock)).toEqual(before);
+  expect(await mock.calls("notes_edit")).toHaveLength(0);
+  await tool(app, "Select").focus();
+  await app.keyboard.press("Delete");
+  await expect.poll(() => sessionNotes(mock)).toEqual([[2, 100, 240, 70]]);
 });
 
 test("editing exclusions leave note selection unchanged", async ({ app, mock }) => {

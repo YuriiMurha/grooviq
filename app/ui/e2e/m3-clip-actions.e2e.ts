@@ -1,3 +1,4 @@
+import { patternChip } from "./patternHelpers";
 import type { Locator, Page } from "@playwright/test";
 import type { ArrangementPage } from "../src/api/arrangement";
 import type { ProjectView } from "../src/api/project";
@@ -32,7 +33,7 @@ async function observation(app: Page) {
     canUndo: current.projectCanUndo, canRedo: current.projectCanRedo };
 }
 async function selected(app: Page) {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const panel = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = panel.getByRole("application", { name: "Playlist clips" });
@@ -46,7 +47,7 @@ async function selected(app: Page) {
 }
 
 test("playlist picker arrows leave selection unchanged until Enter or click", async ({ app, mock }) => {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const panel = app.getByRole("region", { name: "Playlist", exact: true });
   await expect(panel.getByRole("application", { name: "Playlist clips" })).toHaveAttribute("aria-disabled", "false");

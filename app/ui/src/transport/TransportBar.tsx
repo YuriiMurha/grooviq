@@ -38,7 +38,7 @@ export function TransportBar({ view, playing, latest, positionChangedRef, sample
         <button
           type="button"
           className="transport-btn play"
-          aria-label="Play"
+          aria-label="Play" title="Play (Space)" aria-keyshortcuts="Space"
           aria-pressed={playing}
           data-hint={playMode ? `Starts playing the ${playMode}. Space also plays and stops.` : "Starts playback. Space also plays and stops."}
           onClick={onPlay}
@@ -50,7 +50,7 @@ export function TransportBar({ view, playing, latest, positionChangedRef, sample
         <button
           type="button"
           className="transport-btn"
-          aria-label="Stop"
+          aria-label="Stop" title="Stop (Space)" aria-keyshortcuts="Space"
           data-hint="Stops playing. Space also plays and stops."
           onClick={onStop}
         >

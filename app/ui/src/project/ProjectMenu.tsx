@@ -13,17 +13,24 @@ interface Props {
   name: string;
   platform: string;
   onAction: (action: MenuAction) => void;
+  onSettings: () => void;
   onError: (message: string) => void;
 }
 
-/** The project name as a menu button: New, Open, Save, Save as and Export, with their shortcuts. */
-export function ProjectMenu({ name, platform, onAction, onError }: Props) {
+export function ProjectMenu({ name, platform, onAction, onSettings, onError }: Props) {
+  const items: MenuEntry<MenuAction | "settings">[] = [
+    ...ITEMS.map(item => ({ ...item, shortcut: shortcutLabel(item.action, platform) })),
+    { action: "settings", icon: "settings", label: "Settings", hint: "Choose an output, theme and MIDI devices." },
+  ];
   return (
     <div className="project-anchor">
       <Menu label="Project" triggerClass="project-name" title={name}
-        hint="The project menu: new, open, save and export."
-        items={ITEMS.map((item) => ({ ...item, shortcut: shortcutLabel(item.action, platform) }))}
-        onAction={onAction} onError={onError}>
+        hint="Open the project menu to create, open, save, export or change settings." items={items}
+        onAction={action => action === "settings" ? onSettings() : onAction(action)} onError={onError}>
+        <svg className="project-mark" viewBox="0 0 1024 1024" fill="none" strokeWidth="120" aria-hidden="true">
+          <path d="M741.8 319.2A300 300 0 1 0 812 512" stroke="currentColor" />
+          <path d="M872 572H532" stroke="var(--accent)" />
+        </svg>
         <span className="project-name-text">{name}</span>
       </Menu>
     </div>

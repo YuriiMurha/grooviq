@@ -1,3 +1,4 @@
+import { patternChip } from "./patternHelpers";
 import type { Locator, Page } from "@playwright/test";
 import type { MixerSnapshot } from "../src/api/mixer";
 import { expect, generatedWav, project, soundsFor, test } from "./fixture";
@@ -102,7 +103,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
     test.use({ viewport });
 
     test("Playlist functional text clears the 11 px floor and fits", async ({ app, mock }, info) => {
-      await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+      await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
       await app.keyboard.press("F5");
       const playlist = app.getByRole("region", { name: "Playlist", exact: true });
       const canvas = playlist.getByRole("application", { name: "Playlist clips" });
@@ -187,7 +188,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 900, height: 560 
 
       for (const count of [1, clips.length]) {
         test(`contains the status and controls with ${count} selected`, async ({ app, mock }, info) => {
-          await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+          await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
           await app.keyboard.press("F5");
           const playlist = app.getByRole("region", { name: "Playlist", exact: true });
           const canvas = playlist.getByRole("application", { name: "Playlist clips" });

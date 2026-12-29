@@ -9,7 +9,7 @@ export function KeyboardToggle({ on, onToggle }: Props) {
     <button
       type="button"
       className="toggle-btn"
-      aria-label="Typing keyboard"
+      aria-label="Typing keyboard" title="Typing keyboard"
       aria-pressed={on}
       data-hint="Play the selected channel from your computer keyboard: Z to / and Q to P, with - and = for the octave."
       onClick={onToggle}

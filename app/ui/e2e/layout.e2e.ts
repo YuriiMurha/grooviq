@@ -1,3 +1,4 @@
+import { openPatterns, patternChip } from "./patternHelpers";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 // The window at its normal and its smallest size (tauri.conf.json: 1280×800, at least 900×560),
 // the keyboard path through the toolbar into the grid, and the project name in the toolbar.
@@ -19,7 +20,7 @@ for (const [w, h] of [
         y: document.documentElement.scrollHeight - window.innerHeight,
       }));
       expect(overflow).toEqual({ x: 0, y: 0 });
-      const names = ["QA beat", "Play", "Stop", "Test tone"];
+      const names = ["QA beat", "Play", "Stop", "Record", "Playlist", "Mixer", /^Settings/];
       const boxes = [];
       for (const name of names) {
         const b = await app.getByRole("button", { name, exact: true }).boundingBox();
@@ -101,12 +102,12 @@ test.describe("long project title", () => {
     await app.locator("header.toolbar").screenshot({ path: info.outputPath("toolbar-long.png") });
   });
   test("long current pattern and mode progress retain title width and toolbar containment", async ({ app, mock }) => {
-    const rail = app.getByRole("complementary", { name: "Patterns" });
-    await rail.getByRole("button", { name: "Rename", exact: true }).click();
+    const list = await openPatterns(app);
+    await list.getByRole("button", { name: "Rename Pattern 1", exact: true }).click();
     const patternName = "Alternate drums with a long generated pattern name";
-    await rail.getByRole("textbox", { name: "Pattern name" }).fill(patternName);
-    await rail.getByRole("button", { name: "Save name", exact: true }).click();
-    await expect(rail.getByRole("button", { name: patternName, exact: true })).toHaveAttribute("aria-current", "true");
+    await list.getByRole("textbox", { name: "Pattern name" }).fill(patternName);
+    await list.getByRole("button", { name: "Save name", exact: true }).click();
+    await expect(list.getByRole("button", { name: patternName, exact: true })).toHaveAttribute("aria-current", "true");
     const check = async () => {
       expect(await app.locator(".project-name-text").evaluate((el) => el.clientWidth)).toBeGreaterThan(20);
       expect(await app.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
@@ -122,12 +123,12 @@ test.describe("long project title", () => {
     const mode = pickerButton(app, "Playback mode");
     await choosePickerOption(app, "Playback mode", "Song");
     await expect(mode).toBeDisabled();
-    await expect(app.locator(".pattern-current")).toHaveText("Changing mode…");
+    await expect(patternChip(app)).toHaveAttribute("aria-busy", "true");
     await check();
     await mock.eval("(m) => m.releaseCommand('arrangement_mode')");
     await expect(mode).toBeEnabled();
     await expect(mode).toHaveAccessibleName("Playback mode: Song");
-    await expect(app.locator(".pattern-current")).toHaveText(patternName);
+    await expect(patternChip(app)).toHaveAccessibleName(`Pattern 1 of 1 · ${patternName}`);
     await check();
     expect(await mock.calls("transport_play")).toHaveLength(0);
   });
@@ -138,7 +139,7 @@ test.describe("keyboard path", () => {
 
   test("Tab reaches every toolbar control, then the rack, then the grid", async ({ app }, info) => {
     await expect(pickerButton(app, "Playback mode")).toBeEnabled();
-    await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+    await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
     const focusStops = await app.locator('button:enabled, input:enabled, select:enabled, [tabindex="0"]').evaluateAll((nodes) =>
       nodes.filter((node) => node instanceof HTMLElement && node.tabIndex >= 0 && node.getClientRects().length > 0).length);
     expect(focusStops).toBeGreaterThan(0);
@@ -160,9 +161,10 @@ test.describe("keyboard path", () => {
       if (focused.label === "Step grid") break;
     }
     await info.attach("tab-order", { body: order.join("\n"), contentType: "text/plain" });
-    for (const stop of ["QA beat", "Play", "Stop", "Playback mode: Pattern", "BPM", "Beats per bar: 4", "Beat note value: 4", "Test tone", "New", "Pattern 1", "Duplicate", "Rename", "Refresh patterns", "Pattern length", "Mute Kick", "Step grid"]) {
+    for (const stop of ["QA beat", "Play", "Stop", "Playback mode: Pattern", "BPM", "Beats per bar: 4", "Beat note value: 4", "Record", "Metronome", "Typing keyboard", "Pattern 1 of 1 · Pattern 1", "Playlist", "Mixer", "Pattern length", "Mute Kick", "Step grid"]) {
       expect(order.some((o) => o.replace(/\s/g, "") === stop.replace(/\s/g, "") || o === stop), `Tab reaches ${stop}`).toBe(true);
     }
+    expect(order.some(name => name.startsWith("Settings"))).toBe(true);
     await expect(grid(app)).toBeFocused();
     await app.screenshot({ path: info.outputPath("grid-focused-by-tab.png") });
   });

@@ -5,7 +5,9 @@ import { usePatterns } from "./patterns/usePatterns";
 import { Playlist } from "./playlist/Playlist";
 import { createRulerLive } from "./playlist/seekReceipt";
 import { usePlaylist } from "./playlist/usePlaylist";
-import { PickerRail, PatternModeControls } from "./patterns/PickerRail";
+import { PatternChip } from "./patterns/PatternChip";
+import { PatternModeControls, TransportMenu } from "./transport/TransportMenu";
+import "./transport/topBar.css";
 import { invoke } from "@tauri-apps/api/core";
 import { listenEvent } from "./api/ipc";
 import { installMenuHistory } from "./project/menuHistory";
@@ -40,6 +42,7 @@ import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
 import type { LiveFrame } from "./live/decode";
 import { Meter } from "./meter/Meter";
+import { toneSwitch } from "./output/toneSwitch";
 import { OutputChip } from "./output/OutputChip";
 import { OutputPopover } from "./output/OutputPopover";
 import { ProjectContext } from "./project/context";
@@ -76,12 +79,12 @@ export function App() {
   const [guard, setGuard] = useState(true);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [open, setOpen] = useState(false);
+  const [panelControls, setPanelControls] = useState<HTMLDivElement | null>(null);
   const [appearance, setAppearance] = useState<ThemeApplication>(() => ({
     theme: resolveThemeId(document.documentElement.dataset.theme),
     status: "applied",
   }));
   const [toasts, setToasts] = useState<Toast[]>([]);
-  // From live frames, set only when they change.
   const [tone, setTone] = useState(false);
   const [playing, setPlaying] = useState(false);
   const playingRef = useRef(false);
@@ -129,6 +132,11 @@ export function App() {
     setTimeout(() => setToasts((all) => all.filter((t) => t.id !== id)), TOAST_MS);
   }, []);
 
+  const [testSignal] = useState(() => toneSwitch(testTone, setTone));
+  const toneFailed = useCallback((error: unknown, on: boolean) => {
+    toast(String(error), true);
+    if (!on) setOpen(true);
+  }, [toast]);
   const session = useSession(useCallback((message: string) => toast(message, true), [toast]));
   const { view } = session;
   const patterns = usePatterns({ view, publishPatterns: session.publishPatterns, enqueue: session.enqueue, run: session.context.run });
@@ -264,7 +272,7 @@ export function App() {
   useLayoutEffect(() => { menuHistoryAction.current = stepHistory; }, [stepHistory]);
   useEffect(() => {
     const sync = () => {
-      const text = isTypingTarget(document.activeElement);
+      const text = isTypingTarget(document.activeElement, "project");
       void invoke("edit_history_enabled", {
         undo: text ? (document.queryCommandEnabled?.("undo") ?? false) : Boolean(view?.projectCanUndo),
         redo: text ? (document.queryCommandEnabled?.("redo") ?? false) : Boolean(view?.projectCanRedo),
@@ -383,7 +391,7 @@ export function App() {
           if (!isProjectReplacementPending()) {
             rulerLive.observe(Number(frame.positionTicks), frame.appliedSeekId);
           }
-          if (before?.tone !== frame.tone) setTone(frame.tone);
+          if (before?.tone !== frame.tone) void testSignal.observe(frame.tone, toneFailed);
           const believed = playGuard.current.believe(frame.playing);
           if (frame.playing) {
             // A Play the UI did not send (another window): followed on the edge.
@@ -413,17 +421,21 @@ export function App() {
       cancelled = true;
       disconnect?.();
     };
-  }, [toast, releaseHeld, meterHistory, resetRulerLive, songReader, rulerLive]);
+  }, [toast, releaseHeld, meterHistory, resetRulerLive, songReader, rulerLive, testSignal, toneFailed]);
 
   const current = outputs.find((o) => o.current) ?? null;
   const latencyMs =
     current && latencyFrames !== null ? Math.round((latencyFrames / current.sampleRate) * 1000) : null;
 
+  const toggleKeyboard = () => setKeyboard(on => !on);
+  const close = useCallback(() => {
+    void testSignal.stop(toneFailed);
+    setOpen(false);
+  }, [testSignal, toneFailed]);
   const toggleOpen = () => {
-    if (!open) refresh();
-    setOpen(!open);
+    if (open) close();
+    else { refresh(); setOpen(true); }
   };
-  const close = useCallback(() => setOpen(false), []);
   // A failed change shows why and puts the saved settings back.
   const fail = (e: unknown) => {
     toast(String(e), true);
@@ -438,13 +450,6 @@ export function App() {
     setGuard(on);
     audioSetGuard(on).then(refresh, fail);
   };
-  // Live frames confirm the tone (and turn it off after a guard stop); set it here too, so the
-  // button still works while the stream reconnects.
-  const toggleTone = () => {
-    const on = !tone;
-    testTone(on).then(() => setTone(on), (e: unknown) => toast(String(e), true));
-  };
-
   const sampleRate = current?.sampleRate ?? FALLBACK_RATE;
   const rackError = useCallback((message: string) => toast(message, true), [toast]);
 
@@ -455,7 +460,7 @@ export function App() {
         <header className="toolbar">
           {view && (
             <div className="toolbar-project">
-              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onError={rackError} />
+              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={() => { refresh(); setOpen(true); }} onError={rackError} />
               <SaveState
                 dirty={view.dirty}
                 untitled={view.path === null}
@@ -490,17 +495,25 @@ export function App() {
                 <>
                   <RecordButton recording={recording} onToggle={toggleRecord} />
                   <MetronomeButton on={metronome} onToggle={toggleMetronome} />
-                  <KeyboardToggle on={keyboard} onToggle={() => setKeyboard((on) => !on)} />
+                  <KeyboardToggle on={keyboard} onToggle={toggleKeyboard} />
                 </>
               }
             />
           )}
+          {view && <>
+            <PatternChip key={view.generation} picker={patterns} />
+            <div className="panel-controls" ref={setPanelControls} />
+            <TransportMenu picker={patterns} metronome={metronome} keyboard={keyboard}
+              onMetronome={toggleMetronome} onKeyboard={toggleKeyboard} onError={rackError} />
+          </>}
           <div className="toolbar-audio">
             <div className="chip-anchor">
               <OutputChip output={current} latencyMs={latencyMs} open={open} onToggle={toggleOpen} />
               {open && (
                 <OutputPopover
                   outputs={outputs}
+                  tone={tone}
+                  onTone={() => void testSignal.toggle(toneFailed)}
                   chosen={chosen}
                   guard={guard}
                   log={log}
@@ -512,15 +525,6 @@ export function App() {
                 />
               )}
             </div>
-            <button
-              type="button"
-              className="tone"
-              aria-pressed={tone}
-              data-hint="Plays a steady tone so you can check your output. Nothing else makes sound until you ask."
-              onClick={toggleTone}
-            >
-              Test tone
-            </button>
             <Meter history={meterHistory} />
           </div>
         </header>
@@ -530,7 +534,7 @@ export function App() {
               {session.initialLoad === "slow" ? "Loading project…" : null}
             </div>
           )}
-          {view && <Workspace picker={<PickerRail key={view.generation} picker={patterns} />} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
+          {view && <Workspace panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
         <HintBar />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />

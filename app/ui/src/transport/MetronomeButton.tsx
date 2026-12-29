@@ -9,7 +9,7 @@ export function MetronomeButton({ on, onToggle }: Props) {
     <button
       type="button"
       className="toggle-btn"
-      aria-label="Metronome"
+      aria-label="Metronome" title="Metronome"
       aria-pressed={on}
       data-hint="Clicks on every beat while the pattern plays. It is never in an export."
       onClick={onToggle}

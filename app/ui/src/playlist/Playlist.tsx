@@ -866,6 +866,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   // With a group selected, choosing None must still clear the selection.
   const pickerValue = selectedIds.length === 0 ? "" : selected?.toString() ?? null;
   const message = state.message ?? (relinkError?.generation === snapshot?.generation ? relinkError?.message : null) ?? projection.error;
+  const needsReload = state.requiresRefresh || (!snapshot && !!state.message);
   const cursorRect = drawCell && drawCellRect(drawCell, view, quantum);
   const targetTrack = dropTrack ?? (preview?.placing ? preview.trackIndex : null);
   const targetRect = targetTrack === null ? null : drawCellRect({ trackIndex: targetTrack, tick: 0 }, view, quantum);
@@ -890,6 +891,11 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       setDisplayError(null);
       setDisplayAttempt(attempt => attempt + 1);
     }}>Try again</button></p>}
+    {needsReload && <p role="alert" className="playlist-error">
+      {state.message ?? "The Playlist needs to reload."}{" "}
+      <button type="button" disabled={state.busy || state.media !== null}
+        onClick={() => { cancel(); void reload(); }}>Refresh playlist</button>
+    </p>}
     <header className="playlist-tools"><h2>Playlist</h2>
       <div role="group" aria-label="Playlist tool">
         <button type="button" aria-pressed={tool === "draw"} onPointerDown={() => {
@@ -905,7 +911,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       <span className="playlist-snap">Snap ¼ bar</span>
       <button type="button" disabled={busy || !actionClips.length} onClick={() => { void selectedAction("duplicate"); }}>Duplicate {clipLabel}</button>
       <label>Zoom<input type="range" aria-label="Playlist zoom" min="96" max="768" step="24" value={pixelsPerBar} onChange={event => { cancel(); setPixelsPerBar(Number(event.target.value)); }} /></label>
-      <button type="button" disabled={state.busy || state.media !== null} onClick={() => { cancel(); void reload(); }}>Refresh playlist</button>
     </header>
     <div ref={seekRuler} className="playlist-ruler playlist-seek-ruler" role="group" aria-label="Playlist seek ruler" tabIndex={0} aria-disabled={busy}
       aria-description="Click or drag to seek. Home seeks to zero; arrow keys seek one snap from the live position."
@@ -974,7 +979,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       <AutomationPointEditor key={`${snapshot.generation}:${inspectedAutomation.id}`}
         clip={inspectedAutomation} stamp={snapshot} curve={automationCurve} disabled={inspectorDisabled}
         onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }} />}
-    {message && <p role="alert" className="playlist-error">{message}</p>}
+    {message && !needsReload && <p role="alert" className="playlist-error">{message}</p>}
     {missingAsset !== null && <p className="playlist-readonly">The audio file for this clip is missing.</p>}
     {!state.busy && state.media === null && snapshot?.total === 0 && dropTrack === null && <p className="playlist-empty">Draw a pattern or drop an audio file onto a track.</p>}
   </section>;

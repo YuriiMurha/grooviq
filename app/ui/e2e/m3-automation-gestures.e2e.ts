@@ -1,3 +1,4 @@
+import { patternChip } from "./patternHelpers";
 import type { Locator, Page } from "@playwright/test";
 import type { ArrangementOperation, ArrangementPage, AutomationContent } from "../src/api/arrangement";
 import { expect, project, soundsFor, test, type Mock } from "./fixture";
@@ -31,7 +32,7 @@ const state = (page: Page): Promise<ArrangementPage> => page.evaluate(() =>
     .__TAURI_INTERNALS__.invoke("arrangement_view", { offset: 0, limit: 256 }));
 
 async function setup(app: Page) {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });

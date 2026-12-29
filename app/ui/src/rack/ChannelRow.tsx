@@ -228,7 +228,7 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
       </button>
       {onNotes && (
         <button type="button" className="instrument-button notes-button"
-          aria-label={`Notes for ${name}`} aria-expanded={after > 0}
+          aria-label={`Notes for ${name}`} title={`Notes for ${name} (F7)`} aria-expanded={after > 0}
           data-hint={after ? "Close these notes. F6 returns to the rack." : `Open the notes for ${name}. F7 opens the selected channel.`}
           onClick={onNotes}>
           <Icon name="piano" />

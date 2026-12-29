@@ -253,9 +253,6 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
     >
       <header className="rack-head">
         <h2>Channel rack</h2>
-        <span className="meta-chip" data-hint="The pattern the rack shows and edits.">
-          Pattern <b>{pattern.name}</b>
-        </span>
         <PatternLength key={`${view.generation}:${pattern.id}`} steps={pattern.steps} onCommit={(steps, origin) => void apply({ kind: "setPatternLength", steps }, undefined, origin)} />
         <div className="rack-note-tools" hidden={!editor} ref={setToolbar} />
         {editor && instrument && <>

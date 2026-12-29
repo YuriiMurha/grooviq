@@ -20,7 +20,7 @@ describe("roll edit shortcuts", () => {
     ["Playlist ruler", [".playlist", ".playlist-ruler"], false],
     ["empty Playlist space", [".playlist"], false],
     ["rack", [".panel", ".panel-rack"], false],
-    ["pattern picker", [".pattern-rail"], false],
+    ["pattern picker", [".pattern-anchor"], false],
     ["mixer", [".mx-workspace-mixer", ".mx-panel"], false],
     ["device window", ["[data-device-window]"], false],
   ] as const)("routes a press or focus in the %s", (_, ancestors, expected) => {

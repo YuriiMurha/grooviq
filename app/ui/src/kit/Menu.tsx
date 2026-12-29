@@ -17,6 +17,7 @@ export interface MenuEntry<Action extends string> {
   hint?: string;
   shortcut?: string;
   disabled?: boolean;
+  checked?: { kind: "radio" | "checkbox"; value: boolean };
 }
 
 interface Props<Action extends string> {

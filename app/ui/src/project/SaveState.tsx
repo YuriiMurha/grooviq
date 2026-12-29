@@ -43,19 +43,23 @@ export function SaveState({ dirty, untitled, cleanSince, autosavedAt, backup, on
     restoreProjectFocus.current = false;
   }, [details, problem]);
 
+  const age = timed ? formatAgo((now - cleanSince) / 1000) : null;
   const text = dirty
     ? problem ? "Edited" : "Unsaved changes"
     : untitled
       ? "Not saved yet"
-      : `Saved ${formatAgo((now - cleanSince) / 1000)}`;
+      : `Saved ${age}`;
+  const compactable = timed && !!problem;
+  const lastBackup = autosavedAt === null ? undefined : `Last autosave: ${formatClock(autosavedAt)}`;
   const label = backup.disabled ? "Autosave off" : "Autosave failed";
   const dismiss = () => setDetails(false);
 
   return (
     <>
       <span ref={line} className={dirty ? "save-state dirty" : "save-state"}
-        title={autosavedAt === null ? undefined : `Last autosave: ${formatClock(autosavedAt)}`}>
-        {text}
+        role={compactable ? "timer" : undefined} aria-label={compactable ? text : undefined}
+        title={compactable ? [text, lastBackup].filter(Boolean).join("\n") : lastBackup}>
+        {compactable ? <><span>Saved</span> <span>{age}</span></> : text}
       </span>
       {problem && (
         <button className="btn autosave-warning" type="button" aria-haspopup="dialog"

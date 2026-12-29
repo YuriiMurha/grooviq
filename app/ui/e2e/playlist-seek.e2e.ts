@@ -1,3 +1,4 @@
+import { patternChip } from "./patternHelpers";
 import type { Page } from "@playwright/test";
 import type { ArrangementStamp } from "../src/api/arrangement";
 import { test, expect, project, workspaceReady, mockSeed, type Mock } from "./fixture";
@@ -15,7 +16,7 @@ const afterPlayheadDraw = (app: Page) =>
   app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 
 async function openSeekAtOldPosition(app: Page, mock: Mock) {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("Space");
   await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(true);
   await app.keyboard.press("F5");
@@ -50,7 +51,7 @@ test("playlist loads after discarding recovery shown before the initial project 
 });
 
 for (const boundary of ["disconnect", "replacement"] as const) test(`relative seek waits for a live frame after ${boundary}`, async ({ app, mock }) => {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("Space");
   await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(true);
   await app.keyboard.press("F5");
@@ -90,7 +91,7 @@ for (const boundary of ["disconnect", "replacement"] as const) test(`relative se
 
 test("compact seek row moves the playhead while the loop row only edits loops", async ({ app, mock }, info) => {
   await app.setViewportSize({ width: 900, height: 560 });
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("Space");
   await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(true);
   await mock.eval("m => m.hold(0)");
@@ -138,7 +139,7 @@ test("compact seek row moves the playhead while the loop row only edits loops", 
 });
 
 test("keyboard uses live ticks; native failures do not dirty or create history", async ({ app, mock }) => {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   const stamp = () => mock.eval<ArrangementStamp>("m => { const { generation, revision } = m.workspaceSnapshot(); return { generation, revision }; }");
   await app.keyboard.press("Space");
   await mock.eval("m => m.hold(1700)");
@@ -166,7 +167,7 @@ test("keyboard uses live ticks; native failures do not dirty or create history",
 });
 
 test("playlist seek uses the current arrangement revision after a playback mode switch", async ({ app, mock }) => {
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   const nativeMode = app.getByRole("combobox", { name: "Playback mode", exact: true });
   const pickerMode = app.getByRole("button", { name: /^Playback mode:/ });
   const mode = nativeMode.or(pickerMode);
@@ -197,7 +198,7 @@ test("playlist seek uses the current arrangement revision after a playback mode 
     await expect.poll(async () => (await mock.calls("project_view")).length).toBeGreaterThan(views);
     // Let project-view effects run in the input event that releases the held native readback.
     await mock.eval("m => window.addEventListener('click', () => m.releaseCommand('project_view'), { once: true })");
-    await app.getByRole("heading", { name: "Patterns", exact: true }).click();
+    await app.getByRole("heading", { name: "Playlist", exact: true }).click();
   } finally {
     await mock.eval("m => m.releaseCommand('project_view')");
   }

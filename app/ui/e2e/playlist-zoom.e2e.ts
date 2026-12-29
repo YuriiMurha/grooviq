@@ -1,3 +1,4 @@
+import { patternChip } from "./patternHelpers";
 import type { Locator } from "@playwright/test";
 import { expect, generatedWav, project, soundsFor, test } from "./fixture";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
@@ -141,7 +142,7 @@ async function reachable(control: Locator) {
 for (const [width, height, mixer] of [[640, 400, false], [640, 400, true], [900, 560, true]] as const) {
   test(`Playlist selections stay reachable below the rack ${mixer ? "after Mixer" : "on open"} at ${width}×${height}`, async ({ app }) => {
     await app.setViewportSize({ width, height });
-    await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+    await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
     if (mixer) {
       // The shared fixture leaves Mixer reads to each spec.
       await app.evaluate(() => {
@@ -191,7 +192,7 @@ for (const [width, height, mixer] of [[640, 400, false], [640, 400, true], [900,
 
 test("a held press below an inspected clip stays on its track when the Playlist is scrolled", async ({ app, mock }) => {
   await app.setViewportSize({ width: 640, height: 400 });
-  await expect(app.getByRole("complementary", { name: "Patterns" })).toHaveAttribute("aria-busy", "false");
+  await expect(patternChip(app)).toHaveAttribute("aria-busy", "false");
   await app.keyboard.press("F5");
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   const canvas = playlist.getByRole("application", { name: "Playlist clips" });
