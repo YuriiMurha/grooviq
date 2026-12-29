@@ -74,6 +74,8 @@ async function startBell(app: Page) {
 async function ready(app: Page) {
   await app.evaluate(() => (window as unknown as Host).probe.release?.());
   await app.waitForFunction(() => (window as unknown as Host).probe.ready);
+  // Give the placement loop four chances to commit while still blocked.
+  await app.clock.runFor(160);
 }
 
 async function dragToStep(app: Page) {
@@ -86,6 +88,7 @@ async function dragToStep(app: Page) {
 }
 
 test("a second drag keeps the first prepared sound and the captured step", async ({ app, mock }) => {
+  await app.clock.install();
   await openLibrary(app, true);
   await startBell(app);
   await app.setViewportSize({ width: 640, height: 650 });
@@ -168,6 +171,7 @@ test.describe("a scrolling rack", () => {
 });
 
 test("the Open picker holds a ready sound until Cancel or a different project", async ({ app, mock }) => {
+  await app.clock.install();
   const modifier = await app.evaluate(() => /^Mac/.test(navigator.platform) ? "Meta" : "Control");
   for (const chosen of [null, nextProject]) {
     if (chosen) { await app.reload(); await workspaceReady(app); }

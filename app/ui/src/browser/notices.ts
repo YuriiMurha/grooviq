@@ -1,4 +1,6 @@
-export type Notice = { text: string; token?: string; pending?: boolean; refusal?: string };
+export type NoticeSound = { root: number; id: string; name: string };
+export type SoundResult = { kind: "added" | "refused"; text: string; sound?: NoticeSound; token?: string };
+type Notice = SoundResult | { kind: "hint"; text: string; token?: never };
 
 export function soundSlot<T>() {
   let current: T | null = null;
@@ -21,24 +23,39 @@ export function soundSlot<T>() {
 export function soundNotices() {
   const slot = soundSlot<Notice>();
   let pending: Notice | null = null;
-  return {
-    ...slot,
-    show(next: Notice | null) {
-      const current = slot.snapshot();
-      pending = next?.pending ? next : null;
-      if (pending && current && !current.pending) return;
-      // Only a success can inherit the last visible refusal. Never carry the
-      // previous Undo token across an edit.
-      const refusal = current?.refusal;
-      if (next && !next.pending && !next.refusal && refusal) {
-        slot.show({ ...next, text: next.text + " " + refusal, refusal });
-      } else slot.show(next);
-    },
-    hide(notice: Notice) {
-      if (pending === notice) pending = null;
-      if (notice === slot.snapshot()) slot.show(pending);
-    },
-  };
+  let refused: NoticeSound | undefined;
+
+  function hide(notice: Notice) {
+    if (pending === notice) pending = null;
+    if (notice !== slot.snapshot()) return;
+    refused = undefined;
+    slot.show(pending);
+  }
+
+  function progress(text: string, signal?: AbortSignal) {
+    const hint = { kind: "hint" as const, text };
+    pending = hint;
+    if (!slot.snapshot() || slot.snapshot()?.kind === "hint") slot.show(hint);
+    const finish = () => {
+      signal?.removeEventListener("abort", finish);
+      hide(hint);
+    };
+    signal?.addEventListener("abort", finish, { once: true });
+    return finish;
+  }
+
+  function show(next: SoundResult | null) {
+    if (!next) pending = null;
+    if (next?.kind !== "added") refused = next?.sound;
+    else if (refused && refused.root === next.sound?.root && refused.id === next.sound.id) refused = undefined;
+    else if (refused?.name) {
+      const name = refused.name === next.sound?.name ? "the other " + refused.name : refused.name;
+      slot.show({ ...next, text: next.text + " Couldn’t add " + name + "." });
+      return;
+    }
+    slot.show(next);
+  }
+  return { ...slot, show, hide, progress };
 }
 
 // A background tab may suspend timers. Never charge the whole gap on resume.

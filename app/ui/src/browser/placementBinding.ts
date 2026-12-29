@@ -16,7 +16,7 @@ export async function publishInOrder(
   let delivered = false;
   let refusal: { reason: unknown } | undefined;
   let queued: Promise<void> | undefined;
-  const result = await withRollHistoryBarrier(still => {
+  await withRollHistoryBarrier(still => {
     queued = enqueue(async () => {
       if (!valid()) return;
       if (beforeSend) await beforeSend();
@@ -39,8 +39,6 @@ export async function publishInOrder(
   await queued;
   if (refusal) throw refusal.reason;
   if (delivered) return;
-  if (result.status === "cancelled" && result.reason === "failed") throw result.error ?? "unsettled";
-  if (!valid()) throw "cancelled";
   return "deferred";
 }
 

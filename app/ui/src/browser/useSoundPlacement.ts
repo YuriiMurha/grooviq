@@ -32,7 +32,6 @@ function bind(
   reveal: (id: number) => void,
 ) {
   const notices = soundNotices();
-  const { show, hide } = notices;
   const stamp = () => latest.session.context.stamp();
   const current = () => latest.session.latest.current.view && !isProjectReplacing() && !modalIsOpen() ? stamp() : null;
   const work = new TransitionWork();
@@ -88,16 +87,18 @@ function bind(
     },
     async recover(origin, clip, signal) {
       const valid = () => !signal.aborted && sameProject(stamp(), origin);
-      show({ text: "Checking whether the sound was added…", pending: true });
-      const view = await projectView();
-      if (!valid() || view.generation !== origin.generation) throw "cancelled";
-      latest.session.adopt(view);
-      if (!clip) return view.channels.map(channel => channel.id);
-      const page = await readArrangement(arrangementView, valid);
-      if (!valid() || page.generation !== origin.generation) throw "cancelled";
-      // reload enqueues its own read, so this turn must not await it.
-      void latest.playlist.reload();
-      return page.clips.map(row => row.id);
+      const finish = notices.progress("Checking whether the sound was added…", signal);
+      try {
+        const view = await projectView();
+        if (!valid() || view.generation !== origin.generation) throw "cancelled";
+        latest.session.adopt(view);
+        if (!clip) return view.channels.map(channel => channel.id);
+        const page = await readArrangement(arrangementView, valid);
+        if (!valid() || page.generation !== origin.generation) throw "cancelled";
+        // reload enqueues its own read, so this turn must not await it.
+        void latest.playlist.reload();
+        return page.clips.map(row => row.id);
+      } finally { finish(); }
     },
     async publish(reply, origin, late) {
       const view = reply.kind === "sampler" ? reply.view : await projectView().catch(() => null);
@@ -122,22 +123,18 @@ function bind(
         }
         if (view.mixerFallback === channel.id) message += ". No free mixer track. Routed to Master";
       } else {
-        message = "Added " + (model.placingName || "audio clip");
+        message = "Added " + (model.placingSound?.name || "audio clip");
         if (destination?.kind === "clip") {
           message += describeClip(destination, latest);
         }
       }
-      show({ text: completionNotice(message, late), token: reply.undo?.token });
+      notices.show({ kind: "added", sound: model.placingSound, text: completionNotice(message, late), token: reply.undo?.token });
     },
   });
   const host = placementHost({
     ...flow, current: stamp, waiting,
-    report: (text, recovered) => show(recovered ? { text } : { text, refusal: text }),
-    progress: text => {
-      const notice = { text, pending: true };
-      show(notice);
-      return () => hide(notice);
-    },
+    report: notices.show,
+    progress: notices.progress,
   });
   const model = new BrowserModel({ ...host, current });
   const preview = soundSlot<DragPreview & { text: string }>();
@@ -162,7 +159,7 @@ export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
     let interrupted: string | undefined;
     const retiring = onProjectReplacing(() => { interrupted = binding.model.retirePlacements(); });
     const reportInterrupted = () => {
-      if (interrupted) binding.model.host.report(placementProblem("notAdded", interrupted).message);
+      if (interrupted) binding.notices.show({ kind: "refused", text: placementProblem("notAdded", interrupted).message });
       interrupted = undefined;
     };
     const failed = onProjectReplaceFailed(reportInterrupted);

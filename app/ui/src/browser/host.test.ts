@@ -4,6 +4,7 @@ import type { LibrarySnapshot } from "../api/generated/contract";
 import { BrowserModel } from "./browser";
 import { placementHost, type PlacementPort } from "./host";
 import type { RecoveredPlacement } from "./placementFlow";
+import { soundNotices } from "./notices";
 import { nativeLibrary } from "./native";
 import { PlacementDrag, type Destination } from "./placement";
 
@@ -180,7 +181,7 @@ test("eight placements may wait and the next refusal reaches the bottom line", a
   const accepted = Array.from({ length: 9 }, drop);
   expect(report).not.toHaveBeenCalled();
   await drop();
-  expect(report).toHaveBeenCalledExactlyOnceWith(model.error);
+  expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "refused", text: model.error }));
   expect(model.error).toBeTruthy();
   release();
   await Promise.all(accepted);
@@ -196,7 +197,7 @@ test("an unreadable drop is reported even when another pick is waiting", async (
   await vi.advanceTimersByTimeAsync(60);
   await model.place({ sound: hat, project, destination: { kind: "append" } });
   expect(submit).not.toHaveBeenCalled();
-  expect(report).toHaveBeenCalledExactlyOnceWith(model.error);
+  expect(report).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "refused", text: model.error }));
   expect(model.error).toBeTruthy();
   expect(model.selected).toEqual(model.row(0));
 });
@@ -336,12 +337,14 @@ test("the native adapter and host report the recovered pick and distinguish a la
     submit.mockResolvedValueOnce({ escapeAfterSend });
     model.audition(0);
     await model.place();
-    expect(report).toHaveBeenLastCalledWith(expect.stringContaining(model.row(0)!.name), true);
+    expect(report).toHaveBeenLastCalledWith({
+      kind: "added", sound: expect.objectContaining({ id: model.row(0)!.id }), text: expect.stringContaining(model.row(0)!.name),
+    });
     expect(waiting).toHaveBeenLastCalledWith(null);
     expect(model.selected).toBeUndefined();
   }
   expect(report).toHaveBeenCalledTimes(2);
-  expect(report.mock.calls[0][0]).not.toBe(report.mock.calls[1][0]);
+  expect(report.mock.calls[0][0].text).not.toBe(report.mock.calls[1][0].text);
 });
 
 test("a retired queue cannot report recovery or clear the remounted choice", async () => {
@@ -408,4 +411,20 @@ test("a replacement accounts for the active sound and all queued choices", async
   expect(model.retirePlacements()).toContain("3");
   await Promise.all(pending);
   expect(submit).toHaveBeenCalledTimes(1);
+});
+
+test("a recovered retry clears the previous refusal without inventing Undo", async () => {
+  const { model, submit, report } = await fixture();
+  const line = soundNotices();
+  report.mockImplementation(line.show);
+  model.move(0);
+  submit.mockRejectedValueOnce("timeout");
+  await model.place();
+  expect(line.snapshot()).toMatchObject({ kind: "refused", sound: { id: model.row(0)!.id } });
+  submit.mockResolvedValueOnce({ escapeAfterSend: false });
+  await model.place();
+  const recovered = report.mock.lastCall![0];
+  expect(recovered.kind).toBe("added");
+  expect(line.snapshot()).toBe(recovered);
+  expect(line.snapshot()?.token).toBeUndefined();
 });

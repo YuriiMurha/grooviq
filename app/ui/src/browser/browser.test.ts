@@ -551,7 +551,7 @@ test.each(["online", "unreadable"] as const)("Enter and Add both refuse %s witho
   f.model.enter();
   expect(f.placements).toEqual([]);
   expect(f.model.error).toBeTruthy();
-  expect(f.report).toHaveBeenCalledWith(f.model.error);
+  expect(f.report).toHaveBeenCalledWith(expect.objectContaining({ kind: "refused", text: f.model.error }));
 });
 
 test("the filtered result size is unknown until the final cursor, even for full pages", async () => {

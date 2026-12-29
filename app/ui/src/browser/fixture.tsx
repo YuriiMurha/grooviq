@@ -200,7 +200,7 @@ export function Fixture() {
   const [action, setAction] = useState("Pick a sound");
   const [late, setLate] = useState(false);
   const [progress, setProgress] = useState<{ message: string }>();
-  const model = useMemo(() => new BrowserModel(silentHost(setWaiting, setAction, message => {
+  const model = useMemo(() => new BrowserModel(silentHost(setWaiting, result => setAction(result.text), message => {
     const hint = { message };
     setProgress(hint);
     return () => setProgress(current => current === hint ? undefined : current);

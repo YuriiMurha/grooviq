@@ -17,7 +17,7 @@ export function SoundAction({ notices, preview: drag, history }: Props) {
   const visible = useEffectEvent(() => !preview && document.hasFocus() && !document.hidden &&
     !modalIsOpen() && !isProjectReplacing() && !line.current?.matches(":hover, :focus-within"));
   useEffect(() => {
-    if (!notice || notice.pending) return;
+    if (!notice || notice.kind === "hint") return;
     return noticeLifetime(() => visible(), () => notices.hide(notice));
   }, [notice, notices]);
   return <>

@@ -1,3 +1,4 @@
+import type { NoticeSound, SoundResult } from "./notices";
 import { Details } from "./details";
 import { completionNotice, folderNotice, placementProblem, sameProject, unreadableNotice, type RecoveredPlacement } from "./placementFlow";
 import { copyDestination, type Placement } from "./placement";
@@ -53,7 +54,7 @@ export interface BrowserHost {
   stop: (ticket: number) => void;
   waiting: (sound: Sound | null) => void;
   current: () => Placement["project"] | null;
-  report: (message: string, recovered?: true) => void;
+  report: (result: SoundResult) => void;
   // Release only this hint. The host may have displayed another action since.
   progress?: (message: string) => () => void;
   active?: () => boolean;
@@ -63,7 +64,7 @@ export interface BrowserHost {
 
 type PendingPlacement = {
   request: Placement;
-  name: string;
+  source: NoticeSound;
   started: number;
   pick?: number;
   done: () => void;
@@ -152,7 +153,7 @@ export class BrowserModel {
   get playing() { return !!this.voice; }
   get card() { return this.selected ?? this.voice; }
   private placements: PendingPlacement[] = [];
-  get placingName() { return this.placements[0]?.name; }
+  get placingSound() { return this.placements[0]?.source; }
   private finishProgress?: () => void;
   notice = "";
   private message = "";
@@ -261,7 +262,7 @@ export class BrowserModel {
     this.host.cancelPlacement?.(true);
     this.finishProgress?.();
     for (const item of retired) item.done();
-    return retired.length > 1 ? retired.length + " sounds" : retired[0]?.name;
+    return retired.length > 1 ? retired.length + " sounds" : retired[0]?.source.name;
   }
 
   private refreshSelection(sound: Sound, revision: number) {
@@ -474,11 +475,11 @@ export class BrowserModel {
     this.changed();
   }
 
-  private refuse(reason: unknown, name?: string) {
-    const { message } = placementProblem(reason, name);
+  private refuse(reason: unknown, sound?: NoticeSound) {
+    const { message } = placementProblem(reason, sound?.name || undefined);
     if (!message) return;
     this.message = message;
-    this.host.report(this.message);
+    this.host.report({ kind: "refused", text: message, sound });
     this.changed();
   }
 
@@ -489,15 +490,17 @@ export class BrowserModel {
     const sound = request?.sound ?? this.selected;
     if (!sound) return this.refuse("gone");
     const picked = this.isSelected(sound);
+    const name = soundName(sound.name ?? (picked ? this.selected?.name : undefined) ?? "");
+    const source = { root: sound.root, id: sound.id, name };
     const detail = picked ? this.selectedDetail : this.details.get(sound);
-    if (typeof detail === "string") return this.refuse(detail);
-    if (picked && this.unavailable) return this.refuse(this.selectedFolder?.status === "missing" ? "missing" : "stale");
+    if (typeof detail === "string") return this.refuse(detail, source);
+    if (picked && this.unavailable) return this.refuse(this.selectedFolder?.status === "missing" ? "missing" : "stale", source);
     const current = this.host.current();
     const origin = request?.project ?? current;
     if (!current || !origin || current.generation !== origin.generation || current.replacements !== origin.replacements) {
-      return this.refuse("projectChanged");
+      return this.refuse("projectChanged", source);
     }
-    if (this.placements.length > maxWaiting) return this.refuse("queueFull");
+    if (this.placements.length > maxWaiting) return this.refuse("queueFull", source);
     const item: Placement = {
       sound: reference(sound),
       project: { generation: origin.generation, replacements: origin.replacements },
@@ -509,8 +512,7 @@ export class BrowserModel {
       this.changed();
     }
     return new Promise<void>(done => {
-      const name = soundName(sound.name ?? (picked ? this.selected?.name : undefined) ?? "");
-      this.placements.push({ request: item, name, started: performance.now(), pick: picked ? this.pick : undefined, done });
+      this.placements.push({ request: item, source, started: performance.now(), pick: picked ? this.pick : undefined, done });
       if (this.placements.length === 1) void this.drain(this.placements);
     });
   }
@@ -533,7 +535,7 @@ export class BrowserModel {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const show = () => {
       if (this.placements[0] !== item || !sameProject(this.host.current(), item.request.project)) return;
-      hide = this.host.progress?.(item.name ? "Adding " + item.name + "…" : "Adding sound…");
+      hide = this.host.progress?.(item.source.name ? "Adding " + item.source.name + "…" : "Adding sound…");
     };
     this.finishProgress = () => {
       clearTimeout(timer);
@@ -548,7 +550,7 @@ export class BrowserModel {
   // Only placements wait here. Unrelated project edits remain independent.
   private async drain(queue: PendingPlacement[]) {
     while (queue.length && queue === this.placements) {
-      const { request, pick, done } = queue[0];
+      const { request, source, pick, done } = queue[0];
       const { sound, project, destination } = request;
       try {
         // A description can finish while this request waits behind another.
@@ -557,14 +559,15 @@ export class BrowserModel {
         this.showProgress(queue[0]);
         const result = await this.host.place(sound, { project, destination });
         if (queue !== this.placements) return;
-        if (result) this.host.report(completionNotice("Added " + (queue[0].name || "sound"), result.escapeAfterSend), true);
+        if (result) this.host.report({ kind: "added", sound: source,
+          text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend) });
         if (pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
         if (queue !== this.placements) return;
         const { code } = placementProblem(reason);
         if (code === "gone" && pick === this.pick && this.isSelected(sound)) this.clearSelection();
         if (code === "online" && pick === this.pick && this.isSelected(sound)) this.online = this.selected;
-        this.refuse(reason, queue[0].name || undefined);
+        this.refuse(reason, source);
       } finally {
         if (queue === this.placements) this.finishProgress?.();
         queue.shift();
