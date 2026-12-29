@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, project, soundsFor, test, workspaceReady } from "./fixture";
 import { pickerButton } from "./listPickerHelpers";
+import { patternChip } from "./patternHelpers";
 import { at, sessionNotes, settled, stats, tool, twoChannels } from "./rollHelpers";
 
 async function bothPanes(page: Page) {
@@ -181,7 +182,7 @@ async function geometry(page: Page) {
   expect(await output.evaluate((el) => {
     const s = getComputedStyle(el);
     return [s.gap, s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft, s.borderRadius];
-  })).toEqual(compact ? ["4px", "3px", "6px", "3px", "6px", "4px"] : ["4px", "3px", "8px", "3px", "8px", "4px"]);
+  })).toEqual(compact ? ["6px", "0px", "5px", "0px", "5px", "4px"] : ["6px", "0px", "8px", "0px", "8px", "4px"]);
   await contained(output, page.locator(".toolbar"));
   await contained(page.getByRole("spinbutton", { name: "Pattern length" }), page.locator(".pattern-length"));
 }
@@ -255,7 +256,7 @@ test.describe("long generated metadata", () => {
       })).toBe(true);
       await contained(label, label.locator(".."));
     };
-    await checkLabel(app.locator(".rack-head > span b"));
+    await checkLabel(patternChip(app).locator(".pattern-name"));
     await bothPanes(app);
     await geometry(app);
     await checkLabel(app.locator(".inline-instrument > b"));
@@ -460,10 +461,7 @@ test.describe("actual note-area minimum with both panes", () => {
   test("velocity-lane fitting preserves its size and the usable area after growing back", async ({ app }) => {
     const original = await fitFromLarge(app);
     const roll = app.getByRole("region", { name: "Piano roll", exact: true });
-    const toggleVelocity = async () => {
-      await app.getByRole("button", { name: /^More/ }).click();
-      await app.getByRole("menuitem", { name: "Velocity", exact: true }).click();
-    };
+    const toggleVelocity = () => tool(app, "Velocity").click();
     const before = await noteHeight(app);
     expect(await roll.locator(".roll-lane").evaluate((element) => element.getBoundingClientRect().height)).toBe(36);
     await toggleVelocity();
