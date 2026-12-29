@@ -424,7 +424,7 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
         data-density={density} style={{ "--sb-pitch": pitch + "px" } as React.CSSProperties}>
         <header className="sb-title">
           <Glyph name="audio-waveform" /><h2>Sounds</h2>
-          {folder && <button type="button" className={starterOnly ? "sb-choose" : "sb-icon"} title="Add folder" aria-label="Add folder"
+          {folder && <button type="button" className={starterOnly ? "sb-add-folder" : "sb-icon"} title="Add folder" aria-label="Add folder"
             onClick={() => void model.manage("choose")}><Glyph name="folder-plus" />{starterOnly && "Add folder"}</button>}
           {narrow && <button type="button" className="sb-icon" title="Close" aria-label="Close browser" onClick={close}>
             <Glyph name="x" /></button>}
