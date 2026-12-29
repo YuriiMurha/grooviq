@@ -117,7 +117,10 @@ test("a superseded audit needs a first main attempt, a selector and agreement be
   const audit = await f.produce();
   f.publish(audit);
   assert.deepEqual(await readAudit(f.api, f.guard, now), audit);
-  for (const change of [{ branch: "merge-train/batch" }, { attempt: 2 }, { selector: undefined }]) {
+  for (const change of [
+    { branch: "merge-train/batch" }, { attempt: 2 }, { selector: undefined },
+    { workflow: 440145410 }, { jobConclusion: "skipped" },
+  ]) {
     const bad = structuredClone(audit);
     Object.assign(bad.records.find(r => r.id === f.old.id), change);
     f.publish(bad);
