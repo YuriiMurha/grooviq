@@ -212,6 +212,19 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
   );
 }
 
+// A double click lands on the uncovered grid after its first hit closes Sounds.
+function guardSecondPress({ clientX, clientY, timeStamp }: PointerEvent) {
+  function next(event: PointerEvent) {
+    clearTimeout(timer);
+    if (!event.isPrimary || event.button !== 0 || event.timeStamp - timeStamp > 500 ||
+      Math.hypot(event.clientX - clientX, event.clientY - clientY) > 5) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  const timer = setTimeout(() => document.removeEventListener("pointerdown", next, true), 500);
+  document.addEventListener("pointerdown", next, { capture: true, once: true });
+}
+
 // The workspace and the panel share one model so a drop and Enter go
 // through the same placement guard, even when the overlay is hidden.
 export function SoundBrowser({ model, narrow, density = "compact", closeRow, startDrag, cancelDrag, focusRef }: {
@@ -302,7 +315,10 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
     function finish(event: PointerEvent) {
       if (!down || !layer.hasPointerCapture(event.pointerId)) return;
       const up = event.type === "pointerup" ? stepAt(event) : null;
-      if (up && allowPanelStep(down, up, opening.added)) up.add();
+      if (up && allowPanelStep(down, up, opening.added)) {
+        guardSecondPress(event);
+        up.add();
+      }
       down = null;
       close();
     }
