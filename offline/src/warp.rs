@@ -6,6 +6,7 @@ pub const WARP_VERSION: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WarpMode {
     Tape,
+    Music,
 }
 
 #[derive(Clone, Copy)]
@@ -37,6 +38,7 @@ pub enum RenderError {
     UnsupportedVersion,
     Cancelled,
     NonFinite,
+    Processor,
 }
 
 pub(crate) fn check(cancel: &AtomicBool) -> Result<(), RenderError> {
@@ -184,6 +186,7 @@ impl RenderPlan {
         for (pair, &cents) in self.destination.windows(2).zip(&self.cents) {
             let ratio = match self.mode {
                 WarpMode::Tape => pitch(cents),
+                WarpMode::Music => 1.,
             };
             end += (pair[1] - pair[0]) as f64 / ratio;
             dest.push((end * f64::from(rate) / f64::from(input.rate)).round() as u64);
@@ -307,6 +310,20 @@ pub fn prepare_warp(
     };
     let mut pcm = Stereo::new(*geo.dest.last().unwrap() as usize);
     match plan.mode {
+        WarpMode::Music => {
+            let sections = geo
+                .source
+                .windows(2)
+                .zip(geo.dest.windows(2))
+                .zip(&plan.cents)
+                .map(|((s, d), &cents)| crate::music::Section {
+                    source: s[0] as usize..s[1] as usize,
+                    dest: d[0] as usize..d[1] as usize,
+                    cents,
+                })
+                .collect();
+            crate::music::music(input, sections, &mut pcm, cancel)?;
+        }
         WarpMode::Tape => {
             for (s, d) in geo.source.windows(2).zip(geo.dest.windows(2)) {
                 resample(input, s[0]..s[1], (d[1] - d[0]) as usize, &mut pcm, cancel)?;

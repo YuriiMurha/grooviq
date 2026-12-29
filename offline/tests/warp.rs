@@ -157,3 +157,55 @@ fn unchanged_cuts_preserve_the_entire_stereo_signal() {
     assert_eq!(a.left(), l);
     assert_eq!(a.right(), r);
 }
+
+#[test]
+fn music_corrects_measured_pitch_and_keeps_length() {
+    for (rate, cents, factor) in [
+        (44100, -500, 0.5),
+        (48000, 700, 2.),
+        (96000, 0, 0.5),
+        (48000, -1200, 0.8),
+    ] {
+        let n = rate as usize;
+        let l = tone(n, rate, 440.);
+        let r = tone(n, rate, 665.);
+        let frames = (n as f64 * factor) as usize;
+        let mut p = plan(n as u64, frames as u64, WarpMode::Music);
+        p.cents[0] = cents;
+        let a = render(&l, &r, rate, &p).unwrap();
+        assert_eq!((a.frames(), a.right().len()), (frames, frames));
+        for (samples, hz) in [(a.left(), 440.), (a.right(), 665.)] {
+            let actual = frequency(&samples[frames / 4..frames * 3 / 4], rate);
+            let error = 1200. * libm::log2(actual / hz) - f64::from(cents);
+            eprintln!(
+                "{rate} Hz, {factor} duration, {cents} cents, {hz} Hz tone: {actual:.4} Hz, error {error:.3} cents"
+            );
+            assert!(error.abs() <= 3.);
+        }
+    }
+}
+
+#[test]
+fn music_groups_equal_intervals_and_crossfades_speed_changes() {
+    let l = tone(48000, 48000, 220.);
+    let r = tone(48000, 48000, 330.);
+    let mut p = plan(48000, 60000, WarpMode::Music);
+    let whole = render(&l, &r, 48000, &p).unwrap();
+    p.source = vec![0, 19200, 48000];
+    p.destination = vec![0, 24000, 60000];
+    p.cents.push(0);
+    let split = render(&l, &r, 48000, &p).unwrap();
+    assert_eq!(split.left(), whole.left());
+    assert_eq!(split.right(), whole.right());
+    p.destination[1] = 17003;
+    p.cents[1] = 700;
+    p.trim = 19200..48000;
+    let edited = render(&l, &r, 48000, &p).unwrap();
+    assert_eq!(edited.trim(), 17003..60000);
+    assert_eq!(edited.frames(), 60000);
+    for channel in [edited.left(), edited.right()] {
+        let join = &channel[16900..17400];
+        assert!(join.windows(2).all(|s| (s[1] - s[0]).abs() < 0.1));
+        assert!(join.iter().any(|s| s.abs() > 0.05));
+    }
+}
