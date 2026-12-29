@@ -2,7 +2,7 @@ import { eventWarns, type AudioEvent, type LogEntry } from "../audio";
 import type { Notify, ToastAction } from "./action";
 
 const settings: ToastAction = { command: "settings", label: "Open Settings" };
-export const noOutput = "No audio output is available. Connect headphones or speakers, then choose an output in Settings.";
+export const noOutput = "No audio output is available. Check that headphones or speakers are connected, or choose an output in Settings.";
 
 export function previewUnavailable(show: Notify) {
   show(noOutput, true, settings);

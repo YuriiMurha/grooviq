@@ -66,7 +66,8 @@ import { useSession } from "./project/useSession";
 import { applyTheme, type ThemeApplication } from "./theme/apply";
 import { resolveThemeId } from "./theme/preference";
 import { bindAction, type Notify } from "./toast/action";
-import { Toasts, type Toast } from "./toast/Toasts";
+import { Toasts } from "./toast/Toasts";
+import { addToast, type Toast } from "./toast/stack";
 import { KeyboardToggle } from "./transport/KeyboardToggle";
 import { MetronomeButton } from "./transport/MetronomeButton";
 import { RecordButton } from "./transport/RecordButton";
@@ -137,7 +138,7 @@ export function App() {
   const toast = useCallback<Notify>((message, warn, command, detail) => {
     const id = nextToast.current++;
     const action = command && bindAction(command);
-    setToasts(all => [...all.filter(t => t.message !== message), { id, message, warn, action, detail }]);
+    setToasts(all => addToast(all, { id, message, warn, action, detail }));
   }, []);
   const dismissToast = useCallback((id: number) => setToasts(all => all.filter(t => t.id !== id)), []);
   const openSettings = () => { refresh(); setOpen(true); };

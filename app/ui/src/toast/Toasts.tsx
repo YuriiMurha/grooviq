@@ -1,15 +1,9 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { noticeLifetime } from "../browser/notices";
 import { modalIsOpen } from "../project/shortcuts";
-import type { bindAction, ToastAction } from "./action";
-
-export interface Toast {
-  id: number;
-  message: string;
-  warn: boolean;
-  action?: ReturnType<typeof bindAction>;
-  detail?: string;
-}
+import { isProjectReplacing } from "../project/replacement";
+import type { ToastAction } from "./action";
+import type { Toast } from "./stack";
 
 type Controls = { onDismiss: (id: number) => void; execute: (command: ToastAction["command"]) => void };
 
@@ -21,7 +15,7 @@ function Notice({ toast, onDismiss, execute }: Controls & { toast: Toast }) {
     const dismiss = () => onDismiss(id);
     return noticeLifetime(() => {
       if (action && !action.valid()) dismiss();
-      return document.hasFocus() && !document.hidden && !modalIsOpen() &&
+      return document.hasFocus() && !document.hidden && !modalIsOpen() && !isProjectReplacing() &&
         !box.current?.matches(":hover, :focus-within");
     }, dismiss, action ? 15000 : 6000);
   }, [action, id, onDismiss]);
@@ -37,9 +31,9 @@ function Notice({ toast, onDismiss, execute }: Controls & { toast: Toast }) {
     if (previous instanceof HTMLElement && !box.current?.contains(previous)) from.current = previous;
   }
   function finish(run: boolean) {
+    if (run && !action?.run(execute)) return;
     from.current?.focus({ preventScroll: true });
     onDismiss(id);
-    if (run) action?.run(execute);
   }
 
   return <div ref={box} className={`toast${toast.warn ? " warn" : ""}`}
@@ -55,8 +49,15 @@ function Notice({ toast, onDismiss, execute }: Controls & { toast: Toast }) {
 }
 
 export function Toasts({ toasts, ...controls }: Controls & { toasts: Toast[] }) {
+  const stack = useRef<HTMLDivElement>(null);
+  const newest = toasts.at(-1)?.id;
+  useLayoutEffect(() => {
+    const node = stack.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [newest]);
+
   return (
-    <div className="toasts" role="status" aria-label="Messages" aria-live="polite">
+    <div ref={stack} className="toasts" role="status" aria-label="Messages" aria-live="polite">
       {toasts.map(toast => <Notice key={toast.id} toast={toast} {...controls} />)}
     </div>
   );

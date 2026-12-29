@@ -1,4 +1,4 @@
-import { isProjectReplacementPending, isProjectReplacing, projectGeneration } from "../project/replacement";
+import { isProjectReplacing, projectGeneration } from "../project/replacement";
 import { modalIsOpen } from "../project/shortcuts";
 
 export type ToastAction = {
@@ -10,11 +10,13 @@ export type Notify = (message: string, warn: boolean, action?: ToastAction, deta
 
 export function bindAction({ label, command, current }: ToastAction) {
   const project = projectGeneration();
-  const valid = () => !isProjectReplacementPending() && project === projectGeneration() && (current?.() ?? true);
+  const valid = () => project === projectGeneration() && (current?.() ?? true);
   return {
-    label, valid,
+    label, command, valid,
     run(execute: (command: ToastAction["command"]) => void) {
-      if (valid() && !isProjectReplacing() && !modalIsOpen()) execute(command);
+      if (!valid() || isProjectReplacing() || modalIsOpen()) return false;
+      execute(command);
+      return true;
     },
   };
 }

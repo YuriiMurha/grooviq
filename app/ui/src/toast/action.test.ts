@@ -28,7 +28,12 @@ it("a failed Open leaves the same project and action available", () => {
   const run = vi.fn();
   const action = bindAction({ command: "saveAs", label: "" });
   projectReplacing();
+  const validWhileOpening = action.valid();
+  const activated = action.run(run);
   projectReplaceFailed();
-  action.run(run);
+  expect(validWhileOpening).toBe(true);
+  expect(activated).toBe(false);
+  expect(run).not.toHaveBeenCalled();
+  expect(action.run(run)).toBe(true);
   expect(run).toHaveBeenCalledWith("saveAs");
 });
