@@ -754,8 +754,8 @@ fn channel_strip_sum_keeps_compiler_order_and_carried_ramps() {
                 tracks.push(track(9, Some(0), &[]));
             }
             let sources = [
-                (SourceId::Channel(7), if ordered { 1 } else { 8 }),
-                (SourceId::Channel(3), if ordered { 8 } else { 1 }),
+                (SourceId::Channel(7), if ordered { 8 } else { 1 }),
+                (SourceId::Channel(3), if ordered { 1 } else { 8 }),
                 (SourceId::AudioTrack(5), 0),
                 (SourceId::AudioTrack(2), 0),
                 (SourceId::System(SystemSource::Tone), 0),

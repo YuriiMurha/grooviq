@@ -477,6 +477,7 @@ impl Graph {
         // leaving): no allocation.
         let at = self.channels.partition_point(|c| c.id() <= node.id());
         self.channels.insert(at, node);
+        debug_assert!(self.channels.is_sorted_by_key(|c| c.id()));
         // A soloed newcomer silences the others (it starts at its own gains already).
         self.retarget();
         None
