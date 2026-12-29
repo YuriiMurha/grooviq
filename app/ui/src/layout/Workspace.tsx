@@ -293,7 +293,7 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
-          modalIsOpen() || isTypingTarget(event.target)) return;
+          modalIsOpen() || isTypingTarget(event.target, "project")) return;
       const action = panelShortcut(event.key, channel, collapsed);
       if (action) {
         event.preventDefault();

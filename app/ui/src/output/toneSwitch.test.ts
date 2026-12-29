@@ -74,6 +74,23 @@ it("stops exactly once after a pending start, ignoring a late playing frame", as
   expect(show).toHaveBeenLastCalledWith(false);
 });
 
+it("keeps a queued stop in force when the earlier start is refused", async () => {
+  let refuse!: (reason: string) => void;
+  const start = new Promise<void>((_, reject) => { refuse = reject; });
+  const send = vi.fn(async (on: boolean) => { if (on) await start; });
+  const show = vi.fn();
+  const failed = vi.fn();
+  const control = toneSwitch(send, show);
+  void control.toggle(failed);
+  await Promise.resolve();
+  const closing = control.stop(failed);
+  refuse("busy");
+  await closing;
+  expect(send.mock.calls).toEqual([[true], [false]]);
+  expect(show.mock.calls).toEqual([[true], [false]]);
+  expect(failed).not.toHaveBeenCalled();
+});
+
 it("respects guard stops and leaves a refused stop available for retry", async () => {
   const send = vi.fn<(on: boolean) => Promise<void>>().mockResolvedValue(undefined);
   const show = vi.fn();

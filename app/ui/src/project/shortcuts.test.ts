@@ -99,7 +99,7 @@ describe("shortcutFor", () => {
 
 describe("undo", () => {
   it("keeps Space on pattern controls and only reserves history for text entry there", () => {
-    const closest = () => ({ hasAttribute: (name: string) => name === "data-project-history" });
+    const closest = () => ({ hasAttribute: (name: string) => name === "data-project-keys" });
     const row = { tagName: "BUTTON", closest };
     const field = { ...INPUT, closest };
     expect(shortcutFor(key(" ", { target: row }), "MacIntel")).toBeNull();

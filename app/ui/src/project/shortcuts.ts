@@ -28,9 +28,9 @@ const TEXT_INPUTS = new Set(["", "text", "number", "search", "email", "url", "te
 /** Text goes here, so Space is a space, not play. Only text entry counts: a slider, a select or
  * a button keeps Space as play/stop. A button inside a menu or dialog needs Space to press
  * itself, except in a device window (`data-device-window`), where Space plays and stops and the
- * typing keyboard plays that window's channel. A non-modal editor can route history
- * to the project while keeping Space on its buttons. Text fields always take both. */
-export function isTypingTarget(target: ShortcutEvent["target"], purpose: "typing" | "history" = "typing"): boolean {
+ * typing keyboard plays that window's channel. A non-modal editor can pass project keys (panel
+ * shortcuts and history) through while keeping Space on its buttons. Text fields take both. */
+export function isTypingTarget(target: ShortcutEvent["target"], purpose: "typing" | "project" = "typing"): boolean {
   const el = target as {
     tagName?: string;
     type?: string;
@@ -48,7 +48,7 @@ export function isTypingTarget(target: ShortcutEvent["target"], purpose: "typing
     | undefined;
   // A device window is a floating editor, not a dialog to answer: the keys go on playing there.
   if (!box || box.hasAttribute?.("data-device-window")) return false;
-  return !(purpose === "history" && box.hasAttribute?.("data-project-history"));
+  return !(purpose === "project" && box.hasAttribute?.("data-project-keys"));
 }
 
 /** Printed ASCII letters win; only other delivered keys use an exact physical KeyX. */
@@ -76,7 +76,7 @@ export function shortcutFor(event: ShortcutEvent, platform: string, typingKeyboa
     const modKey = printedShortcutLetter(event);
     const redoY = !mac && modKey === "y" && !event.shiftKey;
     if (modKey === "z" || redoY) {
-      if (isTypingTarget(event.target, "history")) return null;
+      if (isTypingTarget(event.target, "project")) return null;
       return event.shiftKey || redoY ? "redo" : "undo";
     }
     if (modKey === "s" && event.shiftKey) return "saveAs";

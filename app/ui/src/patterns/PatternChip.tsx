@@ -19,6 +19,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
   const busy = !!state.pending || picker.modePending || loading;
   const [open, setOpen] = useState<Open>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  if (draft && !patterns.some(pattern => pattern.id === draft.id)) setDraft(null);
   const anchor = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -157,7 +158,7 @@ export function PatternChip({ picker }: { picker: PatternPicker }) {
     {state.pending && <span className="visually-hidden" role="status">Updating patterns…</span>}
     {picker.modePending && <span className="visually-hidden" role="status">Changing mode…</span>}
     {!open && (!loadError || !dismissedLoad) && alert}
-    {open && <div id={id} ref={popup} className="pattern-popup" role="dialog" aria-label="Patterns" data-project-history=""
+    {open && <div id={id} ref={popup} className="pattern-popup" role="dialog" aria-label="Patterns" data-project-keys=""
       onFocusCapture={e => { lastFocus.current = e.target; }}
       aria-busy={busy} tabIndex={-1} data-dragging={open === "drag" || undefined}>
       <div className="pattern-heading"><h2>Patterns</h2>

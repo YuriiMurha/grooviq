@@ -186,6 +186,73 @@ test("selecting, duplicating, renaming and creating use the intended pattern", a
   ]);
 });
 
+test("panel keys leave a pattern row but stay out of Rename", async ({ app }) => {
+  const panel = list(app);
+  const current = panel.getByRole("button", { name: "Main beat", exact: true });
+  const notes = app.getByRole("group", { name: "Piano roll note grid" });
+  const mixer = app.getByRole("region", { name: "Mixer", exact: true });
+  await chip(app).press("ArrowDown");
+  await panel.getByRole("button", { name: "Rename Main beat" }).press("Enter");
+  const field = panel.getByRole("textbox");
+  await field.fill("Verse");
+  for (const key of ["F5", "F6", "F7", "F9"]) {
+    await app.keyboard.press(key);
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("Verse");
+    await expect(notes).toBeHidden();
+    await expect(mixer).toBeHidden();
+  }
+  await field.press("Escape");
+  await expect(current).toBeFocused();
+  for (const [key, destination] of [
+    ["F7", notes], ["F9", mixer], ["F5", app.getByRole("group", { name: "Playlist seek ruler" })],
+    ["F6", app.getByRole("button", { name: /^Kick Kick/ })],
+  ] as const) {
+    await chip(app).press("ArrowDown");
+    await expect(current).toBeFocused();
+    await app.keyboard.press(key);
+    await expect(destination).toBeFocused();
+    await expect(panel).toBeHidden();
+  }
+});
+
+test("undoing the pattern being renamed clears the draft and restores focus", async ({ app }) => {
+  const panel = list(app);
+  await chip(app).press("ArrowDown");
+  await panel.getByRole("button", { name: "New", exact: true }).press("Enter");
+  await panel.getByRole("button", { name: "Rename New pattern" }).press("Enter");
+  const field = panel.getByRole("textbox");
+  await field.fill("Verse");
+  await field.press("Tab");
+  await expect(panel.getByRole("button", { name: "Save name" })).toBeFocused();
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect(field).toBeHidden();
+  await expect(panel.getByRole("button", { name: "Main beat", exact: true })).toBeFocused();
+  await app.keyboard.press("ControlOrMeta+Shift+z");
+  await expect(panel.getByRole("button", { name: "New pattern", exact: true })).toBeVisible();
+  await expect(field).toBeHidden();
+});
+
+test("a pointer press on the list clears the native menu's remembered text focus", async ({ app, mock }) => {
+  const panel = list(app);
+  await chip(app).press("ArrowDown");
+  await panel.getByRole("button", { name: "New", exact: true }).press("Enter");
+  const added = panel.getByRole("button", { name: "New pattern", exact: true });
+  await expect(added).toBeVisible();
+  await panel.getByRole("button", { name: "Rename Main beat" }).press("Enter");
+  const field = panel.getByRole("textbox");
+  await expect(field).toBeFocused();
+  await app.keyboard.insertText("Verse");
+  // A native menu can take focus without focusing the button underneath the pointer.
+  await field.blur();
+  await added.dispatchEvent("pointerdown", { pointerId: 7 });
+  await added.dispatchEvent("pointerup", { pointerId: 7 });
+  await mock.emit("edit-history", false);
+  await expect(added).toBeHidden();
+  await expect(field).toHaveValue("Verse");
+  expect((await mock.calls("arrangement_history")).map(call => call.args.undo)).toEqual([true]);
+});
+
 test("Undo from a new pattern row restores focus and menu Redo restores the pattern once", async ({ app, mock }) => {
   const panel = list(app);
   const current = panel.getByRole("button", { name: "Main beat", exact: true });

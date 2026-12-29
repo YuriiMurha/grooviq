@@ -9,7 +9,7 @@ type Place = { closest(selector: string): unknown };
 export function inOtherEditor(place: Place): boolean {
   if (place.closest(".roll, .panel-roll, .roll-tools, .expand-notes")) return false;
   if (place.closest("[role=menu], [role=listbox], [role=alertdialog], [role=dialog]:not([data-device-window])")) return false;
-  return !!place.closest(".panel, .playlist, .pattern-rail, .mx-workspace-mixer, [data-device-window]");
+  return !!place.closest(".panel, .playlist, .pattern-anchor, .mx-workspace-mixer, [data-device-window]");
 }
 
 /** Window capture sees the physical panel first. React then delivers the
