@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 import { boxSelect, canvas, finishTool, keyTools, lane, local, nextFrame, openRoll, stats, twoChannels } from "./rollHelpers";
@@ -461,15 +461,16 @@ for (const { id } of themes) {
 }
 
 test("loop numbers, master Pan and field focus contrast with their painted backgrounds", async ({ app }) => {
+  const rgb = ([r, g, b]: number[]) => [r / 255, g / 255, b / 255] as const;
   const setTheme = (id: string) => app.evaluate(theme => { document.documentElement.dataset.theme = theme; }, id);
   const labelContrast = async (label: Locator, surface: Locator) => {
     const color = await label.evaluate(element => getComputedStyle(element).color);
     // Sample the clear padding next to the text, including the loop overlay or master tint.
     const [backing] = await pixelsAt(app, surface, [{ x: 2, y: 2 }]);
-    return contrastRatio(themeRgb({ color }, "color"), pixelRgb(backing));
+    return contrastRatio(themeRgb({ color }, "color"), rgb(backing));
   };
 
-  await app.setViewportSize(compactViewport);
+  await app.setViewportSize({ width: 900, height: 560 });
   await app.keyboard.press("F5");
   const ruler = app.getByRole("group", { name: "Playlist loop ruler" });
   await expect(ruler).toHaveAttribute("aria-disabled", "false");
@@ -485,7 +486,7 @@ test("loop numbers, master Pan and field focus contrast with their painted backg
       if (!box) throw new Error(`Missing ${name} field`);
       // A CSS-pixel screenshot starts at the floored origin. The underline snaps to the bottom edge.
       const y = Math.round(box.y + box.height) - Math.floor(box.y) - 1;
-      const [backing, ...edge] = (await pixelsAt(app, field, [y - 3, y - 1, y].map(row => ({ x: 2, y: row })))).map(pixelRgb);
+      const [backing, ...edge] = (await pixelsAt(app, field, [y - 3, y - 1, y].map(row => ({ x: 2, y: row })))).map(rgb);
       const focus = Math.max(...edge.map(pixel => contrastRatio(pixel, backing)));
       expect.soft(focus, `${id} ${name} focus`).toBeGreaterThanOrEqual(3);
     }
