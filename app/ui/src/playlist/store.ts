@@ -114,6 +114,14 @@ function periods(sources: PatternsView) {
   return sourcePeriods;
 }
 
+// Only a certified marker refresh keeps both arrays. A full read or patch
+// replaces them, so an input made against the old pages must not follow it.
+function stampForPages(admitted: PlaylistSnapshot, current: PlaylistSnapshot | null): ArrangementStamp | null {
+  if (!current || admitted.generation !== current.generation ||
+      admitted.clips !== current.clips || admitted.tracks !== current.tracks) return null;
+  return { generation: current.generation, revision: current.revision };
+}
+
 /** Rejection travels through the real mutation lane so its flush also sees a refusal. */
 class PlaylistOutcome extends Error {
   constructor(readonly result: PlaylistResult) { super("Playlist command did not publish"); }
@@ -197,9 +205,9 @@ export class PlaylistController {
     }
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return Promise.resolve({ status: "stale" });
     requireStamp(expected);
-    const stamp = { generation: expected.generation, revision: expected.revision };
+    const admitted = this.value.snapshot;
     const origin = { ...this.adapter.origin() };
-    if (stamp.generation !== origin.generation || !this.adapter.current(origin)) return Promise.resolve({ status: "stale" });
+    if (admitted.generation !== origin.generation || !this.adapter.current(origin)) return Promise.resolve({ status: "stale" });
 
     const current = () => this.mediaFlight === flight && this.adapter.current(origin);
     const run = async (): Promise<PlaylistResult> => {
@@ -208,16 +216,19 @@ export class PlaylistController {
       try {
         const finish = this.adapter.beginTransition();
         let decoding: Promise<ArrangementReply>;
+        let stamp: ArrangementStamp;
         try {
           const settled = await settleProjectEdits(this.settleMedia);
           const isCurrent = current();
-          if (!settled || !isCurrent || !this.value.snapshot || !stampEquals(stamp, this.value.snapshot)) {
+          const next = stampForPages(admitted, this.value.snapshot);
+          if (!settled || !isCurrent || !next) {
             if (flight.cancelRequested) {
               if (isCurrent) this.set({ ...this.value, cancelledMedia: kind });
               return { status: "cancelled" };
             }
             return { status: settled ? "stale" : "unsettled" };
           }
+          stamp = next;
           invoked = true;
           decoding = invoke(stamp, flight.ticket);
         } finally {
@@ -284,8 +295,13 @@ export class PlaylistController {
   }
 
   private reusable() {
-    const { snapshot, busy, requiresRefresh, message } = this.value;
-    if (busy || requiresRefresh || message || this.mediaFlight || !snapshot?.complete ||
+    const { busy, requiresRefresh, message } = this.value;
+    return busy || requiresRefresh || message || this.mediaFlight ? null : this.reusablePages();
+  }
+
+  private reusablePages() {
+    const { snapshot } = this.value;
+    if (!snapshot?.complete ||
         snapshot.clips.length !== snapshot.total || snapshot.songError !== null ||
         snapshot.pendingRequests.length || snapshot.warnings.length ||
         snapshot.playlistChangedAt == null || !integer(snapshot.playlistChangedAt) ||
@@ -357,14 +373,12 @@ export class PlaylistController {
       return await this.adapter.enqueueRead(async () => {
         const current = () => this.current(origin, epoch);
         if (checkMarker) {
-          if (!current() || this.value.busy || this.mediaFlight || this.value.requiresRefresh) return false;
-          // Another observer may have refreshed the same generation while this read queued.
-          const cached = this.reusable();
+          if (!current() || this.value.requiresRefresh) return false;
+          // Input admitted since enqueue owns busy or media and awaits this check.
+          const cached = this.reusablePages();
           if (cached?.generation === origin.generation) {
             const result = await this.reuse(cached);
-            // An edit admitted during this read owns busy, but still needs the
-            // latest guard so its queued stale check can stop before native.
-            if (!current() || this.value.snapshot !== cached) return false;
+            if (!current() || this.value.snapshot !== cached || this.value.requiresRefresh) return false;
             if (result) {
               this.set({ ...this.value, snapshot: result.snapshot });
               return true;
@@ -400,21 +414,24 @@ export class PlaylistController {
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return;
     requireStamp(expected);
     if (!integer(tick, 38_400_000)) return;
-    const captured = { ...expected }, origin = { ...this.adapter.origin() }, epoch = this.epoch;
-    const current = () => this.current(origin, epoch) && captured.generation === origin.generation &&
-      !!this.value.snapshot && stampEquals(captured, this.value.snapshot);
+    const admitted = this.value.snapshot, origin = { ...this.adapter.origin() }, epoch = this.epoch;
+    let sent: ArrangementStamp | null = null;
+    const current = () => this.current(origin, epoch) && admitted.generation === origin.generation &&
+      !!this.value.snapshot && !this.value.requiresRefresh && (!sent || stampEquals(sent, this.value.snapshot));
     if (!current()) return;
     try {
       return await this.adapter.enqueueRead(async () => {
         if (!current() || blocked()) return;
-        const reply = await this.adapter.seek(captured, tick);
+        sent = stampForPages(admitted, this.value.snapshot);
+        if (!sent) return;
+        const reply = await this.adapter.seek(sent, tick);
         if (!current()) return;
         if (reply.status === "refused") {
           this.set({ ...this.value, message: reply.message ?? "Seek refused" });
           return;
         }
         requireStamp(reply);
-        if (reply.status !== "admitted" || !stampEquals(reply, captured) ||
+        if (reply.status !== "admitted" || !stampEquals(reply, sent) ||
           typeof reply.seekId !== "string" || !/^[1-9][0-9]{0,19}$/.test(reply.seekId)) {
           throw new Error("Invalid native seek acknowledgement");
         }
@@ -434,13 +451,15 @@ export class PlaylistController {
     const epoch = this.epoch;
     const current = () => this.current(origin, epoch) && still();
     if (!current()) return false;
-    const wasBusy = this.value.busy;
+    let wasBusy: boolean | undefined;
     try {
       const patch = this.value.requiresRefresh ? null : applyClipPatch(this.value.snapshot, request, reply);
       const base = !patch && !reply.patch && reply.effect.kind === "arrangement" ? this.reusable() : null;
       const candidate = base && await this.reuse(base);
       if (!current()) return false;
-      const reused = candidate && this.reusable() === base && candidate.snapshot.revision >= reply.revision ? candidate : null;
+      wasBusy = this.value.busy;
+      const reused = candidate && !this.value.requiresRefresh && this.reusablePages() === base &&
+        candidate.snapshot.revision >= reply.revision ? candidate : null;
       if (!patch && !reused) {
         this.invalidateWaveforms();
         this.set({ ...this.value, busy: true });
@@ -461,7 +480,7 @@ export class PlaylistController {
       return true;
     } catch (error) {
       if (!this.current(origin, epoch)) return false;
-      this.set({ ...this.value, busy: wasBusy, requiresRefresh: true, message: messageOf(error) });
+      this.set({ ...this.value, busy: wasBusy ?? this.value.busy, requiresRefresh: true, message: messageOf(error) });
       throw error;
     }
   };
@@ -471,8 +490,8 @@ export class PlaylistController {
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return Promise.resolve({ status: "stale" });
     requireStamp(expected);
     if (operations.length === 0) return Promise.resolve({ status: "blocked" });
-    const captured = { ...expected }, origin = { ...this.adapter.origin() }, epoch = this.epoch;
-    if (captured.generation !== origin.generation || !this.current(origin, epoch)) return Promise.resolve({ status: "stale" });
+    const admitted = this.value.snapshot, origin = { ...this.adapter.origin() }, epoch = this.epoch;
+    if (admitted.generation !== origin.generation || !this.current(origin, epoch)) return Promise.resolve({ status: "stale" });
     const batch = structuredClone(operations);
     const unique = batch.length === 1 && batch[0].kind === "makeUnique" ? batch[0] : null;
     const patternUnique = unique !== null &&
@@ -490,9 +509,8 @@ export class PlaylistController {
         return await this.adapter.enqueueMutation<PlaylistResult>(async () => {
           const current = () => this.current(origin, epoch);
           if (!current() || !this.value.snapshot) throw new PlaylistOutcome({ status: "stale" });
-          // A marker can advance during admission. Nothing was sent, so a queue
-          // rejection here would incorrectly make the next edit fail its flush.
-          if (!stampEquals(captured, this.value.snapshot)) return { status: "stale" };
+          const captured = stampForPages(admitted, this.value.snapshot);
+          if (!captured) return { status: "blocked" };
           if (still && !still()) {
             // An automatic reload can miss a Session publication while preflight is busy.
             try {
@@ -551,7 +569,7 @@ export class PlaylistController {
         finish?.();
         if (this.current(origin, epoch)) this.set({ ...this.value, busy: false });
       }
-    }, result => result.status === "applied" || result.status === "cancelled" ||
+    }, result => result.status === "applied" || result.status === "cancelled" || result.status === "blocked" ||
       (patternUnique !== null && result.status === "unpublished" && result.native === "applied"));
   };
 }

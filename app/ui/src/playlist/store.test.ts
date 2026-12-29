@@ -213,55 +213,134 @@ describe("outside edits with a native Playlist page marker", () => {
     expect(r.controller.state.snapshot?.clips[0].id).toBe(77);
   });
 
-  it("publishes the new guard during edit admission without taking over busy or sending stale input", async () => {
+  // Match native: a stale guard refuses and requires a refresh. A valid move
+  // returns a one-row patch whose base must be the guard actually sent.
+  const move = { kind: "move", clip: 12, track: 11, startTick: 9600 } as const;
+  const drop = { track: 11, startTick: 0, name: "Break", path: "/qa/Break.wav" };
+  function enforceGuard(r: Awaited<ReturnType<typeof ready>>) {
+    const sent: number[] = [];
+    const submit = async (stamp: ArrangementStamp, audio: boolean): Promise<ArrangementReply> => {
+      sent.push(stamp.revision);
+      if (stamp.revision !== 10) return { status: "refused", generation: 2, revision: 10, changed: false,
+        createdIds: [], request: null, reload: true, message: "Stale arrangement revision", warnings: [] };
+      const replacement = { ...page(0, 1, [12]).clips[0], startTick: move.startTick };
+      r.replaceSnapshot({ ...page(0, 1, [12]), revision: 11, clips: [replacement] });
+      r.sources(async () => bank(11, 11));
+      return { status: "applied", generation: 2, revision: 11, changed: true,
+        createdIds: [], request: audio ? 1 : null, reload: false, message: null, warnings: [],
+        patch: audio ? undefined : { baseGeneration: 2, baseRevision: 10, previousTotal: 1, total: 1,
+          rows: [{ index: 0, previousId: 12, replacement }], warnings: [], pendingRequests: [], songError: null,
+          view: { generation: 2, pattern: { id: 8, steps: 4 }, channels: [], patternRevision: 1, notesRevision: 1 } as unknown as ProjectView } };
+    };
+    r.invoke((_, stamp) => submit(stamp, false));
+    r.audioImport(stamp => submit(stamp, true));
+    return sent;
+  }
+
+  for (const timing of ["queued", "reading"]) it.each(["edit", "drop", "seek"])(
+    "sends %s once at the new guard with the check " + timing, async kind => {
+      const r = await ready();
+      const gate = deferred<void>(), started = deferred<void>();
+      if (timing === "queued") void r.queue.enqueue(() => gate.promise, false);
+      r.sources(async () => { started.resolve(); await gate.promise; return bank(10); });
+      const sent = enforceGuard(r);
+      r.seekNative(async stamp => {
+        sent.push(stamp.revision);
+        return { status: "admitted", generation: 2, revision: 10, seekId: "9" };
+      });
+      const check = r.controller.projectViewChanged(view);
+      if (timing === "reading") await started.promise;
+      expect(r.controller.state.busy).toBe(false);
+      const work = kind === "edit" ? r.controller.mutate(page(), [move]) : kind === "drop"
+        ? r.controller.importAudio(page(), drop) : r.controller.seek(page(), 240);
+      gate.resolve();
+      await check;
+      expect(r.controller.state.busy).toBe(kind === "edit");
+      expect(r.controller.state.media).toBe(kind === "drop" ? "import" : null);
+      expect(r.controller.state.snapshot?.revision).toBe(10);
+      if (kind === "seek") expect(await work).toBe(9n);
+      else expect(await work).toMatchObject({ status: "applied" });
+      expect(sent).toEqual([10]);
+      expect(r.effects.filter(x => x === "read-arrangement")).toHaveLength(kind === "drop" ? 1 : 0);
+      expect(r.controller.state).toMatchObject({ busy: false, media: null, requiresRefresh: false, message: null });
+      expect(await settleProjectEdits()).toBe(true);
+    });
+
+  it.each(["edit", "drop", "seek"])("a full read keeps the admitted %s out of changed pages", async kind => {
     const r = await ready();
     const started = deferred<void>(), held = deferred<ReturnType<typeof bank>>();
     r.sources(() => { started.resolve(); return held.promise; });
     const check = r.controller.projectViewChanged(view);
     await started.promise;
-    expect(r.controller.state.busy).toBe(false);
-    const sent: number[] = [];
-    r.invoke(async (_, stamp) => {
-      sent.push(stamp.revision);
-      if (stamp.revision !== 10) return { status: "refused", generation: 2, revision: 10, changed: false,
-        createdIds: [], request: null, reload: true, message: "Stale arrangement revision", warnings: [] };
-      r.replaceSnapshot({ ...page(), revision: 11 });
-      r.sources(async () => bank(11, 11));
-      return { status: "applied", generation: 2, revision: 11, changed: true,
-        createdIds: [20], request: null, reload: false, message: null, warnings: [] };
-    });
-    const edit = r.controller.mutate(page(), operations);
-    expect(r.controller.state.busy).toBe(true);
-    held.resolve(bank(10));
+    const sent = enforceGuard(r);
+    const work = kind === "edit" ? r.controller.mutate(page(), [move]) : kind === "drop"
+      ? r.controller.importAudio(page(), drop) : r.controller.seek(page(), 240);
+    r.replaceSnapshot({ ...page(0, 1, [13]), revision: 10 });
+    r.sources(async () => bank(10, 10));
+    held.resolve(bank(10, 10));
     await check;
-    expect(r.controller.state.busy).toBe(true);
-    expect(r.controller.state.snapshot?.revision).toBe(10);
-    expect((await edit).status).toBe("stale");
+    expect(r.effects).toContain("read-arrangement");
+    expect(r.controller.state.busy).toBe(kind === "edit");
+    expect(r.controller.state.snapshot?.clips[0].id).toBe(13);
+    if (kind === "seek") expect(await work).toBeUndefined();
+    else expect(await work).toEqual({ status: kind === "edit" ? "blocked" : "stale" });
     expect(sent).toEqual([]);
-    expect(r.controller.state).toMatchObject({ busy: false, requiresRefresh: false, message: null });
-    expect((await r.controller.mutate(r.controller.state.snapshot!, operations)).status).toBe("applied");
-    expect(sent).toEqual([10]);
+    expect(r.effects).not.toContain("native-seek");
+    expect(r.controller.state).toMatchObject({ busy: false, media: null, requiresRefresh: false, message: null });
+    expect(r.controller.unsettled()).toBe(false);
+    expect(await settleProjectEdits()).toBe(true);
   });
 
-  it.each(["edit", "media"])("does not start a queued check after %s admission", async kind => {
+  it.each(["clips", "tracks", "generation"] as const)("does not retarget across a different %s alone", async field => {
     const r = await ready();
-    const gate = deferred<void>();
-    r.readQueue(command => gate.promise.then(command));
-    let checked = 0;
-    r.sources(async () => { checked++; return bank(10); });
+    const sent = enforceGuard(r);
+    const release = deferred<boolean>();
+    cleanups.push(registerSettlement(() => release.promise));
+    r.sources(async () => bank(10));
     const check = r.controller.projectViewChanged(view);
-    const held = deferred<ArrangementReply>();
-    r.invoke(() => held.promise);
-    r.audioImport(() => held.promise);
-    const work = kind === "edit" ? r.controller.mutate(page(), operations) :
-      r.controller.importAudio(page(), { track: 11, startTick: 0, name: "Break", path: "/qa/Break.wav" });
-    gate.resolve();
+    const edit = r.controller.mutate(page(), [move]);
     await check;
-    expect(checked).toBe(0);
+    // Isolate each identity check even though a full read normally replaces both arrays.
+    const snapshot = r.controller.state.snapshot!;
+    Object.assign(snapshot, { [field]: field === "generation" ? 3 : snapshot[field].slice() });
+    release.resolve(true);
+    expect(await edit).toEqual({ status: "blocked" });
+    expect(sent).toEqual([]);
+    expect(await settleProjectEdits()).toBe(true);
+  });
+
+  it("validates the acknowledgement against the guard sent, not the one at admission", async () => {
+    const r = await ready();
+    r.sources(async () => bank(10));
+    r.invoke(async () => ({ status: "applied", generation: 2, revision: 10, changed: true,
+      createdIds: [], request: null, reload: false, message: null, warnings: [] }));
+    const check = r.controller.projectViewChanged(view);
+    const edit = r.controller.mutate(page(), [move]);
+    await check;
+    expect(await edit).toMatchObject({ status: "unpublished", native: "unknown" });
+    expect(r.controller.state.requiresRefresh).toBe(true);
+    expect(await settleProjectEdits()).toBe(false);
+  });
+
+  it("a Mixer Undo checking its marker leaves busy with the admitted edit", async () => {
+    const r = await ready();
+    const started = deferred<void>(), held = deferred<ReturnType<typeof bank>>();
+    r.sources(() => { started.resolve(); return held.promise; });
+    const sent = enforceGuard(r);
+    const history = r.queue.enqueue(() => r.controller.publishHistory(origin, page(), {
+      status: "applied", generation: 2, revision: 10, effect: { kind: "arrangement" },
+    }, () => true));
+    await started.promise;
+    const edit = r.controller.mutate(page(), [move]);
+    held.resolve(bank(10));
+    expect(await history).toBe(true);
+    expect(r.controller.state.busy).toBe(true);
+    expect(r.controller.state.snapshot?.revision).toBe(10);
+    expect((await edit).status).toBe("applied");
+    expect(sent).toEqual([10]);
     expect(r.effects).not.toContain("read-arrangement");
-    held.resolve({ status: "refused", generation: 2, revision: 9, changed: false,
-      createdIds: [], request: null, reload: false, message: "Admission refused", warnings: [] });
-    expect((await work).status).toBe("refused");
+    expect(r.controller.state.busy).toBe(false);
+    expect(await settleProjectEdits()).toBe(true);
   });
 
   it.each([{ total: 2 }, { playlistChangedAt: 10 }, { complete: false }])("discards an inconsistent cached page %o", async fault => {
