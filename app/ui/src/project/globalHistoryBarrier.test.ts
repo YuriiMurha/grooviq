@@ -98,3 +98,19 @@ it("a nonselected target summary arriving after replacement cannot invalidate cu
   expect(held).toHaveBeenCalledTimes(1); const summary = await readPatterns(); current = false; release(summary);
   expect(await pending).toEqual({ status: "stale" }); expect(adopt).not.toHaveBeenCalled(); expect(invalidate).not.toHaveBeenCalled();
 });
+
+it("a rename publishes the new list revision without selecting or reloading the renamed pattern", async () => {
+  const { adapter, adopt, invalidate, readPatterns, view } = historyLane();
+  const next = { ...view, patternRevision: view.patternRevision + 1 };
+  const command = async (): Promise<HistoryResult> => ({
+    status: "applied", generation: 7, revision: 12, effect: { kind: "patternList", pattern: 2 }, pattern: 2,
+  });
+  const result = await runHistoryLane({ generation: 7, replacements: 0 }, command, {
+    ...adapter, readView: async () => next,
+  });
+  expect(result.status).toBe("applied");
+  expect(adopt).toHaveBeenCalledWith(next);
+  expect(next.pattern.id).toBe(1);
+  expect(invalidate).not.toHaveBeenCalled();
+  expect(readPatterns).not.toHaveBeenCalled();
+});

@@ -2,6 +2,7 @@ import type { ReactNode, RefObject } from "react";
 import type { ProjectView } from "../api/project";
 import { ListPicker } from "../layout/ListPicker";
 import type { LiveFrame } from "../live/decode";
+import type { TempoCommands } from "./tempoCommit";
 import { BpmField } from "./BpmField";
 import { PositionReadout } from "./PositionReadout";
 
@@ -18,7 +19,7 @@ interface Props {
   playMode: "pattern" | "song" | null;
   onPlay: () => void;
   onStop: () => void;
-  onTempo: (bpm: number) => Promise<boolean>;
+  onTempo: TempoCommands;
   onSignature: (beats: number, unit: number) => void;
   /** More buttons after play and stop (record, metronome, the typing keyboard). */
   extra?: ReactNode;
@@ -61,7 +62,7 @@ export function TransportBar({ view, playing, latest, positionChangedRef, sample
       </div>
       {modeControls}
       <div className="tempo">
-        <BpmField bpm={view.bpm} onCommit={onTempo} />
+        <BpmField bpm={view.bpm} onCommit={onTempo.commit} preview={onTempo} />
         <div className="field-caption tempo-caption">
           BPM
           <div className="signature-choice" data-hint="How many beats make a bar.">

@@ -1,3 +1,4 @@
+import { sampleReplaced } from "../rack/sampleRevision";
 import { runHistoryLane, type HistoryLaneAdapter, type HistoryResult } from "./globalHistory";
 import { patternList, type PatternStamp as HistoryPatternStamp } from "../api/patterns";
 import { samplerTrim, type TrimAction } from "../api/samplerTrim";
@@ -85,10 +86,13 @@ export function useSession(onError: (message: string) => void) {
     [],
   );
   const runFor = useCallback(
-    (at: ProjectStamp, command: (generation: number) => Promise<ProjectView>) =>
-      run(() =>
-        isProjectReplacing() || projectGeneration() !== at.replacements ? Promise.reject(STALE) : command(at.generation),
-      ),
+    (at: ProjectStamp, command: (generation: number) => Promise<ProjectView>) => {
+      if (isProjectReplacing()) return Promise.resolve(false);
+      return run(() =>
+        isProjectReplacementPending() || projectGeneration() !== at.replacements ||
+        latest.current.view?.generation !== at.generation ? Promise.reject(STALE) : command(at.generation),
+      );
+    },
     [run],
   );
 
@@ -139,11 +143,22 @@ export function useSession(onError: (message: string) => void) {
         enqueueMutation,
         current: () => still() && !isProjectReplacementPending() && projectGeneration() === captured.replacements &&
           latest.current.view?.generation === captured.generation,
-        readView: projectView, readPatterns: patternList, adopt, invalidate, publishArrangement,
+        readView: projectView, readPatterns: patternList, invalidate, publishArrangement,
+        adopt: view => {
+          const previous = latest.current.view;
+          adopt(view);
+          if (!previous || latest.current.view !== view) return;
+          // Undo can swap two different files with the same displayed name.
+          const paths = new Map(previous.channels.map(c => [c.id, c.sampleReference]));
+          for (const channel of view.channels) {
+            if (paths.has(channel.id) && paths.get(channel.id) !== channel.sampleReference) sampleReplaced(channel.id);
+          }
+        },
       });
     } finally { unanswered.current--; }
   }, [enqueueMutation, adopt]);
 
-  const context: ProjectContextValue = { view: state.view, apply, run, setView: adopt, stamp, runFor, trim, publishPatterns };
+  const acceptedView = useCallback(() => latest.current.view, []);
+  const context: ProjectContextValue = { view: state.view, acceptedView, apply, run, setView: adopt, stamp, runFor, trim, publishPatterns };
   return { view: state.view, initialLoad, cleanSince: state.cleanSince, latest, adopt, enqueue, enqueueMutation, resolvePatternStamp: (origin: PatternStamp) => revisions.current.resolve(origin), acceptPatternStamp: (origin: PatternStamp, revision: number) => revisions.current.accepted(origin, revision), apply, unsettled, publishPatterns, history, context };
 }

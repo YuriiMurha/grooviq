@@ -96,8 +96,14 @@ test("selection, strip keyboard navigation, and sliders that keep their keys", a
   await fader.dblclick();
   await expect(fader).toHaveAttribute("aria-valuetext", "0.0 dB");
   const cmds = await log(page);
-  expect(cmds.every((c) => c.type === "param" && c.target.nodeId === "n-snare" && c.target.kind === "level" && c.phase === "commit")).toBe(true);
-  expect(cmds.map((c) => c.type === "param" && c.value).slice(1)).toEqual([-60, 6, 0]);
+  const target = { kind: "level", nodeId: "n-snare" };
+  expect(cmds).toEqual([
+    ...[-7.34, -60, 6].flatMap(value => [
+      { type: "param", target, value: expect.closeTo(value, 5), phase: "live" },
+      { type: "param", target, value: expect.closeTo(value, 5), phase: "commit" },
+    ]),
+    { type: "param", target, value: 0, phase: "commit" },
+  ]);
 
   // The pan knob keeps its own arrows too.
   const pan = page.getByRole("slider", { name: "Snare pan" });
@@ -333,7 +339,8 @@ test("visible sends use host options and send their own pre/post, amount and rem
   expect(cmds).toEqual([
     { type: "setSendPre", nodeId: "n-snare", sendId: expect.any(String), pre: true },
     { type: "addSend", nodeId: "n-snare", destinationId: "n-echo", pre: false, amount: 0 },
-    { type: "param", target: echoAmount?.target, value: expect.closeTo(0.4, 5), phase: "commit" },
+    { type: "param", target: echoAmount?.target, value: expect.closeTo(0.4, 5), phase: "live" },
+    { type: "param", target: echoAmount?.target, value: echoAmount?.value, phase: "commit" },
     { type: "removeSend", nodeId: "n-snare", sendId: echoAmount?.target.kind === "send" ? echoAmount.target.sendId : "" },
     { type: "removeSend", nodeId: "n-snare", sendId: expect.any(String) },
   ]);
@@ -349,11 +356,17 @@ test("a saved send above unity takes keyboard edits up to 4", async ({ fixture }
   }
   await amount.press("PageUp");
   await expect(amount).toHaveAttribute("aria-valuetext", "400%");
-  expect(await log(page)).toEqual(
-    [1.65, 2.05, 2.45, 2.85, 3.25, 3.65, 4].map((value) => ({
-      type: "param", phase: "commit", target: { kind: "send", nodeId: "n-snare", sendId: expect.any(String) },
-      value: expect.closeTo(value, 5),
-    })),
+  const commands = await log(page);
+  const target = commands.find(c => c.type === "param")?.target;
+  expect(target).toEqual({ kind: "send", nodeId: "n-snare", sendId: expect.any(String) });
+  expect(commands).toEqual(
+    [1.65, 2.05, 2.45, 2.85, 3.25, 3.65, 4].flatMap((value, i) => {
+      const preview = commands[2 * i];
+      return [
+        { type: "param", phase: "live", target, value: expect.closeTo(value, 5) },
+        { type: "param", phase: "commit", target, value: preview.type === "param" ? preview.value : undefined },
+      ];
+    }),
   );
 });
 
@@ -973,6 +986,7 @@ test("a refused change keeps the supplied state, shows the host's error and send
   await page.waitForTimeout(400);
   expect(await log(page)).toEqual([
     { type: "setOutput", nodeId: "n-keys", outputId: "n-drums" },
+    { type: "param", target: { kind: "level", nodeId: "n-keys" }, value: 6, phase: "live" },
     { type: "param", target: { kind: "level", nodeId: "n-keys" }, value: 6, phase: "commit" },
   ]);
 });
@@ -1151,11 +1165,28 @@ test("a host pending flag suppresses an outstanding commit preview", async ({ fi
   await page.evaluate(() => window.mixerFixture.settleCommit(false));
   await page.evaluate(() => window.mixerFixture.setPending("n-kick", false));
   await expect(fader).toHaveAttribute("aria-valuenow", "-4");
-  expect((await log(page)).filter(c => c.type === "param")).toHaveLength(1);
+  const target = { kind: "level", nodeId: "n-kick" };
+  expect(await log(page)).toEqual([
+    { type: "param", target, value: expect.closeTo(-4.66, 5), phase: "live" },
+    { type: "param", target, value: expect.closeTo(-4.66, 5), phase: "commit" },
+  ]);
+});
+
+test("a held level key previews to its limit and stores one change on release", async ({ fixture }) => {
+  const page = await fixture();
+  const fader = page.getByRole("slider", { name: "Kick level" });
+  await fader.focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.down("PageUp");
+  await expect(fader).toHaveAttribute("aria-valuenow", "6");
+  expect(commits(await log(page))).toEqual([]);
+  await page.keyboard.up("PageUp");
+  expect(commits(await log(page))).toEqual([
+    { type: "param", target: { kind: "level", nodeId: "n-kick" }, value: 6, phase: "commit" },
+  ]);
 });
 
 for (const cause of ["Escape", "blur"] as const) {
-  test(`${cause} cancels drag and wheel without a late commit, then new input works`, async ({ fixture }) => {
+  test(`${cause} cancels a held drag and ${cause === "Escape" ? "cancels" : "stores"} a wheel turn exactly once`, async ({ fixture }) => {
     const page = await fixture();
     const cancel = async () => {
       if (cause === "Escape") await page.keyboard.press("Escape");
@@ -1185,18 +1216,24 @@ for (const cause of ["Escape", "blur"] as const) {
     await page.mouse.wheel(0, -80);
     await expect.poll(async () => (await log(page)).filter(c => c.type === "param" && c.phase === "live").length).toBeGreaterThan(0);
     await cancel();
-    // Advance past the wheel timer after cancelling, independently of browser scheduling.
-    await page.clock.runFor(400);
     params = (await log(page)).filter((c): c is Extract<MixerCommand, { type: "param" }> => c.type === "param");
-    expect(params.filter(c => c.phase === "cancel")).toEqual([{ type: "param", target: { kind: "pan", nodeId: "n-kick" }, value: 0, phase: "cancel" }]);
-    expect(params.filter(c => c.phase === "commit")).toEqual([]);
-    await expect(pan).toHaveAttribute("aria-valuenow", "0");
+    const target = { kind: "pan", nodeId: "n-kick" };
+    const preview = params[0].value;
+    expect(preview).toBeCloseTo(0.05, 5);
+    expect(params).toEqual([
+      { type: "param", target, value: preview, phase: "live" },
+      cause === "Escape" ? { type: "param", target, value: 0, phase: "cancel" }
+        : { type: "param", target, value: preview, phase: "commit" },
+    ]);
+    await page.clock.runFor(400);
+    expect(await log(page)).toEqual(params);
+    await expect(pan).toHaveAttribute("aria-valuenow", cause === "Escape" ? "0" : "0.05");
 
     await clearLog(page);
     await pan.focus();
     await page.keyboard.press("ArrowRight");
     expect(commits(await log(page))).toHaveLength(1);
-    await expect(pan).toHaveAttribute("aria-valuetext", "R2");
+    await expect(pan).toHaveAttribute("aria-valuetext", cause === "Escape" ? "R2" : "R7");
   });
 }
 

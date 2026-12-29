@@ -327,6 +327,9 @@ test.describe("the synth editor", () => {
     const during = Number(await knob.getAttribute("aria-valuenow"));
     expect(during).toBeGreaterThan(650);
 
+    // The last real move may still be waiting for its animation frame.
+    await expect.poll(() => liveValue(mock, "filter_cutoff")).toBeCloseTo(during, 3);
+
     // A burst of moves inside one frame sends one live value, the last.
     const before = (await liveCalls(mock, "filter_cutoff")).length;
     await knob.evaluate((el, y) => {
@@ -616,7 +619,7 @@ test.describe("ending a gesture early", () => {
     await app.clock.runFor(32);
     await expect.poll(() => liveValue(mock, "filter_cutoff")).toBeGreaterThan(650);
     expect(await paramEdits(mock)).toEqual([]);
-    await app.keyboard.press("Escape");
+    await editor(app).getByRole("button", { name: "Close the Bass synth" }).click();
     await expect(editor(app)).toHaveCount(0);
     await app.clock.runFor(600);
     expect(await paramEdits(mock)).toEqual([]);
@@ -706,7 +709,7 @@ test.describe("replacing the project", () => {
     await expect.poll(() => mock.view().then((v) => v.path)).toBe("/qa/projects/Same.grooviq");
     const { generation } = await mock.view();
     await open(app);
-    // Keep the wheel edit pending across browser calls so Open can proceed without a save prompt.
+    // Open must account for the turn before its pause expires.
     await app.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     await app.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
     await control(app, "filter_cutoff").hover();
@@ -714,11 +717,16 @@ test.describe("replacing the project", () => {
     await app.clock.runFor(32);
     await expect.poll(() => liveValue(mock, "filter_cutoff")).toBeGreaterThan(650);
     await mock.eval("(m) => m.queueDialog('/qa/projects/Same.grooviq')");
+    const preview = await liveValue(mock, "filter_cutoff");
     await app.keyboard.press("ControlOrMeta+o");
+    const discard = app.getByRole("button", { name: "Don't save" });
+    await expect(discard).toBeVisible();
+    await expect.poll(() => paramEdits(mock)).toEqual([["filter_cutoff", preview]]);
+    await discard.click();
     await expect.poll(() => mock.view().then((v) => v.generation)).toBe(generation + 1);
     await expect(editor(app)).toHaveCount(0);
     await app.clock.runFor(600);
-    expect(await paramEdits(mock)).toEqual([]);
+    expect(await paramEdits(mock)).toEqual([["filter_cutoff", preview]]);
     expect((await stored(mock)).synth).toEqual(presetValues("808 Glide"));
   });
 });
@@ -955,7 +963,7 @@ test.describe("edits while a replacement is on its way", () => {
     await expect.poll(async () => (await mock.calls(cmd)).length).toBe(1);
   }
 
-  test("a_wheel_gesture_is_cancelled_before_a_held_open_finishes", async ({ app, mock }) => {
+  test("a_wheel_turn_is_stored_only_in_the_old_project_before_open", async ({ app, mock }) => {
     const cutoff = "filter_cutoff";
     const originalCutoff = presetValues("808 Glide")[cutoff];
     const nextPath = "/qa/projects/Other.grooviq";
@@ -976,24 +984,27 @@ test.describe("edits while a replacement is on its way", () => {
 
     await mock.eval('(m) => m.holdCommand("project_open")');
     await mock.eval(`(m) => m.queueDialog(${JSON.stringify(nextPath)})`);
+    const preview = await liveValue(mock, cutoff);
     await app.keyboard.press("ControlOrMeta+o");
+    const discard = app.getByRole("button", { name: "Don't save" });
+    await expect(discard).toBeVisible();
+    await expect.poll(() => paramEdits(mock)).toEqual([[cutoff, preview]]);
+    await discard.click();
     await expect.poll(async () => (await mock.calls("project_open")).map((call) => call.args.path)).toEqual([nextPath]);
     expect(await mock.view()).toMatchObject({ generation, path });
     await expect(editor(app)).toBeVisible();
-    // Cancellation restores the preview before the wheel's 300 ms timer can settle.
-    await expect.poll(() => liveValue(mock, cutoff)).toBe(originalCutoff);
-    await expect(knob).toHaveAttribute("aria-valuenow", String(originalCutoff));
+    expect(Number(await knob.getAttribute("aria-valuenow"))).toBeCloseTo(preview!, 4);
 
     await app.clock.runFor(600);
     expect(await mock.view()).toMatchObject({ generation, path });
-    expect(await stored(mock)).toMatchObject({ preset: "808 Glide", synth: presetValues("808 Glide") });
-    expect(await paramEdits(mock)).toEqual([]);
+    expect((await stored(mock)).synth).toEqual({ ...presetValues("808 Glide"), [cutoff]: preview });
+    expect(await paramEdits(mock)).toEqual([[cutoff, preview]]);
 
     await mock.eval('(m) => m.releaseCommand("project_open")');
     await expect.poll(() => mock.view()).toMatchObject({ generation: generation + 1, path: nextPath });
     await expect(editor(app)).toHaveCount(0);
     await app.clock.runFor(600);
-    expect(await paramEdits(mock)).toEqual([]);
+    expect(await paramEdits(mock)).toEqual([[cutoff, preview]]);
     expect(await sentAfter(mock, "project_open")).toEqual([]);
     expect(await stored(mock)).toMatchObject({ preset: "Reese", synth: presetValues("Reese") });
   });

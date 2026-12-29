@@ -79,6 +79,41 @@ export class PatternRevisionChain {
   }
 }
 
+// Wheel and key input has a final value even before its pause or keyup.
+// A held pointer is different: transitions cancel it and history waits.
+type Adjustment = { finish: () => void; cancel: () => boolean };
+const adjustments = new Set<Adjustment>();
+export function finishAdjustments() {
+  for (const entry of [...adjustments]) entry.finish();
+}
+function cancelAdjustments(event: KeyboardEvent) {
+  if (event.key !== "Escape") return;
+  // A slow key can still be down after its last change was stored.
+  let cancelled = false;
+  for (const entry of [...adjustments]) if (entry.cancel()) cancelled = true;
+  if (cancelled) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+// Window is itself the target of blur. Register before any mounted editor
+// can cancel its drags, even on hosts that run target listeners in registration order.
+if (typeof window !== "undefined") window.addEventListener("blur", finishAdjustments);
+
+export function registerAdjustment(finish: () => void, cancel: () => boolean) {
+  const entry = { finish, cancel };
+  adjustments.add(entry);
+  if (adjustments.size === 1 && typeof window !== "undefined") {
+    window.addEventListener("keydown", cancelAdjustments, true);
+  }
+  return () => {
+    adjustments.delete(entry);
+    if (!adjustments.size && typeof window !== "undefined") {
+      window.removeEventListener("keydown", cancelAdjustments, { capture: true });
+    }
+  };
+}
+
 const drafts = new Map<() => void, () => boolean>();
 /** Submit local drafts before the transition fence closes; the command queue awaits them. */
 export function registerProjectDraft(commit: () => void, changed: () => boolean = () => false): () => void {
@@ -94,6 +129,7 @@ export function registerGestureCancellation(cancel: () => void): () => void {
 let transitions = 0;
 export const isProjectTransitioning = () => transitions > 0;
 export function beginProjectTransition(): () => void {
+  finishAdjustments();
   for (const cancel of [...cancellations]) cancel();
   for (const commit of [...drafts.keys()]) commit();
   transitions += 1;

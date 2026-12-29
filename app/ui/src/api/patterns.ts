@@ -29,7 +29,7 @@ export async function patternAction(base: PatternsView, edit: PatternEdit,
   const finish = beginProjectTransition();
   try {
     if (!(await settle())) throw new Error("Pending edits were refused; the pattern change was aborted.");
-    if (edit.kind === "select" || edit.kind === "delete") {
+    if (edit.kind === "select" || edit.kind === "delete" || edit.kind === "deleteWithClips") {
       const settled = await settlePattern(base);
       if (settled.status === "refused") return settled;
     }
@@ -41,4 +41,7 @@ export const patternDuplicate = (base: PatternsView, pattern: number) => pattern
 export const patternRename = (base: PatternsView, pattern: number, name: string) => patternAction(base, { kind: "rename", pattern, name });
 export const patternSelect = (base: PatternsView, pattern: number) => patternAction(base, { kind: "select", pattern });
 export const patternDelete = (base: PatternsView, pattern: number) => patternAction(base, { kind: "delete", pattern });
+/** Keep the count and revision the confirmation displayed, even after a refresh. */
+export const patternDeleteWithClips = (base: PatternsView, pattern: number, clipCount: number, arrangementRevision: number) =>
+  patternAction(base, { kind: "deleteWithClips", pattern, clipCount, arrangementRevision });
 export const patternMakeUnique = (base: PatternsView, clip: number) => patternAction(base, { kind: "makeUnique", clip });

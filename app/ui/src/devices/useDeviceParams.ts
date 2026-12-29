@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { channelParamLive } from "../api/notes";
 import type { Edit } from "../api/project";
+import { registerGestureCancellation } from "../project/pending";
 import { useProject } from "../project/context";
 import { isProjectReplacing, onProjectReplaced, onProjectReplacing } from "../project/replacement";
 import { DEAD_GESTURE, DEAD_GROUP, ParamGestures, type Gesture, type GestureGroup } from "./paramGestures";
@@ -10,14 +11,14 @@ import { editorSink, trimSink, type GuardedEdit, type GuardedTrim } from "./para
  * (`ParamGestures`): `begin(id)` for a gesture, `group()` for a drag over several parameters,
  * `set(id, value)` for a click or a key, and `send(edit)` for any other edit (a preset). This hook
  * is the standard guarded editor API. Lint restricts resolved value dependencies; the branded
- * send type rejects accidental raw apply substitution (not deliberate casts). Gestures cancel when the
+ * send type rejects accidental raw apply substitution (not deliberate casts). Held drags cancel when the
  * window loses focus, when the editor closes and before the project is replaced. While a
  * replacement is on its way the editor takes no input, and nothing from it reaches a project
  * that replaced the one it was opened in: an edit is checked again when its turn in the queue
  * comes. */
 export function useDeviceParams(channel: number, stored: Record<string, number>, defaults: (id: string) => number, onError: (message: string) => void) {
   const context = useProject();
-  const { apply } = context;
+  const { apply, acceptedView } = context;
   const contextRef = useRef(context);
   useLayoutEffect(() => { contextRef.current = context; });
   const trimRef = useRef<GuardedTrim | null>(null);
@@ -33,18 +34,22 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
     const { sink, live: sender, send } = editorSink({
       channel,
       sendLive: (id, v) => channelParamLive(channel, id, v),
-      apply,
+      apply, acceptedView,
       stored: (id) => latest.current.stored[id] ?? latest.current.defaults(id),
       shown: setMoving,
       onError: (m) => latest.current.onError(m),
     });
     // No input at all while a replacement is on its way.
-    const gestures = new ParamGestures(sink, isProjectReplacing);
+    const gestures = new ParamGestures({
+      ...sink,
+      editGroup: (values) => send({ kind: "setInstrumentParams", channel, values }),
+    }, isProjectReplacing);
     owner.current = gestures;
     trimRef.current = trimSink(channel, { trim: (...args) => contextRef.current.trim?.(...args) ?? Promise.resolve(null) });
     sendRef.current = send;
     const cancel = () => gestures.cancelAll();
     window.addEventListener("blur", cancel);
+    const offTransition = registerGestureCancellation(cancel);
     const offReplacing = onProjectReplacing(cancel);
     const offReplaced = onProjectReplaced(() => {
       gestures.abandon();
@@ -52,6 +57,7 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
     });
     return () => {
       window.removeEventListener("blur", cancel);
+      offTransition();
       offReplacing();
       offReplaced();
       gestures.dispose();
@@ -60,7 +66,7 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
       if (sendRef.current === send) sendRef.current = null;
       setMoving({});
     };
-  }, [apply, channel]);
+  }, [apply, acceptedView, channel]);
 
   const value = (id: string) => moving[id] ?? stored[id] ?? defaults(id);
   const begin = useCallback((id: string): Gesture => owner.current?.begin(id) ?? DEAD_GESTURE, []);

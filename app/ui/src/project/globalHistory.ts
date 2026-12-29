@@ -1,3 +1,4 @@
+import { finishAdjustments } from "./pending";
 import type { ArrangementStamp, ProjectHistoryReply } from "../api/arrangement";
 import type { PatternsView, PatternStamp } from "../api/patterns";
 import type { ProjectView } from "../api/project";
@@ -14,15 +15,18 @@ export type GlobalHistoryAdapter = Readonly<{
   ordered: (command: () => Promise<HistoryResult>) => Promise<HistoryResult>;
   stamp: () => ArrangementStamp | Promise<ArrangementStamp>;
   invoke: (stamp: ArrangementStamp, undo: boolean) => Promise<ProjectHistoryReply>;
+  recordingInterrupted?: () => void;
+  invokeHead?: (generation: number, undo: boolean, token: string) => Promise<ProjectHistoryReply>;
   /** Read-only, exact target; asynchronous observations must retain the origin fence. */
   refresh?: (effect: HistoryEffect, stamp: ArrangementStamp, origin: ProjectStamp) => Promise<void>;
 }>;
 
-export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean, adapter: GlobalHistoryAdapter): Promise<HistoryResult> {
+export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean, adapter: GlobalHistoryAdapter, token?: string): Promise<HistoryResult> {
   // Copy before awaiting: an adapter cannot rebind this intent to the replacement project.
   const captured = { ...origin };
   if (!adapter.isCurrent(captured)) return { status: "stale" };
   if (adapter.blocked()) return { status: "blocked" };
+  finishAdjustments();
   if (!await adapter.settle()) return { status: "unsettled" };
   return adapter.ordered(async () => {
     if (!adapter.isCurrent(captured)) return { status: "stale" };
@@ -31,9 +35,32 @@ export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean,
     if (!adapter.isCurrent(captured)) return { status: "stale" };
     if (adapter.blocked()) return { status: "blocked" };
     if (stamp.generation !== captured.generation) return { status: "stale" };
-    const reply = await adapter.invoke(stamp, !redo);
-    if (!adapter.isCurrent(captured) || reply.generation !== captured.generation || reply.revision < stamp.revision) return { status: "stale" };
-    if (reply.status === "applied" && ((reply.effect.kind === "notes" && (!Number.isSafeInteger(reply.effect.pattern) || reply.effect.pattern < 0)) ||
+    const until = performance.now() + 2000;
+    let selected = token;
+    let reply: ProjectHistoryReply;
+    for (;;) {
+      if (selected === undefined) {
+        reply = await adapter.invoke(stamp, !redo);
+      } else {
+        if (!adapter.invokeHead || !selected) return { status: "blocked" };
+        reply = await adapter.invokeHead(captured.generation, !redo, selected);
+      }
+      if (!adapter.isCurrent(captured) || reply.generation !== captured.generation || reply.revision < stamp.revision) return { status: "stale" };
+      // The final recording poll can change the next step. Never resolve a
+      // second unlabelled Undo after the first command disarmed recording.
+      if (reply.status !== "refused" || reply.reason !== "recordingSettling"
+        || !adapter.invokeHead || !reply.token || (selected !== undefined && selected !== reply.token)
+        || performance.now() >= until) break;
+      selected = reply.token;
+      await new Promise<void>((resolve) => setTimeout(resolve, 16));
+      if (!adapter.isCurrent(captured)) return { status: "stale" };
+      if (adapter.blocked()) {
+        adapter.recordingInterrupted?.();
+        return { status: "blocked" };
+      }
+      if (performance.now() >= until) break;
+    }
+    if (reply.status === "applied" && (((reply.effect.kind === "notes" || reply.effect.kind === "patternList") && (!Number.isSafeInteger(reply.effect.pattern) || reply.effect.pattern < 0)) ||
       (reply.effect.kind === "samplerTrim" && (!Number.isSafeInteger(reply.effect.channel) || reply.effect.channel < 0)))) throw new Error("Invalid native history target");
     if (reply.status === "applied" && reply.effect.kind !== "empty") await adapter.refresh?.(reply.effect, reply, captured);
     if (!adapter.isCurrent(captured)) return { status: "stale" };

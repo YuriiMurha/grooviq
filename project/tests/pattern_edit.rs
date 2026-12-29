@@ -135,9 +135,11 @@ fn selection_keeps_undo_with_its_pattern_and_late_notes_are_refused() {
     assert_eq!(s.project(), &before);
     s.edit_patterns(0, 2, PatternEdit::Select { pattern: 0 }, now)
         .unwrap();
+    step(&mut s, true, now).unwrap().unwrap(); // create B
+    assert_eq!(s.project().patterns.len(), 1);
+    assert_eq!(s.current_pattern().notes.len(), 1);
     step(&mut s, true, now).unwrap().unwrap();
     assert!(s.current_pattern().notes.is_empty());
-    assert!(s.project().patterns[1].notes.is_empty());
 }
 
 #[test]
@@ -265,6 +267,8 @@ fn editing_b_does_not_erase_as_history() {
     assert!(step(&mut s, true, now).unwrap().is_some());
     assert_eq!(s.current_pattern().notes.len(), 1);
     assert!(s.project().patterns[1].notes.is_empty());
+    step(&mut s, true, now).unwrap().unwrap(); // create B
+    assert_eq!(s.project().patterns.len(), 1);
     step(&mut s, true, now).unwrap().unwrap();
     assert!(s.current_pattern().notes.is_empty());
 }
@@ -592,7 +596,9 @@ fn histories_share_the_real_two_hundred_step_budget() {
         )
         .unwrap();
     }
-    assert_eq!(s.retained_note_history().0, 200);
+    assert_eq!(s.history_usage().0, 200);
+    // The creation of B also occupies one slot in the shared budget.
+    assert_eq!(s.retained_note_history().0, 199);
     s.edit_patterns(0, 2, PatternEdit::Select { pattern: 0 }, now)
         .unwrap();
     let mut count = 0;
@@ -604,7 +610,7 @@ fn histories_share_the_real_two_hundred_step_budget() {
             count += 1;
         }
     }
-    assert_eq!(count, 80);
+    assert_eq!(count, 79);
 }
 
 #[test]
@@ -1220,4 +1226,245 @@ fn recording_backpressure_recovers_overflow_after_compile_and_capacity_repair() 
         2,
         "both recorded notes must survive backpressure until capacity admission"
     );
+}
+
+#[test]
+fn confirmed_pattern_deletion_checks_the_clip_revision_and_restores_order_and_ids() {
+    use grooviq_project::{
+        ClipContent, arrangement_edit::ArrangementEdit as Op, pattern_edit::RefusalReason,
+        session::PatternReply,
+    };
+    let mut s = session();
+    let now = Instant::now();
+    let id = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+    let v = s.patterns();
+    let list = s
+        .edit_patterns(
+            v.generation,
+            v.revision,
+            PatternEdit::Create {
+                name: "Spare".into(),
+            },
+            now,
+        )
+        .unwrap();
+    let spare = list.patterns[1].id;
+    s.apply(
+        Edit::ToggleStep {
+            channel: id,
+            step: 4,
+        },
+        now,
+    )
+    .unwrap();
+    let v = s.arrangement_version();
+    let mut ops = vec![Op::CreateTrack {
+        name: "Beat".into(),
+        color: 2,
+    }];
+    for (i, pattern) in [0, spare, 0].into_iter().enumerate() {
+        ops.push(Op::CreateClipOnCreatedTrack {
+            track_operation: 0,
+            name: format!("Clip {i}"),
+            start_tick: i as u64 * 3840,
+            muted: false,
+            content: ClipContent::Pattern {
+                pattern,
+                offset_tick: 0,
+                length_ticks: 960,
+            },
+        });
+    }
+    s.edit_arrangement(v.generation, v.revision, ops, now)
+        .unwrap();
+    let v = s.patterns();
+    let before = s.project().clone();
+    let count = s.history_usage().0;
+    let refused = s.pattern_command(
+        v.generation,
+        v.revision,
+        PatternEdit::Delete { pattern: 0 },
+        now,
+    );
+    assert!(matches!(
+        refused,
+        PatternReply::Refused {
+            reason: RefusalReason::ReferencedPattern,
+            clip_count: Some(2),
+            ..
+        }
+    ));
+    let confirm = |arrangement_revision, clip_count| PatternEdit::DeleteWithClips {
+        clip_count,
+        pattern: 0,
+        arrangement_revision,
+    };
+    assert!(
+        s.edit_patterns(
+            v.generation,
+            v.revision,
+            confirm(v.arrangement_revision - 1, 2),
+            now
+        )
+        .is_err()
+    );
+    assert!(
+        s.edit_patterns(
+            v.generation,
+            v.revision,
+            confirm(v.arrangement_revision, 1),
+            now
+        )
+        .is_err()
+    );
+    assert_eq!(s.project(), &before);
+    assert_eq!(s.history_usage().0, count);
+    s.edit_patterns(
+        v.generation,
+        v.revision,
+        confirm(v.arrangement_revision, 2),
+        now,
+    )
+    .unwrap();
+    assert_eq!(s.history_usage().0, count + 1);
+    let step = |session: &mut Session, undo| {
+        let v = session.arrangement_version();
+        let head = session.history_head(undo).unwrap();
+        assert_eq!(head.pattern, Some(0));
+        session
+            .step_history_head(v.generation, undo, &head.token, now)
+            .unwrap();
+    };
+    for _ in 0..2 {
+        assert_eq!(s.project().patterns.len(), 1);
+        assert_eq!(s.project().patterns[0].id, spare);
+        assert_eq!(
+            s.project().arrangement.clips,
+            before.arrangement.clips[1..2]
+        );
+        let current = s.patterns();
+        assert!(
+            s.edit_patterns(
+                current.generation,
+                current.revision,
+                PatternEdit::DeleteWithClips {
+                    pattern: spare,
+                    clip_count: 1,
+                    arrangement_revision: current.arrangement_revision
+                },
+                now
+            )
+            .is_err()
+        );
+        step(&mut s, true);
+        assert_eq!(s.project().patterns[0].id, 0);
+        assert_eq!(s.project().patterns[0].notes, before.patterns[0].notes);
+        assert_eq!(s.project().arrangement.clips, before.arrangement.clips);
+        assert_eq!(s.project().next_id, before.next_id);
+        step(&mut s, false);
+    }
+}
+
+#[test]
+fn undoing_a_rename_preserves_notes_until_the_next_step() {
+    let mut s = session();
+    let now = Instant::now();
+    let ch = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+    s.apply(
+        Edit::ToggleStep {
+            channel: ch,
+            step: 0,
+        },
+        now,
+    )
+    .unwrap();
+    let p = s.patterns();
+    let original = p.patterns[0].name.clone();
+    s.edit_patterns(
+        p.generation,
+        p.revision,
+        PatternEdit::Rename {
+            pattern: 0,
+            name: "Renamed".into(),
+        },
+        now,
+    )
+    .unwrap();
+
+    let notes = s.current_pattern().notes;
+    let notes_revision = s.notes_revision();
+    for (undo, name) in [
+        (true, original.as_str()),
+        (false, "Renamed"),
+        (true, original.as_str()),
+    ] {
+        let v = s.arrangement_version();
+        let list_revision = s.view().pattern_revision;
+        let ack = s
+            .step_project_history(v.generation, v.revision, undo, now)
+            .unwrap();
+        assert_eq!(ack.pattern, Some(0));
+        assert!(matches!(
+            ack.effect,
+            grooviq_project::arrangement_edit::HistoryEffect::PatternList { pattern: 0 }
+        ));
+        assert_eq!(s.view().pattern_revision, list_revision + 1);
+        assert_eq!(s.current_pattern().name, name);
+        assert_eq!(s.notes_revision(), notes_revision);
+        assert_eq!(s.current_pattern().notes, notes);
+    }
+    step(&mut s, true, now).unwrap().unwrap();
+    assert!(s.current_pattern().notes.is_empty());
+}
+
+#[test]
+fn evicting_a_pattern_deletion_keeps_only_the_surviving_patterns_edits() {
+    let mut s = session();
+    let now = Instant::now();
+    let channel = s.add_synth_channel("Init", now).unwrap().channels[0].id;
+    let edit = |s: &mut Session, edit| {
+        let v = s.patterns();
+        s.edit_patterns(v.generation, v.revision, edit, now)
+            .unwrap()
+    };
+    let other = edit(
+        &mut s,
+        PatternEdit::Create {
+            name: "Other".into(),
+        },
+    )
+    .patterns[1]
+        .id;
+    s.apply(Edit::ToggleStep { channel, step: 0 }, now).unwrap();
+    s.set_history_limits(grooviq_project::HistoryLimits {
+        steps: 2,
+        ..Default::default()
+    });
+    edit(&mut s, PatternEdit::Delete { pattern: 0 });
+    assert_eq!(s.current_pattern().id, other);
+    assert_eq!(s.retained_note_history(), (1, 1));
+    let floor = s.project().next_id;
+    s.apply(Edit::ToggleStep { channel, step: 2 }, now).unwrap();
+    assert_eq!(s.history_usage().0, 2);
+    // The second surviving edit forces the deletion itself out of history.
+    s.apply(Edit::SetSwing { swing: 0.5 }, now).unwrap();
+    assert_eq!(s.retained_note_history(), (1, 1));
+    assert_eq!(s.history_usage().0, 2);
+    for expected_notes in [1, 0] {
+        assert_eq!(s.history_head(true).unwrap().pattern, Some(other));
+        step(&mut s, true, now).unwrap().unwrap();
+        assert_eq!(s.project().patterns.len(), 1);
+        assert_eq!(s.current_pattern().id, other);
+        assert_eq!(s.current_pattern().notes.len(), expected_notes);
+        assert_eq!(s.current_pattern().swing, 0.);
+        assert_eq!(s.project().next_id, floor);
+    }
+    assert!(s.history_head(true).is_none());
+    assert!(step(&mut s, true, now).unwrap().is_none());
+    for _ in 0..2 {
+        step(&mut s, false, now).unwrap().unwrap();
+    }
+    assert_eq!(s.current_pattern().notes.len(), 1);
+    assert_eq!(s.current_pattern().swing, 0.5);
+    assert!(s.history_head(false).is_none());
 }

@@ -1,4 +1,6 @@
-import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { modifiedKey, useKeyAdjustment } from "../project/keyAdjustment";
+import { isProjectReplacing, onProjectReplacing } from "../project/replacement";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
 /** Pixels of vertical drag for the knob's whole range. */
 const DRAG_RANGE_PX = 100;
@@ -28,35 +30,59 @@ interface Props {
  * a double-click for the default. */
 export function Knob({ label, value, min, max, step, defaultValue, format, hint, onCommit }: Props) {
   const [dragged, setDragged] = useState<number | null>(null);
+  const [submitted, setSubmitted] = useState<{ value: number } | null>(null);
   const drag = useRef<{ y: number; start: number; moved: boolean } | null>(null);
   const clamp = (n: number) => round2(Math.min(max, Math.max(min, n)));
-  const shown = dragged ?? value;
+  const shown = dragged ?? submitted?.value ?? value;
 
-  const commit = (next: number): Promise<unknown> | null => {
+  const commit = (next: number, start: number) => {
+    setDragged(null);
     const v = clamp(next);
-    return v !== value ? onCommit(v) : null;
+    if (v === start) return;
+    // A reply can arrive during a newer gesture, even one at the same value.
+    const request = { value: v };
+    setSubmitted(request);
+    void onCommit(v).finally(() => setSubmitted(current => current === request ? null : current));
   };
 
+  const keys = useKeyAdjustment();
+  useEffect(() => onProjectReplacing(() => {
+    // The next project can reuse this row and its channel id.
+    keys.cancel();
+    drag.current = null;
+    setDragged(null);
+    setSubmitted(null);
+  }), [keys]);
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") { keys.cancel(); return; }
+    if (modifiedKey(e) || isProjectReplacing()) return;
+    const current = keys.current(e.key, shown);
     const moves: Record<string, number> = {
-      ArrowUp: value + step,
-      ArrowRight: value + step,
-      ArrowDown: value - step,
-      ArrowLeft: value - step,
-      PageUp: value + step * 4,
-      PageDown: value - step * 4,
+      ArrowUp: current + step,
+      ArrowRight: current + step,
+      ArrowDown: current - step,
+      ArrowLeft: current - step,
+      PageUp: current + step * 4,
+      PageDown: current - step * 4,
       Home: min,
       End: max,
     };
     const next = moves[e.key];
     if (next === undefined) return;
     e.preventDefault();
-    void commit(next);
+    if (clamp(next) === current) return;
+    keys.input(e.key, e.repeat, clamp(next), () => ({
+      alive: () => true,
+      input: (v) => { setDragged(v); return true; },
+      commit: (v) => commit(v, current),
+      cancel: () => setDragged(null),
+    }));
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    drag.current = { y: e.clientY, start: value, moved: false };
+    if (e.button !== 0 || isProjectReplacing()) return;
+    keys.finish();
+    drag.current = { y: e.clientY, start: shown, moved: false };
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -74,9 +100,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
   const onPointerUp = () => {
     const d = drag.current;
     drag.current = null;
-    const sent = d?.moved && dragged !== null ? commit(dragged) : null;
-    if (sent) void sent.finally(() => setDragged(null));
-    else setDragged(null);
+    if (d?.moved && dragged !== null) commit(dragged, d.start);
   };
 
   const fraction = (shown - min) / (max - min);
@@ -93,6 +117,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
       data-hint={hint}
       style={{ "--v": String(fraction) } as CSSProperties}
       onKeyDown={onKeyDown}
+      onBlur={keys.finish}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -100,7 +125,7 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
         drag.current = null;
         setDragged(null);
       }}
-      onDoubleClick={() => void commit(defaultValue)}
+      onDoubleClick={() => commit(defaultValue, shown)}
     />
   );
 }

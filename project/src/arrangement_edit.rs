@@ -823,6 +823,8 @@ pub struct ArrangementAck {
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 pub enum HistoryEffect {
     Arrangement,
+    Project,
+    PatternList { pattern: u32 },
     SamplerTrim { channel: u32 },
     Notes { pattern: u32 },
     Empty,
@@ -830,6 +832,11 @@ pub enum HistoryEffect {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryAck {
+    /// Surviving targets of the action, including edits outside the current view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u32>,
     #[serde(skip)]
     pub clip_change: Option<ClipRowChange>,
     pub effect: HistoryEffect,

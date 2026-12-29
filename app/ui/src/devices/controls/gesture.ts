@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { WheelAdjustment } from "./wheelAdjustment";
 import type { Gesture } from "../paramGestures";
-import { dragNorm, fromNorm, toNorm, wheelValue, type ParamRange } from "./paramDrag";
+import { dragNorm, fromNorm, toNorm, type ParamRange } from "./paramDrag";
 
 /** How a control changes its parameter: a gesture from the editor's owner (live while it moves,
  * one commit or a cancel at its end), or a one-shot `set` (a key, a double-click). */
@@ -8,9 +9,6 @@ export interface ParamControl {
   begin: () => Gesture;
   set: (value: number) => void;
 }
-
-/** A wheel gesture ends this long after its last event. */
-const WHEEL_SETTLE_MS = 300;
 
 /** The CSS scale an element is drawn at (a device window scales itself to fit). */
 export function drawnScale(el: Element): number {
@@ -80,34 +78,18 @@ export function useVerticalDrag(param: ParamRange, value: number, control: Param
   useEffect(() => {
     const node = el.current as HTMLElement | null;
     if (!node) return;
-    let wheel: { gesture: Gesture; value: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
+    const wheel = new WheelAdjustment();
     const onWheel = (e: WheelEvent) => {
       const { param: p, value: v, control: c, disabled } = latest.current;
       if (disabled) return;
       e.preventDefault();
-      // A turn the editor already ended (Escape, focus lost, a preset) is over: start afresh.
-      if (wheel && !wheel.gesture.alive()) {
-        if (wheel.timer) clearTimeout(wheel.timer);
-        wheel = null;
-      }
-      wheel ??= { gesture: c.begin(), value: v, timer: null };
-      const next = wheelValue(p, wheel.value, e.deltaY || e.deltaX, e.shiftKey);
-      if (next === wheel.value || !wheel.gesture.input(next)) return;
-      wheel.value = next;
-      if (wheel.timer) clearTimeout(wheel.timer);
-      const mine = wheel;
-      wheel.timer = setTimeout(() => {
-        if (wheel === mine) wheel = null;
-        mine.gesture.commit(mine.value);
-      }, WHEEL_SETTLE_MS);
+      wheel.input(p, v, e.deltaY || e.deltaX, e.shiftKey, c.begin);
     };
     node.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       node.removeEventListener("wheel", onWheel);
       // Unmounting never commits: the editor's owner cancels what is left.
-      if (wheel?.timer) clearTimeout(wheel.timer);
-      wheel?.gesture.cancel();
-      wheel = null;
+      wheel.cancel();
     };
   }, [el, latest]);
 
