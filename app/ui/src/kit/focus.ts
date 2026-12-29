@@ -1,4 +1,4 @@
-export const FOCUSABLE = ":is(button, input, select, textarea, a[href], [tabindex]):not(:disabled, [type=hidden], [tabindex='-1'])";
+export const FOCUSABLE = ":is(button, input, select, textarea, summary, a[href], [tabindex]):not(:disabled, [type=hidden], [tabindex='-1'])";
 
 function tabStops(root: HTMLElement) {
   const items = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(el =>

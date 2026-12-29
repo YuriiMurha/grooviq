@@ -52,6 +52,25 @@ test("Save changes visits every answer, keeps note keys silent and lets Space ch
   expect(await mock.eval("m => m.state.exitCount")).toBe(0);
 });
 
+test("only the top dialog handles Tab, even after focus falls back to the page", async ({ app, mock }) => {
+  await app.getByRole("button", { name: "Mute Kick" }).click();
+  await expect.poll(async () => (await mock.view()).dirty).toBe(true);
+  await app.keyboard.press("ControlOrMeta+r");
+  const start = button(app.getByRole("dialog", { name: "Export WAV" }), "Export…");
+  await expect(start).toBeFocused();
+  await mock.eval("m => m.requestClose()");
+  const question = app.getByRole("dialog", { name: "Save changes?" });
+  const save = button(question, "Save"), cancel = button(question, "Cancel");
+  await cycle(app, save, button(question, "Don't save"), cancel);
+  for (const backwards of [false, true]) {
+    await app.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await expect(app.locator("body")).toBeFocused();
+    await tab(app, backwards ? cancel : save, backwards);
+  }
+  await app.keyboard.press("Escape");
+  await expect(start).toBeFocused();
+});
+
 test("Export cycles through checked radio stops, progress and completion", async ({ app, mock }) => {
   await app.keyboard.press("ControlOrMeta+r");
   const dialog = app.getByRole("dialog", { name: "Export WAV" });
@@ -103,6 +122,18 @@ test("Settings treats output and appearance as one stop each and reaches the ton
   await tab(app, button(panel, "Test tone"));
   await tab(app, panel.getByRole("radiogroup", { name: "Appearance" }).getByRole("radio", { checked: true }));
   await tab(app, panel.getByRole("checkbox", { name: /Stop playback/ }));
+});
+
+test("Tab leaves Settings at both ends", async ({ app }) => {
+  const panel = app.getByRole("dialog", { name: "Settings" });
+  for (const backwards of [true, false]) {
+    await app.getByRole("button", { name: /^Settings/ }).click();
+    const edge = backwards ? button(panel, "Close Settings") : panel.getByRole("checkbox", { name: /Stop playback/ });
+    await edge.press(backwards ? "Shift+Tab" : "Tab");
+    await expect.poll(() => app.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(false);
+    if (await panel.isVisible()) await app.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+  }
 });
 
 test("Tab from an open note picker continues after it", async ({ app }) => {

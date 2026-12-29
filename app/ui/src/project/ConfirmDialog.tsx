@@ -30,7 +30,7 @@ export function ConfirmDialog({ title, message, actions, onDismiss }: Props) {
           <button
             key={a.label}
             type="button"
-            className={a.danger ? "btn danger" : a.primary ? "btn primary" : "btn"}
+            className={`btn${a.primary ? " primary" : ""}${a.danger ? " danger" : ""}`}
             data-autofocus={a.primary ? "" : undefined}
             data-hint={a.hint}
             onClick={a.onSelect}

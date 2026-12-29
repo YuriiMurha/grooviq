@@ -1,6 +1,6 @@
 import { Icon, type IconName } from "../kit/icons";
 import { Menu, type MenuEntry } from "../kit/Menu";
-import { Dialog as Modal } from "../kit/Dialog";
+import { Dialog } from "../kit/Dialog";
 import { visibleTools } from "./toolCapacity";
 import { flushSync } from "react-dom";
 import { ListPicker } from "../layout/ListPicker";
@@ -219,12 +219,12 @@ export function RollToolbar(p: Props) {
           {active.length > 0 && <span className="visually-hidden">Active: {active.join(", ")}</span>}
         </Menu>
       </div>}
-      {detail && <Modal title={detail} onDismiss={closeDetail}>
+      {detail && <Dialog title={detail} onDismiss={closeDetail}>
         <div className="note-tool-detail">
           {detail === "Snap" ? snap : detail === "Key and scale" ? key : detail === "Chord" ? chord : amounts}
         </div>
         <div className="modal-actions"><button type="button" className="btn" onClick={closeDetail}>Done</button></div>
-      </Modal>}
+      </Dialog>}
     </div>
   );
 }

@@ -136,6 +136,12 @@ dialog.modal {
 }
 
 :root[data-theme] .modal .modal-actions .btn.danger { border-color: var(--warn); box-shadow: inset 3px 0 var(--warn); }
+:root[data-theme] .modal .modal-actions .btn.primary.danger {
+  background: var(--warn);
+  color: var(--well);
+  text-shadow: none;
+  svg { color: currentColor; }
+}
 :root[data-theme] .modal .modal-actions .btn:not([aria-disabled=true], :disabled):hover {
   border-color: var(--text);
 }
