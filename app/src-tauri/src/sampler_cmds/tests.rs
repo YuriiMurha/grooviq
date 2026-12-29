@@ -1213,6 +1213,7 @@ fn discarding_during_a_whole_render_never_publishes_or_retains_the_bank() {
     let api = r.api.clone();
     let target = r.target();
     let old = ticket.clone();
+    r.api.jobs.busy_on_last_check.store(true, Ordering::Relaxed);
     r.api.jobs.during_render.set(move || {
         let reply = api.command(
             0,
@@ -1227,7 +1228,7 @@ fn discarding_during_a_whole_render_never_publishes_or_retains_the_bank() {
     });
     assert!(matches!(
         r.apply(ticket, SamplerChoice::Apply),
-        SamplerResult::Refused { .. }
+        SamplerResult::Refused { message } if message == STALE
     ));
     assert_eq!(before, r.snapshot());
     assert_eq!(budget.used(), used);
@@ -1272,7 +1273,6 @@ fn an_edited_relink_cannot_win_after_a_newer_request_or_edit() {
 
 #[test]
 fn plans_wait_for_an_accepted_whole_render_before_checking_their_target() {
-    use std::{sync::mpsc, time::Duration};
     for write in [false, true] {
         let r = Rig::new();
         let cut = r.plan(
@@ -1308,39 +1308,11 @@ fn plans_wait_for_an_accepted_whole_render_before_checking_their_target() {
                 .unwrap(),
             }
         };
-        let before = r.snapshot();
         let mut expected = lock(&r.api.session).project().channels[0]
             .recipe()
             .unwrap()
             .clone();
-        let (entered, rendering) = mpsc::channel();
-        let (resume, held) = mpsc::channel();
-        let (waiting, blocked) = mpsc::channel();
-        let timeout = Duration::from_secs(4);
-        r.api.jobs.during_render.set(move || {
-            entered.send(()).unwrap();
-            held.recv_timeout(timeout).unwrap();
-        });
-        std::thread::scope(|scope| {
-            let rig = &r;
-            let apply = scope.spawn(move || rig.apply(reverse, SamplerChoice::Apply));
-            rendering.recv_timeout(timeout).unwrap();
-            r.api
-                .jobs
-                .waiting_for_apply
-                .set(move || waiting.send(()).unwrap());
-            let later = scope.spawn(move || rig.request(next));
-            blocked.recv_timeout(timeout).unwrap();
-            assert_eq!(r.snapshot(), before);
-            resume.send(()).unwrap();
-            assert!(matches!(
-                apply.join().unwrap(),
-                SamplerResult::Applied { .. }
-            ));
-            assert!(
-                matches!(later.join().unwrap().result, SamplerResult::Refused { message } if message == STALE)
-            );
-        });
+        assert_waits(&r, reverse, SamplerChoice::Apply, next);
         let s = lock(&r.api.session);
         let mut settings = expected.map.slices()[0].settings.clone();
         settings.reverse = true;
@@ -1395,4 +1367,149 @@ fn a_busy_editor_cannot_hide_a_cancellation_seen_by_the_worker() {
     assert!(cancelled());
     let _busy = lock(&editor);
     assert!(cancelled());
+}
+
+fn assert_waits(r: &Rig, ticket: String, decision: SamplerChoice, next: SamplerRequest) {
+    use std::{sync::mpsc, time::Duration};
+    let cancel = matches!(next, SamplerRequest::CancelAnalysis { .. });
+    let before = r.snapshot();
+    let (entered, rendering) = mpsc::channel();
+    let (resume, held) = mpsc::channel();
+    let (waiting, blocked) = mpsc::channel();
+    let (release, parked) = mpsc::channel();
+    let timeout = Duration::from_secs(4);
+    r.api.jobs.during_render.set(move || {
+        entered.send(()).unwrap();
+        held.recv_timeout(timeout).unwrap();
+    });
+    let jobs = Arc::downgrade(&r.api.jobs);
+    r.api.jobs.before_publish.set(move || {
+        // The waiter has observed contention but cannot acquire the mutex
+        // itself yet. Only the accepted Apply can be holding it here.
+        assert!(jobs.upgrade().unwrap().apply.try_lock().is_err());
+        release.send(()).unwrap();
+    });
+    std::thread::scope(|scope| {
+        let apply = scope.spawn(move || r.apply(ticket, decision));
+        rendering.recv_timeout(timeout).unwrap();
+        let completed = waiting.clone();
+        r.api.jobs.waiting_for_apply.set(move || {
+            waiting.send(true).unwrap();
+            parked.recv_timeout(timeout).unwrap();
+        });
+        let later = scope.spawn(move || {
+            let reply = r.request(next);
+            let _ = completed.send(false);
+            reply
+        });
+        let waited = blocked.recv_timeout(timeout).unwrap();
+        if !waited {
+            resume.send(()).unwrap();
+            panic!("a later request finished while Apply was rendering");
+        }
+        assert_eq!(r.snapshot(), before);
+        resume.send(()).unwrap();
+        assert!(matches!(
+            apply.join().unwrap(),
+            SamplerResult::Applied { .. }
+        ));
+        let result = later.join().unwrap().result;
+        if cancel {
+            assert!(matches!(result, SamplerResult::Current));
+        } else {
+            assert!(matches!(result, SamplerResult::Refused { message } if message == STALE));
+        }
+    });
+}
+
+#[test]
+fn plans_wait_for_confirm_when_switching_used_slices_to_whole() {
+    let r = Rig::new();
+    for action in [
+        SamplerAction::Recut {
+            starts: vec![0, 12000],
+        },
+        whole_gain(0.5),
+    ] {
+        assert!(matches!(
+            r.apply(r.plan(action), SamplerChoice::Apply),
+            SamplerResult::Applied { .. }
+        ));
+    }
+    lock(&r.api.session)
+        .apply(
+            Edit::ToggleStep {
+                channel: r.channel,
+                step: 1,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+    let ticket = r.plan(SamplerAction::Playback {
+        mode: SamplerMode::Whole,
+    });
+    assert!(matches!(
+        r.apply(ticket.clone(), SamplerChoice::Apply),
+        SamplerResult::Refused { .. }
+    ));
+    assert_waits(
+        &r,
+        ticket,
+        SamplerChoice::Confirm,
+        SamplerRequest::Plan {
+            target: r.target(),
+            action: SamplerAction::Level { gain: 0.25 },
+        },
+    );
+    assert_eq!(
+        lock(&r.api.session).project().channels[0]
+            .recipe()
+            .unwrap()
+            .mode,
+        Playback::Whole
+    );
+}
+
+#[test]
+fn prepare_analysis_waits_for_an_accepted_suggestion() {
+    analysis_during_suggestion(false);
+}
+
+#[test]
+fn cancel_analysis_waits_for_an_accepted_suggestion() {
+    analysis_during_suggestion(true);
+}
+
+fn analysis_during_suggestion(cancel: bool) {
+    let r = Rig::new();
+    assert!(matches!(
+        r.apply(r.plan(whole_gain(0.5)), SamplerChoice::Apply),
+        SamplerResult::Applied { .. }
+    ));
+    let (target, ticket, snapshot) = r.analyse();
+    r.finish(&target, ticket.clone(), &snapshot).unwrap();
+    let plan = r.plan(SamplerAction::Accept {
+        ticket: ticket.clone(),
+        proposal: SamplerProposal::Tempo,
+    });
+    let next = if cancel {
+        SamplerRequest::CancelAnalysis { target, ticket }
+    } else {
+        SamplerRequest::PrepareAnalysis {
+            target,
+            one_shot: false,
+        }
+    };
+    assert_waits(&r, plan, SamplerChoice::Apply, next);
+    let s = lock(&r.api.session);
+    assert_eq!(
+        s.project().channels[0]
+            .recipe()
+            .unwrap()
+            .tempo
+            .as_ref()
+            .unwrap()
+            .value,
+        120.
+    );
 }

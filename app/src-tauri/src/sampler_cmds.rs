@@ -420,6 +420,10 @@ struct Jobs {
     #[cfg(test)]
     during_render: tests::Gate,
     #[cfg(test)]
+    before_publish: tests::Gate,
+    #[cfg(test)]
+    busy_on_last_check: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     after_plan_snapshot: tests::Gate,
     #[cfg(test)]
     before_audition: tests::Gate,
@@ -705,6 +709,12 @@ impl SamplerState {
                     .is_ok_and(|s| target.check(&s).is_err())
         });
         let bank = job.render(&cancelled);
+        #[cfg(test)]
+        let _busy = self
+            .jobs
+            .busy_on_last_check
+            .load(Ordering::Relaxed)
+            .then(|| lock(&self.editor));
         if cancelled() {
             return Err(STALE.into());
         }
@@ -774,6 +784,10 @@ impl SamplerState {
                         return reply(&lock(&self.session), target.channel, Err(message));
                     }
                 };
+                #[cfg(test)]
+                if bank.is_some() {
+                    self.jobs.before_publish.run();
+                }
                 let mut s = lock(&self.session);
                 let before = s.notes_revision();
                 let mut editor = lock(&self.editor);
