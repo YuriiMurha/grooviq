@@ -228,7 +228,8 @@ export function WaveMarkers({ name, region, loop, markers, begin, set, busy, onT
   const onKeyDown = (id: Marker) => (e: KeyboardEvent<HTMLDivElement>) => {
     if (busy || modifiedKey(e)) return;
     const value = keys.current(e.key, regionValue(region, id));
-    const step = (id === "loop_start" ? LOOP_KEY_STEP : KEY_STEP * (zoom?.span ?? 1)) * (e.shiftKey ? FINE : 1);
+    const coarse = (id === "loop_start" ? LOOP_KEY_STEP : KEY_STEP * (zoom?.span ?? 1)) * (e.shiftKey ? FINE : 1);
+    const step = region.frameTrim && region.frames ? Math.max(coarse, 1 / region.frames) : coarse;
     const dir = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: PAGE, PageDown: -PAGE, Home: -Infinity, End: Infinity }[e.key];
     if (dir === undefined) return;
     if (id !== "loop_start") onTrimIntent?.();

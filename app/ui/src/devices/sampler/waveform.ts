@@ -66,6 +66,8 @@ export interface Region {
   reverse: boolean;
   /** The sample's length in frames, `null` while unknown (no sample loaded). */
   frames: number | null;
+  /** Recipe trim stores integer frames. Legacy instrument parameters store f32 fractions. */
+  frameTrim?: boolean;
 }
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
@@ -134,6 +136,10 @@ export function markerPosition(m: Marker, r: Region): number {
  * frame (or out of order) can be outside its own range: it stays as it is until a marker is
  * moved. */
 export function markerRange(m: Marker, r: Region): [number, number] | null {
+  if (r.frameTrim && r.frames) {
+    if (m === "start") return [0, (Math.round(r.end * r.frames) - 1) / r.frames];
+    if (m === "end") return [(Math.round(r.start * r.frames) + 1) / r.frames, 1];
+  }
   if (m === "start") {
     const max = lastStart(r.end, r.frames);
     return max === null ? null : [0, max];
@@ -147,6 +153,9 @@ export function markerRange(m: Marker, r: Region): [number, number] | null {
 
 const stored = (m: Marker, r: Region) => (m === "loop_start" ? r.loopStart : r[m]);
 
+const rounded = (m: Marker, r: Region, v: number) => r.frameTrim && r.frames && m !== "loop_start"
+  ? Math.round(v * r.frames) / r.frames : Math.fround(v);
+
 /** A marker's value after a key moves it by `delta` (towards `delta`'s sign): kept in its range,
  * and never moved the other way (a region stored out of order or tighter than the range stays
  * where it is). */
@@ -155,8 +164,7 @@ export function nudgeMarker(m: Marker, r: Region, value: number, delta: number):
   // Nowhere to go that leaves a frame: the edit is refused.
   if (!range) return value;
   const [min, max] = range;
-  // Stored as the engine holds it: an f32 inside the range is still inside it.
-  const next = Math.fround(Math.min(max, Math.max(min, value + delta)));
+  const next = rounded(m, r, Math.min(max, Math.max(min, value + delta)));
   return (delta > 0 && next < value) || (delta < 0 && next > value) ? value : next;
 }
 
@@ -167,7 +175,7 @@ export function dragMarker(m: Marker, at: number, r: Region): number {
   const range = markerRange(m, r);
   if (!range) return stored(m, r);
   const [min, max] = range;
-  if (m !== "loop_start") return Math.fround(clamp(at, min, max));
+  if (m !== "loop_start") return rounded(m, r, clamp(at, min, max));
   const [lo, hi] = played(r);
   if (hi - lo <= 0) return 0;
   const f = r.reverse ? (hi - at) / (hi - lo) : (at - lo) / (hi - lo);

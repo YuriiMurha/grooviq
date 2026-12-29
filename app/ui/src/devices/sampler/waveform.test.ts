@@ -10,6 +10,16 @@ const LENGTHS = [64, 4_800, 48_000, 28_800_000];
 const pairs = (pts: Float32Array) => Array.from({ length: pts.length / 2 }, (_, i) => [pts[2 * i], pts[2 * i + 1]]);
 
 describe("waveform", () => {
+  it("uses whole source frames for a cut sound even past the last exact float32 frame", () => {
+    const frames = 28_800_000;
+    const region: Region = { start: 0, end: 1, loopStart: 0, reverse: false, frames, frameTrim: true };
+    const last = (frames - 1) / frames;
+    expect(dragMarker("start", 1, region)).toBe(last);
+    expect(dragMarker("end", 0.6 / frames, region)).toBe(1 / frames);
+    expect(nudgeMarker("end", region, 1, -1 / frames)).toBe(last);
+    expect(markerRange("start", { ...region, end: 2 / frames })).toEqual([0, 1 / frames]);
+  });
+
   it("points_trace_both_edges", () => {
     // Four (min, max) pairs, one column each: the top edge runs left to right through the
     // maxima, the bottom edge back right to left through the minima.
