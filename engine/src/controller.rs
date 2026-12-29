@@ -1872,7 +1872,11 @@ impl Controller {
             debug_assert!(refused.is_none(), "the state holds valid channels only");
         }
         graph.swap_pattern(&mut Box::new(self.state.pattern.clone()));
-        graph.swap_song(&mut Box::new(self.state.song.clone()), &Default::default());
+        graph.swap_song(
+            &mut Box::new(self.state.song.clone()),
+            &Default::default(),
+            &mut Default::default(),
+        );
         graph.playback_mode = self.state.playback_mode;
         graph.song_loop = self.state.song_loop;
         graph.set_initial_mix(mix, self.mix_revision);

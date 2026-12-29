@@ -768,9 +768,10 @@ impl Graph {
         &mut self,
         song: &mut Box<crate::SongData>,
         notes: &crate::song::NoteRemap,
+        remaps: &mut crate::song::RemapBudget,
     ) {
         self.host_epoch = self.host_epoch.wrapping_add(1);
-        self.song_sequencer.reconcile(notes);
+        self.song_sequencer.reconcile(notes, remaps);
         if !crate::audio_clip::AudioRuntime::compatible(&self.song.audio, &song.audio) {
             self.audio.reset();
         }

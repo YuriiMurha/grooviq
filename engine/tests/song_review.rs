@@ -1325,3 +1325,46 @@ fn queued_song_edits_match_duplicate_notes_once_and_keep_the_new_index() {
         None
     );
 }
+
+#[test]
+fn one_drain_shares_its_song_lookup_limit_across_all_three_updates() {
+    // 128 held notes consume 1,024 lookups after eight changed lists. A
+    // ninth in the same drain must release them, not scan another table.
+    let mut notes = vec![note(0, 960); 128];
+    notes.push(note(1200, 120));
+    let (mut c, mut p) = engine_with(CFG, song_state(notes, 1920));
+    c.send(Command::Play).unwrap();
+    let mut out = [0.; BLOCK * 2];
+    p.process(&mut out, 2);
+    for changes in [8, 8, 10] {
+        for i in 0..changes {
+            let mut song = c.state().song.clone();
+            song.arrangement.notes.last_mut().unwrap().length += 1;
+            let update = TimelineUpdate {
+                pattern: Box::default(),
+                song: Box::new(song),
+                bpm: 120.,
+                mode: PlaybackMode::Song,
+                region: None,
+                remove_channel: None,
+            };
+            match i % 3 {
+                0 => c.set_song(*update.song).unwrap(),
+                1 => c.set_timeline(update).unwrap(),
+                _ => {
+                    c.set_sources_and_mix(SourceEdit {
+                        remove: vec![],
+                        add: vec![],
+                        timeline: Some(update),
+                        mix: grooviq_engine::mixer::MixSetup::LegacyDirect,
+                    })
+                    .unwrap();
+                }
+            }
+        }
+        for _ in 0..16 {
+            p.process(&mut out, 2);
+        }
+        assert_eq!(last_loud(&out).is_some(), changes == 8);
+    }
+}

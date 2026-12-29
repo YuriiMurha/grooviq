@@ -578,6 +578,7 @@ impl AudioProcessor {
         self.recorder.flush_mark();
         let mut count = 0;
         let mut last_offset = 0;
+        let mut remaps = crate::song::RemapBudget::default();
         // Bounded: a producer that keeps pushing cannot hold the audio thread here.
         for _ in 0..if detached { 1 } else { QUEUE_CAPACITY } {
             let Ok(next) = self.commands.peek() else {
@@ -764,7 +765,7 @@ impl AudioProcessor {
                             .graph
                             .has_fade_room(usize::from(update.remove_channel.is_some()));
                     if apply {
-                        self.swap_timeline(start, update, &install.notes);
+                        self.swap_timeline(start, update, &install.notes, &mut remaps);
                         if let Some(id) = update.remove_channel {
                             self.graph.remove_channel(id);
                         }
@@ -792,7 +793,7 @@ impl AudioProcessor {
                         self.graph.apply_sources(&mut t);
                         if let Some(install) = &mut t.timeline {
                             let update = &mut install.update;
-                            self.swap_timeline(start, update, &install.notes);
+                            self.swap_timeline(start, update, &install.notes, &mut remaps);
                             self.timeline_transport(
                                 start,
                                 update.bpm,
@@ -828,7 +829,7 @@ impl AudioProcessor {
                 }
                 Msg::SetSong(mut song, notes) => {
                     if !self.faulted {
-                        self.graph.swap_song(&mut song, &notes);
+                        self.graph.swap_song(&mut song, &notes, &mut remaps);
                     }
                     self.discard(Trash::Song(song, notes));
                 }
@@ -1127,11 +1128,12 @@ impl AudioProcessor {
         start: u64,
         update: &mut crate::command::TimelineUpdate,
         notes: &crate::song::NoteRemap,
+        remaps: &mut crate::song::RemapBudget,
     ) {
         let old_len = self.graph.pattern_length();
         let new_len = update.pattern.length;
         self.graph.swap_pattern(&mut update.pattern);
-        self.graph.swap_song(&mut update.song, notes);
+        self.graph.swap_song(&mut update.song, notes, remaps);
         if self.graph.playback_mode == crate::PlaybackMode::Pattern {
             self.transport.keep_position(start, old_len, new_len);
         } else {

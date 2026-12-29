@@ -133,7 +133,11 @@ impl NoteRemap {
         // in onset order, even when an edit renumbers clips or removes a duplicate.
         let ordered = |notes: &[SongNote]| {
             let mut indices: Vec<_> = (0..notes.len() as u32).collect();
-            indices.sort_unstable_by_key(|&i| (identity(&notes[i as usize]), i));
+            for run in
+                indices.chunk_by_mut(|&a, &b| notes[a as usize].tick == notes[b as usize].tick)
+            {
+                run.sort_unstable_by_key(|&i| (identity(&notes[i as usize]), i));
+            }
             indices
         };
         let mut next = ordered(new).into_iter().peekable();
@@ -158,6 +162,15 @@ impl NoteRemap {
 
 /// Note-offs waiting for their frame. When the table is full, a note-on is skipped too.
 pub(crate) const PENDING: usize = 1024;
+
+/// All Song updates in a command drain share one pass over the pending table.
+/// Count even forced slots so repeated edits cannot keep scanning those either.
+#[derive(Default)]
+pub(crate) struct RemapBudget {
+    visited: usize,
+    stopped: bool,
+}
+
 /// Notes one block looks at; the rest start at the next block's start.
 const MAX_EVENTS: usize = 256;
 
@@ -235,10 +248,21 @@ impl SongSequencer {
         self.seek = true;
     }
 
-    pub(crate) fn reconcile(&mut self, remap: &NoteRemap) {
+    pub(crate) fn reconcile(&mut self, remap: &NoteRemap, budget: &mut RemapBudget) {
         let Some(positions) = &remap.0 else {
             return;
         };
+        if budget.stopped {
+            return;
+        }
+        // A partially applied table would leave some indices in the old song.
+        // No new notes start until this drain ends, so force releases only once.
+        if self.count > PENDING - budget.visited {
+            self.stop();
+            budget.stopped = true;
+            return;
+        }
+        budget.visited += self.count;
         self.reseek();
         for off in &mut self.pending[..self.count] {
             if off.forced {
@@ -562,11 +586,17 @@ mod tests {
             seq.run(&before, None, &clock, 0, |_, _| Delivery::Taken);
             let mut after = before.clone();
             after.arrangement.notes[0] = changed;
-            seq.reconcile(&NoteRemap::between(&before, &after));
+            seq.reconcile(
+                &NoteRemap::between(&before, &after),
+                &mut RemapBudget::default(),
+            );
             seq.flush(&clock, 64, 127, &mut |_, _| Delivery::Full);
             assert_eq!(seq.pending(), 1);
             // Undo reaches the callback before the retry.
-            seq.reconcile(&NoteRemap::between(&after, &before));
+            seq.reconcile(
+                &NoteRemap::between(&after, &before),
+                &mut RemapBudget::default(),
+            );
             seq.flush(&clock, 128, 191, &mut |channel, event| {
                 assert_eq!(
                     (channel, event.key, event.offset, event.on),
@@ -576,6 +606,87 @@ mod tests {
             });
             assert_eq!(seq.pending(), 0, "{changed:?}");
         }
+    }
+
+    #[test]
+    fn changed_lists_share_one_pending_pass_and_release_every_survivor_on_overflow() {
+        let mut data = song();
+        let held = SongNote {
+            tick: 0,
+            ..data.arrangement.notes[0]
+        };
+        data.arrangement.notes = vec![held; 128];
+        let mut clock = TransportClock::new(48000., 120.);
+        clock.start(0, None);
+        let mut seq = SongSequencer::new();
+        let mut ids = Vec::new();
+        seq.run(&data, None, &clock, 0, |_, event| {
+            assert!(event.on);
+            ids.push(event.id);
+            Delivery::Taken
+        });
+        assert_eq!(ids.len(), 128);
+        let mut budget = RemapBudget::default();
+        for i in 1..=12 {
+            let mut next = data.clone();
+            next.arrangement.notes.push(SongNote { tick: 240, ..held });
+            seq.reconcile(&NoteRemap::between(&data, &next), &mut budget);
+            assert_eq!(budget.visited, (i * ids.len()).min(PENDING));
+            assert_eq!(budget.stopped, i > 8);
+            data = next;
+        }
+        seq.flush(&clock, 64, 64, &mut |_, event| {
+            assert!(!event.on);
+            assert_eq!(event.offset, 0);
+            ids.remove(ids.iter().position(|&id| id == event.id).unwrap());
+            Delivery::Taken
+        });
+        assert!(ids.is_empty());
+        assert_eq!(seq.pending(), 0);
+    }
+
+    #[test]
+    fn a_full_channel_retries_a_forced_release_after_tempo_and_matching_remap() {
+        let before = song();
+        let mut clock = TransportClock::new(48000., 120.);
+        clock.start(0, None);
+        clock.seek(0, 240);
+        let mut seq = SongSequencer::new();
+        let mut id = None;
+        seq.run(&before, None, &clock, 0, |_, event| {
+            id = Some(event.id);
+            Delivery::Taken
+        });
+        let mut removed = before.clone();
+        removed.arrangement.notes[0].length += 1;
+        seq.reconcile(
+            &NoteRemap::between(&before, &removed),
+            &mut RemapBudget::default(),
+        );
+        let mut attempts = 0;
+        seq.flush(&clock, 64, 127, &mut |_, event| {
+            assert!(!event.on);
+            attempts += 1;
+            Delivery::Full
+        });
+        assert_eq!(attempts, 1);
+        assert_eq!(seq.pending(), 1);
+        clock.set_bpm(128, 60.);
+        let mut budget = RemapBudget::default();
+        seq.reconcile(&NoteRemap::between(&removed, &before), &mut budget);
+        let mut next = before.clone();
+        next.arrangement.notes.push(SongNote {
+            tick: 600,
+            ..before.arrangement.notes[0]
+        });
+        seq.reconcile(&NoteRemap::between(&before, &next), &mut budget);
+        seq.flush(&clock, 128, 128, &mut |_, event| {
+            assert_eq!((Some(event.id), event.on, event.offset), (id, false, 0));
+            attempts += 1;
+            Delivery::Taken
+        });
+        assert_eq!(attempts, 2);
+        assert_eq!(seq.pending(), 0);
     }
 
     #[test]
