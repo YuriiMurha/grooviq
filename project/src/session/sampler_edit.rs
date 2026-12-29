@@ -24,7 +24,6 @@ fn stale() -> SessionError {
 pub struct SamplerStamp {
     channel: u32,
     identity: sampler_trim::TrimIdentity,
-    patterns: Vec<(u32, u32)>,
 }
 
 /// One completed gesture. An unaccepted suggestion is private to the caller.
@@ -59,7 +58,20 @@ pub enum SamplerDecision {
     Discard,
 }
 
-/// Opaque so approval applies to the exact map and pattern revisions previewed.
+/// Capture the impact before a replacement starts decoding.
+#[derive(Debug)]
+pub struct SamplerReplacement {
+    stamp: SamplerStamp,
+    affected: usize,
+}
+
+impl SamplerReplacement {
+    pub fn affected_notes(&self) -> usize {
+        self.affected
+    }
+}
+
+/// Approval applies to this exact map and the number of affected notes shown.
 #[derive(Debug)]
 pub struct SamplerPlan {
     stamp: SamplerStamp,
@@ -78,6 +90,62 @@ impl SamplerPlan {
     }
 }
 
+fn channel_notes(project: &Project, channel: u32) -> impl Iterator<Item = &Note> {
+    project
+        .patterns
+        .iter()
+        .flat_map(|p| &p.notes)
+        .filter(move |n| n.channel == channel)
+}
+
+/// Recount against the current notes, including inactive patterns. A level
+/// change or a moved cut that keeps the same keys playable needs no approval.
+fn affected(project: &Project, row: &Channel, next: Option<&SamplerEdit>) -> usize {
+    let old = row.recipe();
+    let mode = old.map_or(Playback::Whole, |e| e.mode);
+    let notes = channel_notes(project, row.id);
+    if row.sampler_quarantined() || mode != next.map_or(Playback::Whole, |e| e.mode) {
+        return notes.count();
+    }
+    let (Some(old), Some(new)) = (old, next) else {
+        return 0;
+    };
+    match mode {
+        Playback::Whole => 0,
+        Playback::One(id) => {
+            let playable = |e: &SamplerEdit| {
+                e.map
+                    .slices()
+                    .iter()
+                    .find(|s| s.id == id)
+                    .is_some_and(|s| e.map.range_for_key(s.key).is_some())
+            };
+            if playable(old) == playable(new) {
+                0
+            } else {
+                notes.count()
+            }
+        }
+        Playback::Slices => {
+            let assignments = |e: &SamplerEdit| {
+                let mut keys = [None; 128];
+                for slice in e.map.slices() {
+                    keys[slice.key as usize] =
+                        Some((slice.id, e.map.range_for_key(slice.key).is_some()));
+                }
+                keys
+            };
+            let (before, after) = (assignments(old), assignments(new));
+            if before == after {
+                return 0;
+            }
+            notes
+                .filter(|n| before[n.key as usize] != after[n.key as usize])
+                .count()
+        }
+    }
+}
+
 impl Session {
     pub fn sampler_stamp(&self, channel: u32) -> Result<SamplerStamp, SessionError> {
         if self.project.channels[self.channel_index(channel)?].instrument != InstrumentKind::Sampler
@@ -87,32 +155,35 @@ impl Session {
         Ok(SamplerStamp {
             channel,
             identity: self.trim_identity(channel)?,
-            patterns: self
-                .project
-                .patterns
-                .iter()
-                .map(|p| (p.id, p.revision))
-                .collect(),
         })
     }
 
-    fn check_sampler(&self, stamp: &SamplerStamp, editing: bool) -> Result<&Channel, SessionError> {
+    fn check_sampler(&self, stamp: &SamplerStamp) -> Result<&Channel, SessionError> {
         self.same_project(stamp.identity.generation)?;
-        let row = &self.project.channels[self.channel_index(stamp.channel)?];
-        // Edits can reinterpret existing notes. A plain sound swap keeps
-        // every note, including ones recorded while the file decoded.
-        if self.trim_identity(stamp.channel)? != stamp.identity
-            || ((editing || row.sampler_edit.is_some())
-                && !self
-                    .project
-                    .patterns
-                    .iter()
-                    .map(|p| (p.id, p.revision))
-                    .eq(stamp.patterns.iter().copied()))
-        {
+        if self.trim_identity(stamp.channel)? != stamp.identity {
             return Err(stale());
         }
-        Ok(row)
+        Ok(&self.project.channels[self.channel_index(stamp.channel)?])
+    }
+
+    fn check_decision(
+        &self,
+        stamp: &SamplerStamp,
+        recipe: Option<&SamplerEdit>,
+        previewed: usize,
+        decision: SamplerDecision,
+    ) -> Result<Option<&Channel>, SessionError> {
+        let row = self.check_sampler(stamp)?;
+        if decision == SamplerDecision::Discard {
+            return Ok(None);
+        }
+        if affected(&self.project, row, recipe) != previewed {
+            return Err(invalid("The notes changed. Check the sound again."));
+        }
+        if previewed != 0 && decision != SamplerDecision::Confirm {
+            return Err(invalid("Confirm how existing notes will play first."));
+        }
+        Ok(Some(row))
     }
 
     pub fn plan_sampler_edit(
@@ -120,14 +191,7 @@ impl Session {
         stamp: &SamplerStamp,
         change: SamplerChange,
     ) -> Result<SamplerPlan, SessionError> {
-        let row = self.check_sampler(stamp, true)?;
-        let notes = || {
-            self.project
-                .patterns
-                .iter()
-                .flat_map(|p| &p.notes)
-                .filter(|n| n.channel == row.id)
-        };
+        let row = self.check_sampler(stamp)?;
         let mut mono = false;
         let (recipe, label) = if matches!(change, SamplerChange::Original) {
             (None, "Original")
@@ -166,7 +230,7 @@ impl Session {
             let label = match change {
                 SamplerChange::Recut { starts, mode } => {
                     let first = edit.map.slices().len() == 1 && starts.len() > 1;
-                    let used = notes()
+                    let used = channel_notes(&self.project, row.id)
                         .filter(|n| (60..=123).contains(&n.key))
                         .fold(0u64, |mask, n| mask | (1 << (n.key - 60)));
                     edit.map = edit.map.recut(&starts, used).map_err(bounds)?;
@@ -235,26 +299,7 @@ impl Session {
                 .map_err(|_| invalid("Check the sampler settings and One assignment."))?;
             (Some(edit), label)
         };
-        let old_mode = row.recipe().map_or(Playback::Whole, |e| e.mode);
-        let new_mode = recipe.as_ref().map_or(Playback::Whole, |e| e.mode);
-        let affected = if old_mode != new_mode || row.sampler_quarantined() {
-            notes().count()
-        } else if let (Playback::Slices, Some(old), Some(new)) = (old_mode, row.recipe(), &recipe) {
-            notes()
-                .filter(|n| {
-                    let assignment = |edit: &SamplerEdit| {
-                        edit.map
-                            .slices()
-                            .iter()
-                            .find(|s| s.key == n.key)
-                            .map(|s| s.id)
-                    };
-                    assignment(old) != assignment(new)
-                })
-                .count()
-        } else {
-            0
-        };
+        let affected = affected(&self.project, row, recipe.as_ref());
         Ok(SamplerPlan {
             stamp: stamp.clone(),
             recipe,
@@ -270,13 +315,11 @@ impl Session {
         decision: SamplerDecision,
         now: Instant,
     ) -> Result<ProjectView, SessionError> {
-        let row = self.check_sampler(&plan.stamp, true)?;
-        if decision == SamplerDecision::Discard {
+        let Some(row) =
+            self.check_decision(&plan.stamp, plan.recipe.as_ref(), plan.affected, decision)?
+        else {
             return Ok(self.view());
-        }
-        if plan.affected != 0 && decision != SamplerDecision::Confirm {
-            return Err(invalid("Confirm how existing notes will play first."));
-        }
+        };
         let next = plan.recipe.map(|edit| Box::new(edit.into()));
         if next == row.sampler_edit {
             return Ok(self.view());
@@ -334,14 +377,22 @@ impl Session {
         sample: Arc<SampleBuf>,
         now: Instant,
     ) -> Result<ProjectView, SessionError> {
-        let row = self.check_sampler(stamp, false)?;
+        let row = self.check_sampler(stamp)?;
         if row.sampler_edit.is_none()
             && self
                 .files
                 .get(&row.id)
                 .is_some_and(|old| old.bytes != file.bytes)
         {
-            return self.replace_sampler_sound(stamp, path, file, sample, now);
+            let plan = self.plan_sampler_replacement(stamp)?;
+            return self.replace_sampler_sound(
+                plan,
+                SamplerDecision::Apply,
+                path,
+                file,
+                sample,
+                now,
+            );
         }
         let [old, new] = SampleEdit::relink_sides(row, &file).map_err(relink_error)?;
         let before = self.sample_version(row, SampleAction::Relink, old);
@@ -350,16 +401,30 @@ impl Session {
         self.commit_sample(row.id, [before, after], now)
     }
 
+    pub fn plan_sampler_replacement(
+        &self,
+        stamp: &SamplerStamp,
+    ) -> Result<SamplerReplacement, SessionError> {
+        let row = self.check_sampler(stamp)?;
+        Ok(SamplerReplacement {
+            stamp: stamp.clone(),
+            affected: affected(&self.project, row, None),
+        })
+    }
+
     /// Explicit replacement clears sound-relative edits and markers in one step.
     pub fn replace_sampler_sound(
         &mut self,
-        stamp: &SamplerStamp,
+        plan: SamplerReplacement,
+        decision: SamplerDecision,
         path: &Path,
         file: crate::SampleFile,
         sample: Arc<SampleBuf>,
         now: Instant,
     ) -> Result<ProjectView, SessionError> {
-        let row = self.check_sampler(stamp, false)?;
+        let Some(row) = self.check_decision(&plan.stamp, None, plan.affected, decision)? else {
+            return Ok(self.view());
+        };
         let mut before = self.sample_version(row, SampleAction::Replace, SampleEdit::snapshot(row));
         let mut after = SampleVersion::new_source(
             row.id,
@@ -415,30 +480,7 @@ impl Session {
         let index = self.channel_index(id)?;
         let current = &self.project.channels[index];
         let instance = self.trim_identity(id)?.instance;
-        let base = |controller: &Controller| -> Result<[f32; sampler::SPEC.len()], SessionError> {
-            if controller.channel_instance(ChannelId(id)) != Some(instance) {
-                return Err(stale());
-            }
-            let row = controller
-                .state()
-                .channels
-                .iter()
-                .find(|c| c.id == ChannelId(id))
-                .ok_or_else(stale)?;
-            row.instrument.params().try_into().map_err(|_| stale())
-        };
-        let previous = base(&lock(&self.controller))?;
         let channel = &mut candidate.channels[index];
-        // An unrelated live gesture can be newer than the project. Preserve
-        // its base through the next paired trim, which sends every parameter.
-        for (i, saved) in sampler_values(current).into_iter().enumerate() {
-            if current.sampler_edit.is_some() && matches!(i, sampler::START | sampler::END) {
-                continue;
-            }
-            if previous[i] != saved {
-                channel.sampler.insert(PARAM_IDS[i].into(), previous[i]);
-            }
-        }
         for &(i, value) in &version.params {
             if let Some(value) = value {
                 channel.sampler.insert(PARAM_IDS[i].into(), value);
@@ -456,7 +498,6 @@ impl Session {
         let mut decoded = self.decoded.clone();
         let mut peaks = self.media_peaks.clone();
         media.install(&mut files, &mut decoded, &mut peaks);
-        self.admit_media(&self.files, &self.decoded)?;
         let bank = if channel.recipe().is_some() {
             Some(
                 crate::compile::prepare_bank(channel, media.decoded.as_ref(), &self.media_budget)
@@ -478,20 +519,27 @@ impl Session {
             }
             (SampleAction::Edit(_), Some(_)) => Publication::Edit,
         };
-        let mut values = sampler_values(channel);
-        if channel.sampler_edit.is_some() {
-            values[sampler::START] = 0.;
-            values[sampler::END] = 1.;
+        // A live drag is a preview, not part of this history step. Only
+        // publish the controls owned by this operation. When removing a bank,
+        // restore both legacy markers even if its displayed trim was identical.
+        let mut previous = sampler_values(current);
+        // Restoring silence uses Replace(None), which resets these markers
+        // even on Undo of a relink. Keep non-default positions for Redo.
+        if matches!(change, Publication::Replace(None)) {
+            for i in [sampler::START, sampler::END, sampler::LOOP_START] {
+                previous[i] = sampler::SPEC[i].2;
+            }
         }
-        let changes: Vec<_> = values
-            .iter()
+        let restore_trim = current.sampler_edit.is_some() && channel.sampler_edit.is_none();
+        let changes: Vec<_> = sampler_values(channel)
+            .into_iter()
             .enumerate()
-            .filter(|&(i, &v)| {
-                v != previous[i]
-                    || (matches!(change, Publication::Replace(_))
-                        && matches!(i, sampler::START | sampler::END | sampler::LOOP_START))
+            .filter(|&(i, value)| {
+                value != previous[i]
+                    || version.params.iter().any(|&(at, _)| at == i)
+                    || (restore_trim && matches!(i, sampler::START | sampler::END))
             })
-            .map(|(i, &v)| (i as u32, v))
+            .map(|(i, value)| (i as u32, value))
             .collect();
         self.admit_media(&files, &decoded)?;
         crate::validate_save(candidate, &files).map_err(SessionError::Save)?;
@@ -499,12 +547,7 @@ impl Session {
             validate(candidate).map_err(SessionError::InvalidValue)?;
         }
         self.prepare_song_with(candidate, &decoded)?;
-        let mut controller = lock(&self.controller);
-        if base(&controller)? != previous {
-            return Err(stale());
-        }
-        controller.publish_sampler(ChannelId(id), instance, change, bank, &changes)?;
-        drop(controller);
+        lock(&self.controller).publish_sampler(ChannelId(id), instance, change, bank, &changes)?;
         self.files = files;
         self.decoded = decoded;
         self.media_peaks = peaks;

@@ -338,9 +338,7 @@ impl Session {
         self.project = candidate;
         self.install_histories(histories);
         if let Some(id) = trim {
-            let source_changed = matches!(control, Control::Sample(_, sides)
-                if !matches!(sides[side].action, SampleAction::Edit(_)));
-            self.invalidate_trim(id, source_changed);
+            self.invalidate_trim(id, matches!(control, Control::Sample(..)));
         }
         Ok(())
     }

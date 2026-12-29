@@ -4321,5 +4321,7 @@ mod mixer;
 pub use media::{MediaIntent, MediaTarget};
 
 mod sampler_edit;
-pub use sampler_edit::{SamplerChange, SamplerDecision, SamplerPlan, SamplerStamp};
+pub use sampler_edit::{
+    SamplerChange, SamplerDecision, SamplerPlan, SamplerReplacement, SamplerStamp,
+};
 pub mod sampler_trim;
