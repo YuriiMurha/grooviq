@@ -898,18 +898,7 @@ fn a_geometry_mismatch_without_original_text_can_still_be_saved() {
     assert_eq!(manifest(&path)["channels"][0]["samplerEdit"], before);
 }
 
-#[test]
-fn embedded_invalid_values_are_repaired_once_without_changing_original_bytes_or_edits() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("nan.grooviq");
-    let (mut project, mut files) = fixture();
-    let mut plain = project.channels[0].clone();
-    plain.id = 3;
-    plain.name = "Plain".into();
-    plain.sampler_edit = None;
-    project.channels.push(plain);
-    project.next_id = 4;
-
+fn damaged_float_wav() -> SampleFile {
     let mut wav = b"RIFF".to_vec();
     wav.extend(1060u32.to_le_bytes());
     wav.extend(b"WAVEfmt \x10\0\0\0\x03\0\x01\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x20\0data");
@@ -924,10 +913,87 @@ fn embedded_invalid_values_are_repaired_once_without_changing_original_bytes_or_
             .to_le_bytes(),
         );
     }
-    let file = SampleFile {
+    SampleFile {
         name: "broken.wav".into(),
         bytes: Arc::new(wav),
-    };
+    }
+}
+
+#[test]
+fn a_damaged_playlist_only_clip_warns_once_and_preserves_song_export_and_original_bytes() {
+    use grooviq_project::{AudioAsset, Clip, ClipContent, PlayMode, PlaylistTrack, SampleRef};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("playlist.grooviq");
+    let file = damaged_float_wav();
+    let mut project = Project::new();
+    project.play_mode = PlayMode::Song;
+    project.next_id = 4;
+    project.arrangement.tracks.push(PlaylistTrack {
+        id: 1,
+        name: "Track".into(),
+        color: 0,
+        mute: false,
+    });
+    project.arrangement.audio_assets.push(AudioAsset {
+        id: 2,
+        sample: SampleRef {
+            path: file.name.clone().into(),
+            file: None,
+        },
+        source_rate: 48000,
+        source_frames: 256,
+        original_tempo: None,
+        original_key: None,
+    });
+    project.arrangement.clips.push(Clip {
+        id: 3,
+        track: 1,
+        name: "Loop".into(),
+        start_tick: 0,
+        muted: false,
+        content: ClipContent::Audio {
+            asset: 2,
+            source_start: 0,
+            source_end: 256,
+            gain: 1.,
+            reverse: false,
+            fade_in: 0,
+            fade_out: 0,
+        },
+    });
+    save(&project, &SampleFiles::from([(2, file.clone())]), &path).unwrap();
+    let loaded = load(&path).unwrap();
+    let decoded = decode_samples(&loaded);
+    let (c, _p) = engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let mut session = Session::new(Arc::new(Mutex::new(c)));
+    let report = session.open(&path, loaded, decoded).unwrap();
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    assert!(report.warnings[0].contains(&file.name));
+    assert_eq!(session.project().play_mode, PlayMode::Song);
+    let export = session.checked_export_state().unwrap();
+    assert_eq!(export.playback_mode, grooviq_engine::PlaybackMode::Song);
+    assert!(!export.song.audio.is_empty());
+    let pcm = session.sample(2).unwrap();
+    assert_eq!((pcm.l[22], pcm.l[23], pcm.l[128]), (0.25, 0., 0.));
+    session.save(None, dir.path()).unwrap();
+    assert_eq!(load(&path).unwrap().samples[&2].bytes, file.bytes);
+}
+
+#[test]
+fn embedded_invalid_values_are_repaired_once_without_changing_original_bytes_or_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nan.grooviq");
+    let (mut project, mut files) = fixture();
+    let mut plain = project.channels[0].clone();
+    plain.id = 3;
+    plain.name = "Plain".into();
+    plain.sampler_edit = None;
+    project.channels.push(plain);
+    project.next_id = 4;
+
+    let file = damaged_float_wav();
     let edit = SamplerEdit::new(&file, 48000, 256).unwrap();
     let text = serde_json::to_string(&edit).unwrap();
     project.channels[0].sampler_edit = Some(Box::new(edit.into()));
