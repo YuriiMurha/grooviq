@@ -71,6 +71,7 @@ no rerun: the new head has its own run.
 - Run `make check-changed` once before review; `ARGS=--plan` shows what it will run and why.
   `make check` runs everything CI runs.
 - A failed, skipped or interrupted check is not a pass.
+- Before reusing a Cargo target directory across worktrees, touch all workspace Rust sources and Cargo manifests. Cargo can reuse stale builds when file timestamps match.
 - Golden refs change only on purpose: `make golden-update`, and say why in the PR.
 - Write tests for real-time safety, determinism and golden renders, data writes and file formats,
   crash safety, security boundaries, and bugs that already happened.

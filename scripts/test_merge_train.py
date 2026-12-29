@@ -412,13 +412,49 @@ class MacRebuildTests(unittest.TestCase):
             raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 409")
 
         github.api = api
-        self.assertIn("Pushed batch", self.tick())
+        output = self.tick()
+        self.assertIn("Pushed batch", output)
+        self.assertIn("HTTP 409", output)
         self.assertEqual(events, [("GET", "actions/runs/44"), ("GET", "git/ref/heads/merge-train/batch"),
                                   ("POST", "actions/runs/44/force-cancel")])
         [(new, old)] = self.git.writes
         self.assertEqual(old, ACTIVE)
         self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": new, "count": 1})
         self.assertFalse(self.repo.rejected or self.repo.merged)
+
+    def test_force_cancel_rechecks_stop_and_time_after_the_push(self):
+        github = GitHub()
+        github.api = Mock(return_value={})
+        self.repo.cancel_replaced_batch = github.cancel_replaced_batch
+        publish = self.git.publish
+        for case in ("deadline", "STOP"):
+            with self.subTest(case=case):
+                self.mac.save(ACTIVE, 0)
+                self.mac.deadline = self.now + 600
+
+                def interrupt(new, old):
+                    publish(new, old)
+                    if case == "deadline":
+                        self.mac.deadline = self.now + 99
+                    else:
+                        (self.root / ".grooviq-train").mkdir()
+                        (self.root / ".grooviq-train/STOP").touch()
+
+                self.git.publish = interrupt
+                self.assertIn("Pushed batch", self.tick())
+                github.api.assert_not_called()
+                self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": self.git.writes[-1][0], "count": 1})
+
+    def test_bad_force_cancel_response_cannot_undo_publication_or_stop_the_tick(self):
+        github = GitHub()
+        self.repo.cancel_replaced_batch = github.cancel_replaced_batch
+        for reply in (json.JSONDecodeError("bad response", "{", 0), []):
+            with self.subTest(reply=reply):
+                self.mac.save(ACTIVE, 0)
+                github.api = Mock(side_effect=[reply])
+                self.assertIn("Pushed batch", self.tick())
+                github.api.assert_called_once_with("actions/runs/44")
+                self.assertEqual(json.loads(self.mac.path.read_text()), {"sha": self.git.writes[-1][0], "count": 1})
 
     def test_only_a_required_batch_arms_the_budget(self):
         self.repo.mac_rebuilds = Mock()
