@@ -30,6 +30,14 @@ pub enum FaderMove {
     Pan(Option<f32>),
 }
 
+/// Temporary engine pressure leaves the edit and the preview untouched.
+/// The caller may retry after giving back the session lock.
+#[derive(Debug)]
+pub enum FaderRelease {
+    Complete(MixerAck),
+    NotYet(grooviq_engine::ControlError),
+}
+
 pub(crate) fn valid_fader(level: Level, pan: f32) -> bool {
     let (min, max) = crate::mixer::LEVEL_DB;
     !matches!(level, Level::Db(db) if !(db > min && db <= max)) && (-1.0..=1.0).contains(&pan)

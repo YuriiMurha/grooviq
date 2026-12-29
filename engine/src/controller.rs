@@ -265,6 +265,12 @@ impl Controller {
         crate::mixer::clock::LiveClock::prepare(&mut self.mixer_memory)
     }
 
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn hold_mixer_headroom(&self) -> impl Drop + use<> {
+        self.mixer_memory.hold_headroom()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_mixer_memory_limit(&mut self, limit: u64) {
         self.mixer_memory.set_limit(limit);

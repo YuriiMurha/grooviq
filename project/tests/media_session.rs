@@ -1394,3 +1394,69 @@ fn replacing_a_sampler_keeps_both_versions_charged_until_the_inverse_leaves_hist
     assert_eq!(budget.used(), both - first_bytes);
     assert!(Arc::ptr_eq(&session.sample(id).unwrap(), &next));
 }
+
+#[test]
+fn a_direct_master_hold_survives_rename_audio_import_and_channel_removal() {
+    use grooviq_project::{
+        mixer::{Level, MASTER},
+        mixer_edit::FaderMove,
+        session::Edit,
+    };
+    let (mut s, assets, mut p, c) = rig(1 << 22);
+    let mut project = s.project().clone();
+    let channel = project.take_id().unwrap();
+    project.channels.push(
+        serde_json::from_value(serde_json::json!({
+            "id": channel, "name": "Loaded", "instrument": "synth"
+        }))
+        .unwrap(),
+    );
+    let loaded = Loaded {
+        project,
+        samples: Default::default(),
+        warnings: vec![],
+    };
+    let decoded = decode_samples(&loaded);
+    s.open("legacy.grooviq".as_ref(), loaded, decoded).unwrap();
+    let now = Instant::now();
+    let generation = s.generation();
+    let track = s.project().arrangement.tracks[0].id;
+    assert_eq!(
+        c.lock().unwrap().state().mix,
+        e::mixer::MixSetup::LegacyDirect
+    );
+    s.fader_live(generation, MASTER, FaderMove::Level(Some(Level::Db(-9.))))
+        .unwrap();
+    let heard = || {
+        let c = c.lock().unwrap();
+        let e::mixer::MixSetup::Controlled { mix, .. } = &c.state().mix else {
+            panic!("lost routing")
+        };
+        *mix.gains
+            .iter()
+            .find(|g| g.track == e::mixer::MASTER)
+            .unwrap()
+    };
+    let held = heard();
+    assert!(held.left > 0. && held.left < 0.4);
+    s.edit_arrangement(
+        generation,
+        s.arrangement_view().revision,
+        vec![ArrangementEdit::SetTrack {
+            track,
+            name: "Renamed".into(),
+            color: 0,
+            mute: false,
+        }],
+        now,
+    )
+    .unwrap();
+    assert_eq!(heard(), held);
+    let (intent, prepared) = prepare(&mut s, &assets, import(track), file(4800));
+    s.publish_media(&intent, prepared, now).unwrap();
+    assert_eq!(heard(), held);
+    s.apply(Edit::RemoveChannel { channel }, now).unwrap();
+    assert_eq!(heard(), held);
+    p.process(&mut [0.; 1024], 2);
+    assert!(c.lock().unwrap().check_health().is_empty());
+}

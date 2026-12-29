@@ -2,7 +2,9 @@ use super::*;
 use crate::compile::channel_setups;
 use crate::mixer::{Level, Mode, Track};
 use crate::mixer_compile::{compile_live, track_gain};
-use crate::mixer_edit::{FaderMove, IdRef, MixerAck, MixerEdit, MixerView, valid_fader};
+use crate::mixer_edit::{
+    FaderMove, FaderRelease, IdRef, MixerAck, MixerEdit, MixerView, valid_fader,
+};
 use grooviq_engine::mixer::MixSetup;
 use grooviq_engine::{SongData, SourceEdit};
 
@@ -122,10 +124,10 @@ impl Session {
                 let level_changed = *level != track.level;
                 let pan_changed = *pan != track.pan;
                 if level_changed || !pan_changed {
-                    held.level = Field::Idle;
+                    held.level = None;
                 }
                 if pan_changed || !level_changed {
-                    held.pan = Field::Idle;
+                    held.pan = None;
                 }
             }
         }
@@ -135,7 +137,7 @@ impl Session {
             Ok(ack) if !ack.changed => {
                 for id in previous.into_keys() {
                     let held = self.live_faders[&id];
-                    self.restore_fader(id, held)?;
+                    let _ = self.restore_fader(id, held);
                 }
             }
             Ok(_) => {}
@@ -193,46 +195,39 @@ impl Session {
     }
 }
 
-/// A released value stays audible until its edit is admitted. A newer
-/// gesture on that field supersedes it without disturbing its sibling.
-#[derive(Clone, Copy, Default)]
-enum Field<T> {
-    #[default]
-    Idle,
-    Held(T),
-    Released(T, Instant),
-}
-
-impl<T> Field<T> {
-    fn value(self, stored: T) -> T {
-        match self {
-            Self::Idle => stored,
-            Self::Held(v) | Self::Released(v, _) => v,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Default)]
 pub(super) struct LiveFader {
-    level: Field<Level>,
-    pan: Field<f32>,
+    level: Option<Level>,
+    pan: Option<f32>,
     retry: bool,
 }
 
 impl LiveFader {
     fn active(self) -> bool {
-        !matches!((self.level, self.pan), (Field::Idle, Field::Idle))
+        self.level.is_some() || self.pan.is_some()
     }
 
     fn target(self, track: &Track) -> (Level, f32) {
-        (self.level.value(track.level), self.pan.value(track.pan))
+        (
+            self.level.unwrap_or(track.level),
+            self.pan.unwrap_or(track.pan),
+        )
     }
 
     fn change(&mut self, movement: FaderMove) {
         match movement {
-            FaderMove::Level(value) => self.level = value.map_or(Field::Idle, Field::Held),
-            FaderMove::Pan(value) => self.pan = value.map_or(Field::Idle, Field::Held),
+            FaderMove::Level(value) => self.level = value,
+            FaderMove::Pan(value) => self.pan = value,
         }
+    }
+
+    fn end_if_matching(&mut self, movement: FaderMove) -> bool {
+        match movement {
+            FaderMove::Level(Some(value)) if self.level == Some(value) => self.level = None,
+            FaderMove::Pan(Some(value)) if self.pan == Some(value) => self.pan = None,
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -321,19 +316,10 @@ impl Session {
         self.send_fader(id, held)
     }
 
-    /// The page that owned these gestures is gone. Keep accepted releases
-    /// waiting for engine admission, and retry restores on the ordinary poll.
     pub fn cancel_fader_previews(&mut self) {
         let ids: Vec<_> = self.live_faders.keys().copied().collect();
         for id in ids {
-            let mut held = self.live_faders[&id];
-            if matches!(held.level, Field::Held(_)) {
-                held.level = Field::Idle;
-            }
-            if matches!(held.pan, Field::Held(_)) {
-                held.pan = Field::Idle;
-            }
-            let _ = self.restore_fader(id, held);
+            let _ = self.restore_fader(id, LiveFader::default());
         }
     }
 
@@ -341,98 +327,69 @@ impl Session {
         let retry: Vec<_> = self
             .live_faders
             .iter()
-            .filter(|(_, h)| {
-                h.retry
-                    || matches!(h.level, Field::Released(..))
-                    || matches!(h.pan, Field::Released(..))
-            })
+            .filter(|(_, h)| h.retry)
             .map(|(&id, &h)| (id, h))
             .collect();
         for (id, held) in retry {
-            if let Field::Released(level, now) = held.level {
-                let _ = self.release_fader(self.generation, id, FaderMove::Level(Some(level)), now);
-            }
-            if let Field::Released(pan, now) = held.pan {
-                let _ = self.release_fader(self.generation, id, FaderMove::Pan(Some(pan)), now);
-            }
-            // Either successful edit already published all outstanding moves.
-            if let Some(&current) = self.live_faders.get(&id)
-                && current.retry
-            {
-                let _ = self.send_fader(id, current);
-            }
+            let _ = self.send_fader(id, held);
         }
     }
 
-    /// The release is the latest edit, independent of the revision at pointer-down.
-    /// Use the stored sibling for history and keep any sibling preview live.
-    /// On temporary pressure the acknowledgement describes the unchanged
-    /// project. The ordinary poll commits the release once the engine accepts it.
+    /// The deadline belongs to the command. Do not cancel a newer preview.
+    pub fn expire_fader_release(&mut self, generation: u64, id: u32, movement: FaderMove) {
+        if self.generation == generation
+            && let Some(mut held) = self.live_faders.get(&id).copied()
+            && held.end_if_matching(movement)
+        {
+            let _ = self.restore_fader(id, held);
+        }
+    }
+
     pub fn release_fader(
         &mut self,
         generation: u64,
         id: u32,
         movement: FaderMove,
         now: Instant,
-    ) -> Result<MixerAck, SessionError> {
+    ) -> Result<FaderRelease, SessionError> {
         self.same_project(generation)?;
         let track = self.fader_track(id)?;
+        let (level, pan) = match movement {
+            FaderMove::Level(Some(value)) => (value, track.pan),
+            FaderMove::Pan(Some(value)) => (track.level, value),
+            _ => return Err(SessionError::InvalidValue("Missing fader value".into())),
+        };
+        // Build history from stored values. A newer preview, including on
+        // this same field, still overlays the candidate during publication.
         let previous = self.live_faders.get(&id).copied();
         let mut held = previous.unwrap_or_default();
-        let mut owed = held;
-        let values = match movement {
-            FaderMove::Level(value) => {
-                held.level = Field::Idle;
-                value.map(|level| {
-                    owed.level = Field::Released(level, now);
-                    (level, track.pan)
-                })
-            }
-            FaderMove::Pan(value) => {
-                held.pan = Field::Idle;
-                value.map(|pan| {
-                    owed.pan = Field::Released(pan, now);
-                    (track.level, pan)
-                })
-            }
-        };
-        owed.retry |= previous.is_none_or(|old| old.target(track) != owed.target(track));
-        if previous.is_some() {
+        let ending = held.end_if_matching(movement);
+        if ending {
             self.live_faders.insert(id, held);
         }
-        let result = match values {
-            None => Err(SessionError::InvalidValue("Missing fader value".into())),
-            Some((level, pan)) => self.apply_mixer(
-                generation,
-                self.arrangement_revision,
-                vec![MixerEdit::SetFader {
-                    track: IdRef::Id(id),
-                    level,
-                    pan,
-                }],
-                now,
-            ),
-        };
-        match &result {
-            Ok(ack) if ack.changed => {}
-            Err(SessionError::Engine(error)) if temporary(error) => {
-                self.live_faders.insert(id, owed);
-                return Ok(MixerAck {
-                    state: self.mixer_view(),
-                    created_ids: Vec::new(),
-                    changed: false,
-                });
-            }
-            _ if previous.is_some() => {
-                // A failed restore must not replace the original refusal or
-                // leave an inactive hold behind. send_fader retains queued retries.
-                let restore = self.restore_fader(id, held);
-                if result.is_ok() {
-                    restore?;
+        let result = self.apply_mixer(
+            generation,
+            self.arrangement_revision,
+            vec![MixerEdit::SetFader {
+                track: IdRef::Id(id),
+                level,
+                pan,
+            }],
+            now,
+        );
+        match result {
+            Err(SessionError::Engine(error)) if temporary(&error) => {
+                if let Some(old) = previous {
+                    self.live_faders.insert(id, old);
                 }
+                Ok(FaderRelease::NotYet(error))
             }
-            _ => {}
+            result => {
+                if ending && !matches!(&result, Ok(ack) if ack.changed) {
+                    let _ = self.restore_fader(id, held);
+                }
+                result.map(FaderRelease::Complete)
+            }
         }
-        result
     }
 }
