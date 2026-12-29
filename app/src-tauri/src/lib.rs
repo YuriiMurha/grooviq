@@ -540,23 +540,20 @@ pub fn run() {
         }
     });
     let app = builder
-        .on_page_load(|webview, _| {
-            // Finish also catches a move from the outgoing page that was
-            // still waiting for the session lock when navigation began.
-            if webview.label() == "main"
-                && let Some(audio) = webview.try_state::<Audio>()
-            {
-                lock(&audio.session).cancel_live_previews();
+        // Tauri keeps only the last hook set here, so every page-load step belongs in this one.
+        .on_page_load(|webview, load| {
+            if let Some(audio) = webview.try_state::<Audio>() {
+                if matches!(load.event(), tauri::webview::PageLoadEvent::Started) {
+                    audio.exit.page_started(webview.label());
+                }
+                // Finish also catches a move from the outgoing page that was
+                // still waiting for the session lock when navigation began.
+                if webview.label() == "main" {
+                    lock(&audio.session).cancel_live_previews();
+                }
             }
         })
         .plugin(tauri_plugin_dialog::init())
-        .on_page_load(|view, load| {
-            if matches!(load.event(), tauri::webview::PageLoadEvent::Started)
-                && let Some(audio) = view.try_state::<Audio>()
-            {
-                audio.exit.page_started(view.label());
-            }
-        })
         .setup(move |app| {
             #[cfg(all(feature = "qa-driver", target_os = "macos"))]
             if qa_endpoint.is_some() {

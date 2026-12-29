@@ -94,6 +94,11 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
+    #[test]
+    fn page_load_steps_share_one_builder_hook() {
+        assert_eq!(include_str!("lib.rs").matches(".on_page_load(").count(), 1);
+    }
+
     fn session(dirty: bool) -> Mutex<Session> {
         let (controller, _processor) = engine(EngineConfig {
             sample_rate: 48_000.0,
