@@ -199,6 +199,44 @@ test("the Open picker holds a ready sound until Cancel or a different project", 
   }
 });
 
+test("an empty step opens Sounds and Enter adds just the channel", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 900, height: 560 });
+  const empty = app.getByRole("button", { name: "Open Sounds at step 4", exact: true });
+  await empty.click();
+  await expect(app.getByRole("button", { name: "Add folder" })).toBeFocused();
+  await openLibrary(app);
+  await app.keyboard.press("Escape");
+  await empty.press("Enter");
+  await expect(app.getByRole("textbox", { name: "Search sounds" })).toBeFocused();
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+  await startBell(app);
+  await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Bell"]);
+  await expect(app.getByRole("listbox")).toBeFocused();
+  expect(await mock.calls("project_edit")).toEqual([]);
+});
+
+test("putting a waiting sound back leaves the rack and Playlist in place", async ({ app, mock }) => {
+  await openLibrary(app);
+  const empty = app.getByRole("button", { name: "Open Sounds at step 4", exact: true });
+  await empty.click();
+  await expect(app.getByRole("textbox", { name: "Search sounds" })).toBeFocused();
+  const cell = await empty.boundingBox();
+  const playlist = app.locator(".playlist");
+  const before = await playlist.boundingBox();
+  await app.getByRole("option", { name: /Bell/ }).click();
+  const putBack = app.getByRole("button", { name: "Put Bell back" });
+  await expect(putBack).toBeVisible();
+  expect(await app.getByRole("button", { name: "Add Bell at step 4", exact: true }).boundingBox()).toEqual(cell);
+  expect(await playlist.boundingBox()).toEqual(before);
+  await putBack.press("Enter");
+  await expect(app.getByRole("button", { name: "+ Add channel" })).toBeFocused();
+  await expect(app.getByRole("option", { selected: true })).toHaveCount(0);
+  expect(await empty.boundingBox()).toEqual(cell);
+  expect(await playlist.boundingBox()).toEqual(before);
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+  expect(await mock.calls("project_edit")).toEqual([]);
+});
+
 test("a held drag owns placement until release or a rescan", async ({ app, mock }) => {
   await app.clock.install();
   await openLibrary(app);

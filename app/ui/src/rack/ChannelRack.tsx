@@ -253,6 +253,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
     if (names && names.length > 0) names[Math.min(index, names.length - 1)].focus();
   };
 
+  const add = <AddChannelMenu onSample={addSamples} onSynth={addSynth} />;
   return (
     <section
       className={`rack${dropping ? " drop-over" : ""}`}
@@ -268,15 +269,15 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
         <h2>Channel rack</h2>
         <PatternLength key={`${view.generation}:${pattern.id}`} steps={pattern.steps} onCommit={(steps, origin) => void apply({ kind: "setPatternLength", steps }, undefined, origin)} />
         <div className="rack-note-tools" hidden={!editor} ref={setToolbar} />
-        {editor && instrument && <>
+        {editor && instrument &&
           <button type="button" className="roll-tool expand-notes" aria-pressed={!editor.range} {...noteCapture}
             aria-label="Maximize notes" aria-controls={editorId}
             data-hint={editor.range ? "Give the notes all available space." : "Restore the previous height and Playlist."}
             onClick={() => onExpand?.(instrument.id)}>
             <Icon name={editor.range ? "maximize-2" : "minimize-2"} />
           </button>
-          <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
-        </>}
+        }
+        <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
       </header>
       {channels.length > 0 && (
         <div className="rack-body">
@@ -336,14 +337,12 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
           )}
         </div>
       )}
-      {sounds && editor?.footer === 0
-        ? <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />
-        : editor?.footer !== 0 && <footer className="rack-foot">
-        <AddChannelMenu onSample={addSamples} onSynth={addSynth} />
-        <span className="rack-drop">{EMPTY_RACK}</span>
-        {!editor && <Swing key={`${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />}
-        {sounds && <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />}
-      </footer>}
+      {editor?.footer === 0
+        ? sounds && <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view} />
+        : <footer className="rack-foot">
+          {sounds ? <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view}>{add}</WaitingRow>
+            : <>{add}<span className="rack-drop">{EMPTY_RACK}</span></>}
+        </footer>}
       {removing && (
         <ConfirmDialog
           title={`Remove ${removing.name}?`}

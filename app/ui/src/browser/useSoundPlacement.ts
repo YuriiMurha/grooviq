@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PlacementReply, PlacementRequest } from "../api/generated/contract";
 import { invokeCommand } from "../api/ipc";
 import { arrangementView } from "../api/arrangement";
@@ -165,6 +165,7 @@ function bind(
 }
 
 export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
+  const focusBrowser = useRef<() => void>(null);
   const [waiting, setWaiting] = useState<Sound | null>(null);
   const [reveal, setReveal] = useState<number>();
   const [binding] = useState(() => bind({ session, playlist }, setWaiting, setReveal));
@@ -189,7 +190,7 @@ export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
     return () => { binding.drag.cancel(); unregister(); retiring(); replaced(); failed(); };
   }, [binding]);
   return useMemo(() => ({
-    model: binding.model, waiting, reveal, preview: binding.preview,
+    model: binding.model, waiting, reveal, preview: binding.preview, focusBrowser,
     startDrag: binding.drag.start, cancelDrag: binding.drag.cancel, notices: binding.notices, unsettled: binding.work.unsettled,
   }), [binding, waiting, reveal]);
 }

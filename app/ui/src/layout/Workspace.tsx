@@ -336,7 +336,7 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
               <Icon name="sliders-vertical" /><span>Mixer</span>
             </button>
           </div>, panelControls)}
-        <SoundBrowser model={sounds.model} narrow={isCompactWindow(size?.width ?? window.innerWidth)} startDrag={sounds.startDrag}
+        <SoundBrowser model={sounds.model} focusRef={sounds.focusBrowser} narrow={isCompactWindow(size?.width ?? window.innerWidth)} startDrag={sounds.startDrag}
           cancelDrag={sounds.cancelDrag} closeRow={editing ? () => dispatch({ type: "rack" }) : undefined} />
         <div ref={area} className="pattern-workspace-content">
           <ProjectContext.Provider value={editor}>
