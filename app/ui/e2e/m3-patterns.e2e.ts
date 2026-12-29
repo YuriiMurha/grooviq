@@ -1,4 +1,4 @@
-import { test, expect, project, soundsFor, clickCell } from "./fixture";
+import { test, expect, project, soundsFor, gridCells, clickCell } from "./fixture";
 import { choosePickerOption, confirmPickerWithArrows, pickerButton } from "./listPickerHelpers";
 import type { PatternsView, PatternReply } from "../src/api/patterns";
 import type { Page } from "@playwright/test";
@@ -210,7 +210,8 @@ test("a step held across selection is refused without clearing the new pattern",
   const canvas = app.getByLabel("Step grid");
   const box = await canvas.boundingBox();
   expect(box).not.toBeNull();
-  await app.mouse.move(box!.x + 18, box!.y + 18);
+  const firstCell = (await gridCells(app))(0, 0);
+  await app.mouse.move(box!.x + firstCell.x, box!.y + firstCell.y);
   await app.mouse.down();
   const selected = await edit(app, created.state, { kind: "select", pattern: b });
   await app.mouse.up();

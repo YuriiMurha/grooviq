@@ -13,18 +13,19 @@ import { HintBar } from "../hint/HintBar";
 import type { LiveFrame } from "../live/decode";
 import { Session } from "../test/Session";
 import { publishPlaybackStart } from "../ui/signals";
-import { CELL, EDGE, FLAG_FOCUS, FLAG_SILENT, GAP, STRIDE, type GridLayout } from "./gridModel";
+import { FLAG_FOCUS, FLAG_SILENT, STRIDE, type GridLayout } from "./gridModel";
 import type { GridRenderer, Palette } from "./palette";
 import { StepGrid } from "./StepGrid";
 
-const PITCH = CELL + GAP;
+import { EDGE, rackLayout } from "./rackLayout";
+const PITCH = 34, GAP = 5, CELL = PITCH - GAP;
 const LEFT = 10;
 const TOP = 20;
 
 /** Where the middle of a cell is, in client pixels. */
 const at = (row: number, step: number) => ({
   clientX: LEFT + EDGE + step * PITCH + CELL / 2,
-  clientY: TOP + EDGE + row * PITCH + CELL / 2,
+  clientY: TOP + EDGE + row * 40 + 20,
 });
 
 interface Draw {
@@ -55,9 +56,9 @@ function recorder() {
 
 /** The velocity a draw shows for a cell (-1 when empty), and its flags. */
 const velocityIn = (d: Draw, row: number, step: number) =>
-  d.instances[(row * d.layout.steps + step) * STRIDE + 5];
+  d.instances[(row * d.layout.steps.length + step) * STRIDE + 5];
 const flagsIn = (d: Draw, row: number, step: number) =>
-  d.instances[(row * d.layout.steps + step) * STRIDE + 6];
+  d.instances[(row * d.layout.steps.length + step) * STRIDE + 6];
 
 // Animation frames run only when a test asks.
 let frames: FrameRequestCallback[] = [];
@@ -91,6 +92,8 @@ function setup(
       <Session onError={(m) => errors.push(m)}>
         {(v) => (
           <StepGrid
+            layout={rackLayout({ rowCount: v.channels.length, steps: v.pattern.steps, rowSize: "full",
+              openRow: null, openHeight: 0, compact: false, availableWidth: v.pattern.steps * PITCH - GAP })}
             channels={v.channels}
             pattern={v.pattern}
             bpm={v.bpm}
@@ -162,9 +165,9 @@ beforeEach(() => {
     x: LEFT,
     y: TOP,
     width: 16 * PITCH - GAP,
-    height: 2 * PITCH - GAP,
+    height: 2 * 40,
     right: LEFT + 16 * PITCH - GAP,
-    bottom: TOP + 2 * PITCH - GAP,
+    bottom: TOP + 2 * 40,
     toJSON: () => ({}),
   });
 });
@@ -195,7 +198,7 @@ describe("StepGrid", () => {
     const canvas = (await grid()) as HTMLCanvasElement;
     // The grid, and an edge around it for the rings and the shadow.
     const width = 16 * PITCH - GAP + 2 * EDGE;
-    const height = 2 * PITCH - GAP + 2 * EDGE;
+    const height = 2 * 40 + 2 * EDGE;
     expect(canvas.style.width).toBe(`${width}px`);
     expect(canvas.style.height).toBe(`${height}px`);
     expect(canvas.width).toBe(width * 2);

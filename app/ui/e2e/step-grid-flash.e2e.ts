@@ -2,7 +2,7 @@
 // and repainting just the columns it touches leaves the same pixels as repainting the whole grid.
 // And when a hit flashes: only while it is heard.
 import type { Page } from "@playwright/test";
-import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
+import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
 import { choosePickerOption } from "./listPickerHelpers";
 import { nextFrame } from "./rollHelpers";
 
@@ -45,7 +45,8 @@ const fullRepaintChanges = (page: Page) => grid(page).evaluate(async (canvas: HT
   copy.height = canvas.height;
   const context = copy.getContext("2d", { willReadFrequently: true });
   if (!context) throw new Error("no 2D context");
-  const rows = [18, 36.5, 52, 70.5, 86].map((y) => Math.floor(y * canvas.height / canvas.clientHeight));
+  const pitch = (canvas.clientHeight - 8) / 3;
+  const rows = [0.5, 1, 1.5, 2, 2.5].map(row => Math.floor((4 + row * pitch) * canvas.height / canvas.clientHeight));
   const read = () => {
     context.fillRect(0, 0, copy.width, copy.height);
     context.drawImage(canvas, 0, 0);
@@ -116,6 +117,7 @@ for (const backend of ["webgl2", "canvas2d"] as const) {
       await mock.eval("(m) => { m.pauseLive(true); m.state.transport.playing = true; }");
       /** Which rows of step 14 are lighter than elsewhere: the two hits, and the roll row's well. */
       const lighter = async () => {
+        const cellPoint = await gridCells(app);
         const pixels = await pixelsAt(app, grid(app), [0, 2, 1].flatMap((row) => [cellPoint(row, 13), cellPoint(row, row === 1 ? 8 : 4)]));
         const [kick, snare, column] = [0, 2, 4].map((i) => colourDistance(pixels[i], pixels[i + 1]) > 20);
         return { kick, snare, column };

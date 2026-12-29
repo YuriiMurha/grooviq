@@ -1,5 +1,7 @@
 import type { PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { isCompactWindow } from "../layout/compactWindow";
 import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
 import { channelAdd, channelDuplicate, errorText, projectView, type ChannelView, type ProjectView } from "../api/project";
@@ -12,7 +14,7 @@ import { AddChannelMenu } from "./AddChannelMenu";
 import { pickSounds } from "./audioFiles";
 import { ChannelRow } from "./ChannelRow";
 import { useFileDrop } from "./fileDrop";
-import { CELL, EDGE, GAP } from "./gridModel";
+import { EDGE, rackLayout } from "./rackLayout";
 import type { GridRenderer } from "./palette";
 import { StepGrid } from "./StepGrid";
 
@@ -133,6 +135,32 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
   const dropFiles = useCallback((paths: string[]) => void addFiles(paths, stamp()), [addFiles, stamp]);
   useFileDrop(dropFiles, setDropping);
 
+  const grid = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, compact: false });
+  const hasRows = Boolean(view?.channels.length);
+  useLayoutEffect(() => {
+    const element = grid.current;
+    if (!element) return;
+    const measure = (beforePaint: boolean) => {
+      const width = Math.max(0, element.clientWidth - 2 * EDGE);
+      const compact = isCompactWindow(window.innerWidth);
+      const update = () => setSize(old => old.width === width && old.compact === compact ? old : { width, compact });
+      if (beforePaint) flushSync(update);
+      else update();
+    };
+    measure(false);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => measure(true));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [hasRows]);
+  const rowCount = view?.channels.length ?? 0;
+  const steps = view?.pattern.steps ?? 0;
+  const layout = useMemo(() => rackLayout({
+    rowCount, steps, rowSize: "full", compact: size.compact,
+    openRow: null, openHeight: 0, availableWidth: size.width,
+  }), [rowCount, steps, size]);
+
   if (!view) return null;
   const { channels, pattern } = view;
 
@@ -186,7 +214,6 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
     <section
       className={`rack${dropping ? " drop-over" : ""}`}
       aria-label="Channel rack"
-      style={{ "--cell": `${CELL}px`, "--gap": `${GAP}px` } as CSSProperties}
     >
       <header className="rack-head">
         <h2>Channel rack</h2>
@@ -197,9 +224,11 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
       </header>
       {channels.length > 0 && (
         <div className="rack-body">
-          <div className="rack-rows" ref={rowsRef}>
-            {channels.map((ch) => (
+          <div className="rack-rows" ref={rowsRef} style={{ height: layout.height }}>
+            {channels.map((ch, index) => (
               <ChannelRow
+                height={layout.rows[index].height}
+                after={layout.open?.row === index ? layout.open.height : 0}
                 key={ch.id}
                 channel={ch}
                 onMix={(change) => mix(ch, change)}
@@ -211,8 +240,10 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
               />
             ))}
           </div>
-          <div className="rack-grid" style={{ margin: -EDGE }}>
+          <div className="rack-grid" ref={grid} style={{ margin: -EDGE, flex: 1 }}>
             <StepGrid
+              layout={layout}
+              scroller={grid}
               channels={channels}
               pattern={pattern}
               bpm={view.bpm}

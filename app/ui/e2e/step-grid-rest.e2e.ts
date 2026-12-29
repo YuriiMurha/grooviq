@@ -1,9 +1,10 @@
 import type { Page } from "@playwright/test";
-import { cellPoint, clickCell, colourDistance, expect, grid, project, soundsFor, test } from "./fixture";
+import { gridCells, clickCell, colourDistance, expect, grid, project, soundsFor, test } from "./fixture";
 
 type GridProbe = {
   draws: number;
   frames: number;
+  firstRequest?: string;
   waitFrames: (count: number) => Promise<void>;
   countPageCallbacks: () => Promise<number>;
   pixels: (points: { x: number; y: number }[]) => number[][];
@@ -32,6 +33,7 @@ test.beforeEach(async ({ page }) => {
       },
       async countPageCallbacks() {
         const counts = new Map<number, number>();
+        probe.firstRequest = undefined;
         pageCallbacks = counts;
         try {
           let total = 0;
@@ -60,16 +62,19 @@ test.beforeEach(async ({ page }) => {
       },
     };
     window.stepGridProbe = probe;
-    window.requestAnimationFrame = (callback) => requestFrame((time) => {
-      if (pageCallbacks) pageCallbacks.set(time, (pageCallbacks.get(time) ?? 0) + 1);
-      running = callback;
-      try {
-        callback(time);
-      } finally {
-        if (callbacks.has(callback)) probe.frames++;
-        running = undefined;
-      }
-    });
+    window.requestAnimationFrame = callback => {
+      if (pageCallbacks) probe.firstRequest ??= new Error("First frame requested at rest").stack;
+      return requestFrame(time => {
+        if (pageCallbacks) pageCallbacks.set(time, (pageCallbacks.get(time) ?? 0) + 1);
+        running = callback;
+        try {
+          callback(time);
+        } finally {
+          if (callbacks.has(callback)) probe.frames++;
+          running = undefined;
+        }
+      });
+    };
 
     // Exercise the real 2D fallback so each grid draw has one observable clearRect call.
     const getContext = HTMLCanvasElement.prototype.getContext;
@@ -121,11 +126,14 @@ test("the stopped rack adds no page callbacks over 32 quiet frames", async ({ ap
   expect(await mock.eval<boolean>("(m) => m.state.transport.playing")).toBe(false);
   const countCallbacks = () => app.evaluate(() => window.stepGridProbe.countPageCallbacks());
   const withRack = await countCallbacks();
+  const first = await app.evaluate(() => window.stepGridProbe.firstRequest);
+  expect(withRack, first).toBe(0);
+  expect(first).toBeUndefined();
 
   await app.keyboard.press("F6");
   await expect(app.getByRole("region", { name: "Channel rack" })).toBeHidden();
   await waitFrames(app, 8);
-  // The position readout and master meter run in both configurations.
+  // The transport and meter stay mounted in both configurations.
   await expect.poll(countCallbacks, { message: "page callbacks with the rack hidden match the count with it shown" })
     .toBe(withRack);
 
@@ -140,9 +148,26 @@ test("the stopped rack adds no page callbacks over 32 quiet frames", async ({ ap
     .toBe(withRack);
 });
 
+test("resizing a stopped rack fills the available width with one draw", async ({ app }) => {
+  await settledGrid(app);
+  const dimensions = () => grid(app).evaluate(canvas => ({
+    width: canvas.clientWidth, available: canvas.closest(".rack-grid")!.clientWidth,
+  }));
+  const initial = await dimensions();
+  expect(initial.width).toBe(initial.available);
+  const before = await draws(app);
+  await app.setViewportSize({ width: 1163, height: 800 });
+  await expect.poll(async () => (await dimensions()).width).toBeLessThan(initial.width);
+  await waitFrames(app, 8);
+  const resized = await dimensions();
+  expect(resized.width).toBe(resized.available);
+  expect(await draws(app) - before).toBe(1);
+});
+
 test("live playback wakes the grid, follows the playhead and clears it in one draw", async ({ app, mock }) => {
   await settledGrid(app);
   const steps = [2, 9];
+  const cellPoint = await gridCells(app);
   const points = steps.map((step) => cellPoint(1, step));
   const stopped = await pixels(app, points);
   const columns = async () => {
@@ -186,6 +211,7 @@ test("live playback leaves the unmounted grid's frame callback quiet", async ({ 
 
 test("toggling a step repaints the stopped grid", async ({ app, mock }) => {
   await settledGrid(app);
+  const cellPoint = await gridCells(app);
   const point = [cellPoint(0, 2)];
   const [off] = await pixels(app, point);
   await clickCell(app, 0, 2);
@@ -197,6 +223,7 @@ async function dragVelocityPreview(app: Page) {
   await settledGrid(app);
   const box = await grid(app).boundingBox();
   if (!box) throw new Error("No step grid bounds");
+  const cellPoint = await gridCells(app);
   const cell = cellPoint(0, 0);
   const point = [{ x: cell.x, y: cell.y - 11 }];
   const readPixel = async () => (await pixels(app, point))[0];
@@ -247,6 +274,7 @@ for (const cancellation of ["pointercancel", "cancelled Save As"] as const) {
 test("a probe theme repaints the stopped grid", async ({ app }) => {
   await settledGrid(app);
   const ink = [24, 241, 51];
+  const cellPoint = await gridCells(app);
   const point = [cellPoint(0, 0)];
   expect(colourDistance((await pixels(app, point))[0], ink)).toBeGreaterThan(80);
   await app.addStyleTag({ content: `:root[data-theme="probe"] { --ink-1: rgb(${ink.join(", ")}); }` });

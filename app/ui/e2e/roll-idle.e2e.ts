@@ -1,4 +1,4 @@
-import { cellPoint, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
+import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test } from "./fixture";
 import { at, canvas, lane, local, nextFrame, openRoll, settled, stats, tool, twoChannels } from "./rollHelpers";
 
 type Surface = "roll" | "lane";
@@ -235,6 +235,7 @@ for (const fallback of [false, true]) {
         await mock.eval("m => { m.pauseLive(true); m.state.transport.playing = true; m.hold(1013); m.injectLive(true); }");
         await nextFrame(app);
         const visible = async () => {
+          const cellPoint = await gridCells(app);
           const [a, b] = await pixelsAt(app, grid(app), [cellPoint(1, 1), cellPoint(1, 7)]);
           return [colourDistance(a, b) > 20, await app.evaluate(() => window.rollProbe.playhead !== null)];
         };
@@ -260,6 +261,7 @@ for (const fallback of [false, true]) {
           return Math.round((x + 1) / tickPx + scrollTick);
         };
         const column = async () => {
+          const cellPoint = await gridCells(app);
           const [hit, reference, empty, outside] = await pixelsAt(app, grid(app),
             [cellPoint(0, 1), cellPoint(0, 7), cellPoint(1, 1), cellPoint(1, 7)]);
           return { flash: colourDistance(hit, reference) > 20, band: colourDistance(empty, outside) > 20 };
@@ -324,6 +326,7 @@ for (const fallback of [false, true]) {
 
         const visibleInk = async (phase: string) => {
           const roll = await pixelsAt(app, canvas(app), [await local(app, 1680, 60), await local(app, 2160, 60)]);
+          const cellPoint = await gridCells(app);
           const steps = await pixelsAt(app, grid(app), [cellPoint(1, 6), cellPoint(1, 7)]);
           expect.soft(colourDistance(roll[0], roll[1]), `${phase}: roll note ink`).toBeGreaterThan(35);
           expect.soft(colourDistance(steps[0], steps[1]), `${phase}: step ink`).toBeGreaterThan(35);

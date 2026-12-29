@@ -1,3 +1,5 @@
+import type { RackLayout } from "./rackLayout";
+
 // The step grid's geometry and the per-cell records the renderers draw. Pure functions, so the
 // grid's behaviour is tested without a canvas.
 
@@ -8,27 +10,11 @@ export interface Cell {
 }
 
 /** The grid's shape, in CSS pixels (`dpr` turns them into device pixels). */
-export interface GridLayout {
-  rows: number;
-  steps: number;
-  /** A cell's side. */
-  cell: number;
-  /** The space between two cells. */
-  gap: number;
-  dpr: number;
-}
-
-/** The rack's cell size and gap; the channel rows use the same pitch, so rows and cells line up. */
-export const CELL = 28;
-export const GAP = 6;
-/** The canvas reaches this far past the grid on every side, so the focus ring and the second-ink
- * shadow of an edge cell and the playhead's band are not cut off. The cell records stay in grid
- * space. */
-export const EDGE = 4;
+export type GridLayout = RackLayout & { readonly dpr: number };
 
 /** What the grid says in the hint bar away from a step. */
 export const GRID_HINT =
-  "The step grid: a row for each channel, a square for each sixteenth. Click a square to add a hit.";
+  "Each row is a channel. Click a step to add a hit on that sixteenth.";
 /** The hint for one step (the copy is fixed by the spec). */
 export const stepHint = (channel: string, step: number) =>
   `${channel}, step ${step + 1}. Click to add a hit, right-click to clear it, drag up or down to change its velocity.`;
@@ -52,17 +38,6 @@ const BEAT_STEPS = 4;
 /** Pixels of vertical drag for the whole velocity range. */
 const DRAG_RANGE_PX = 100;
 
-const pitch = (layout: GridLayout) => layout.cell + layout.gap;
-
-/** The grid's size in CSS pixels. */
-export function gridSize(layout: GridLayout): { width: number; height: number } {
-  const p = pitch(layout);
-  return {
-    width: Math.max(0, layout.steps * p - layout.gap),
-    height: Math.max(0, layout.rows * p - layout.gap),
-  };
-}
-
 /** The largest side and area of the canvas's backing store, in device pixels: within what
  * WebKit and most GPUs accept for a canvas and a WebGL viewport. */
 const MAX_SIDE = 8192;
@@ -75,17 +50,20 @@ export function backingScale(cssWidth: number, cssHeight: number, dpr: number): 
   if (cssWidth > 0) scale = Math.min(scale, MAX_SIDE / cssWidth);
   if (cssHeight > 0) scale = Math.min(scale, MAX_SIDE / cssHeight);
   if (cssWidth > 0 && cssHeight > 0) scale = Math.min(scale, Math.sqrt(MAX_AREA / (cssWidth * cssHeight)));
+  // Rounding both sides up can cross the area limit at fractional ratios.
+  if (Math.round(cssWidth * scale) * Math.round(cssHeight * scale) > MAX_AREA) {
+    scale = Math.min(Math.floor(cssWidth * scale) / cssWidth, Math.floor(cssHeight * scale) / cssHeight);
+  }
   return scale;
 }
 
 /** The cell under a point (CSS pixels from the grid's top left); `null` in a gap or outside. */
 export function cellAt(layout: GridLayout, x: number, y: number): Cell | null {
-  if (!(x >= 0) || !(y >= 0)) return null;
-  const p = pitch(layout);
-  const step = Math.floor(x / p);
-  const row = Math.floor(y / p);
-  if (step >= layout.steps || row >= layout.rows) return null;
-  if (x - step * p >= layout.cell || y - row * p >= layout.cell) return null;
+  if (!(x >= 0 && x < layout.width && y >= 0 && y < layout.height)) return null;
+  const step = layout.steps.findIndex(column => x >= column.left && x < column.left + column.width);
+  if (step < 0) return null;
+  const row = layout.cells.findIndex(cell => y >= cell.top && y < cell.top + cell.height);
+  if (row < 0) return null;
   return { row, step };
 }
 
@@ -107,8 +85,7 @@ export function buildInstances(
   roll: (Float32Array | null | undefined)[] = [],
   silent: boolean[] = [],
 ): Float32Array {
-  const { rows, steps, cell } = layout;
-  const p = pitch(layout);
+  const rows = layout.rows.length, steps = layout.steps.length;
   let size = 0;
   for (let r = 0; r < rows; r++) size += roll[r] ? roll[r]!.length : steps * STRIDE;
   const out = new Float32Array(size);
@@ -122,17 +99,18 @@ export function buildInstances(
     }
     const row = cells[r];
     const ink = inks[r] ?? 0;
-    const y = r * p;
+    const band = layout.cells[r];
     const focusStep = focus && focus.row === r ? focus.step : -1;
     const rowFlags = silent[r] ? FLAG_SILENT : 0;
     for (let s = 0; s < steps; s++) {
       const v = row ? row[s] : null;
       let flags = Math.floor(s / BEAT_STEPS) % 2 === 1 ? rowFlags | FLAG_BEAT_B : rowFlags;
       if (s === focusStep) flags |= FLAG_FOCUS;
-      out[o] = s * p;
-      out[o + 1] = y;
-      out[o + 2] = cell;
-      out[o + 3] = cell;
+      const column = layout.steps[s];
+      out[o] = column.left;
+      out[o + 1] = band.top;
+      out[o + 2] = column.width;
+      out[o + 3] = band.height;
       out[o + 4] = ink;
       out[o + 5] = v == null ? -1 : v;
       out[o + 6] = flags;
