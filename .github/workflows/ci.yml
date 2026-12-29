@@ -359,6 +359,7 @@ jobs:
         id: suite
         timeout-minutes: 9
         env:
+          # Internal Playwright setting verified on 1.64.1. Recheck on upgrades.
           # Remeasure if one WebKit shard averages 25% longer than the shortest over five runs.
           PWTEST_SHARD_WEIGHTS: ${{ matrix.browser == 'webkit' && '35:40:25' || '' }}
           GROOVIQ_E2E_JSON: ${{ github.workspace }}/app/ui/browser-accounting/report.json
