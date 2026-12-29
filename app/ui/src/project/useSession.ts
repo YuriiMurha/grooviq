@@ -7,7 +7,7 @@ import { samplerTrim, type TrimAction } from "../api/samplerTrim";
 import { PatternRevisionChain, ProjectCommandQueue, registerSettlement } from "./pending";
 import type { PatternsView, PatternStamp } from "../api/patterns";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { resolveSessionEdit, type SessionEdit } from "./sessionEdit";
+import { resolveSessionEdit, runSessionView, type SessionEdit } from "./sessionEdit";
 import { observeExitInput } from "./exitInput";
 import { appPendingInput, errorText, projectEdit, projectView, type ProjectView } from "../api/project";
 import type { ProjectContextValue, ProjectStamp } from "./context";
@@ -38,7 +38,7 @@ export function useSession(onError: (message: string) => void) {
   const exitInput = useRef<ReturnType<typeof observeExitInput> | null>(null);
   useLayoutEffect(() => {
     const observer = observeExitInput(queue.current, () => latest.current.view, (generation, pending) => {
-      void appPendingInput(generation, pending).catch(error => onError(errorText(error)));
+      void appPendingInput(generation, pending).catch(error => console.warn("Could not update pending input", error));
     });
     exitInput.current = observer;
     window.addEventListener("input", observer.refresh);
@@ -49,7 +49,7 @@ export function useSession(onError: (message: string) => void) {
       observer.stop();
       exitInput.current = null;
     };
-  }, [onError]);
+  }, []);
   const revisions = useRef(new PatternRevisionChain());
   useEffect(() => registerSettlement(() => queue.current.flush()), []);
   /** Commands that change the project, sent or queued, whose view is not in yet. */
@@ -82,18 +82,12 @@ export function useSession(onError: (message: string) => void) {
   }, [undoLine]);
   const run = useCallback(
     async (command: () => Promise<ProjectView>) => {
-      const readback = command === projectView;
-      if (!readback) unanswered.current += 1;
       try {
-        // The rack rereads projectView on notes-changed, even for an edit
-        // whose direct reply already published this revision.
-        await (readback ? enqueue : enqueueMutation)(async () => adopt(await command(), readback));
+        await runSessionView(command, projectView, unanswered, enqueue, enqueueMutation, adopt);
         return true;
       } catch (e) {
         if (e !== STALE) onError(errorText(e));
         return false;
-      } finally {
-        if (!readback) unanswered.current -= 1;
       }
     },
     [adopt, enqueue, enqueueMutation, onError],
