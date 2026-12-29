@@ -14,6 +14,8 @@ import { FILTER_BP, FILTER_HP, FILTER_LP12 } from "../synth/waveShapes";
 import { useDeviceParams } from "../useDeviceParams";
 import { CHOKE_GROUPS, formatValue, samplerParam, section, type Placement, type SectionId, type Slot } from "./samplerLayout";
 import { WaveformView, type MarkerInfo } from "./WaveformView";
+import { SliceBlocks } from "./SliceBlocks";
+import { useSampler } from "./useSampler";
 import { trimRepairState } from "./trimRepair";
 import { useTrimRepair } from "./useTrimRepair";
 import "./trimRepair.css";
@@ -21,6 +23,7 @@ import { WAVEFORM_POINTS, decodePeaks, type Marker } from "./waveform";
 
 interface Props {
   channel: ChannelView;
+  generation: number;
   z: number;
   opener: HTMLElement | null;
   onClose: () => void;
@@ -62,7 +65,7 @@ function usePeaks(channel: number, sample: string | null, missing: boolean): Flo
 /** The sampler's editor: the sample's waveform with its region and loop markers, pitch, the two
  * envelopes either side of the filter, the voice mode with glide and the choke group, and
  * velocity; gain and pan in the title bar. Every one of the 29 parameters has a control. */
-export function SamplerEditor({ channel, z, opener, onClose, onRaise, onError, onRelink }: Props) {
+export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise, onError, onRelink }: Props) {
   const fileDetails = useRef<HTMLElement>(null);
   const recoveryFocus = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
@@ -79,6 +82,7 @@ export function SamplerEditor({ channel, z, opener, onClose, onRaise, onError, o
   const automation = useAutomationCreation();
   useAutomationGestureGuard(params.hasActiveChanges);
   const revision = useSampleRevision(channel.id);
+  const sampler = useSampler(channel, generation, revision, onError);
   const repair = useTrimRepair(`${channel.id}:${channel.sampleName}:${channel.missing}:${revision}`, channel.sampler.start ?? 0, channel.sampler.end ?? 1, channel.sampler, params.trim, onError);
   const diagnosis = trimRepairState({ start:v("start"), end:v("end"), frames:channel.missing || !channel.sampleName ? null : channel.sampleFrames, loopStart:v("loop_start"), reverse:v("reverse") >= 0.5 });
   const ctl = (id: string): ParamControl => ({ begin: () => params.begin(id), set: (x) => params.set(id, x) });
@@ -217,6 +221,7 @@ export function SamplerEditor({ channel, z, opener, onClose, onRaise, onError, o
     <DeviceWindow
       title={channel.name}
       device="Sampler"
+      reflow
       color={channel.color}
       channelId={channel.id}
       z={z}
@@ -226,10 +231,18 @@ export function SamplerEditor({ channel, z, opener, onClose, onRaise, onError, o
       toolbar={
         <>
           <span className="dspacer" />
+          <Segmented name="Sampler view" min={0} value={sampler.face === "blocks" ? 0 : 1}
+            className="sampler-face" options={["Blocks", "Sound"]} disabled={!sampler.sound}
+            does="Show the slices or shape the whole sound."
+            onChange={i => { params.cancelAll(); sampler.choose(i ? "sound" : "blocks"); }} />
           <div className="sampler-out">{slot("header", "head", { row: true, size: 26 })}</div>
         </>
       }
     >
+      {sampler.loading ? <div className="sampler" aria-busy="true" /> :
+        sampler.sound && sampler.view && sampler.face === "blocks" && !missing ?
+        <SliceBlocks key={sampler.identity} channel={channel.id} name={channel.sampleName ?? channel.name}
+          sound={sampler.sound} beats={sampler.view.beats} unit={sampler.view.unit} peaks={peaks ?? EMPTY} /> :
       <div className="sampler">
         <div className="sampler-r1">
           {card(
@@ -310,7 +323,7 @@ export function SamplerEditor({ channel, z, opener, onClose, onRaise, onError, o
             {card("velocity", "velocity", <div className="vel-knobs">{slot("velocity", "side", { size: 30 })}</div>)}
           </div>
         </div>
-      </div>
+      </div>}
     </DeviceWindow>
   );
 }
