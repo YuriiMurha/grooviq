@@ -12,6 +12,7 @@ mod platform;
 mod scan;
 
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::ops::Range;
@@ -33,6 +34,12 @@ pub const MAX_QUERY_BYTES: usize = 256;
 /// The only input accepted by Index::open. Encode as hex at the IPC boundary.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SoundId(pub [u8; 16]);
+
+/// The original basename and the read-only handle come from one resolved entry.
+pub struct Opened<'a> {
+    pub file: File,
+    pub name: &'a OsStr,
+}
 
 /// Online-only entries remain searchable. The host can offer a download
 /// separately without treating a placeholder as an empty audio file.
@@ -300,7 +307,7 @@ impl Index {
         Ok(Page { hits, next: None })
     }
 
-    fn resolve(&self, id: SoundId) -> io::Result<&Path> {
+    fn resolve(&self, id: SoundId) -> io::Result<(&Path, &OsStr)> {
         let entry = self
             .entries
             .iter()
@@ -311,7 +318,7 @@ impl Index {
         if self.id(platform::encode(relative)) != id {
             return Err(invalid());
         }
-        Ok(relative)
+        Ok((relative, relative.file_name().ok_or_else(invalid)?))
     }
 
     /// Check the published list even when the drive is disconnected.
@@ -322,6 +329,10 @@ impl Index {
     /// Rewalk from a directory handle, even on a cache hit. Do not turn the
     /// result back into a path and reopen it in a decoder.
     pub fn open(&self, id: SoundId) -> Result<File, OpenError> {
+        Ok(self.open_named(id)?.file)
+    }
+
+    pub fn open_named(&self, id: SoundId) -> Result<Opened<'_>, OpenError> {
         self.open_with(id, platform::root)
     }
 
@@ -329,8 +340,8 @@ impl Index {
         &self,
         id: SoundId,
         mut root: impl FnMut(&Path) -> io::Result<File>,
-    ) -> Result<File, OpenError> {
-        let relative = self.resolve(id)?;
+    ) -> Result<Opened<'_>, OpenError> {
+        let (relative, name) = self.resolve(id)?;
         let parent = root(&self.root).map_err(root_error)?;
         let result = Self::open_relative(parent, relative);
         if matches!(&result, Err(OpenError::Io(e)) if e.kind() == io::ErrorKind::NotFound)
@@ -338,7 +349,10 @@ impl Index {
         {
             return Err(root_error(error));
         }
-        result
+        Ok(Opened {
+            file: result?,
+            name,
+        })
     }
 
     fn open_relative(mut parent: File, relative: &Path) -> Result<File, OpenError> {

@@ -7,6 +7,7 @@
 //! Every command that changes the notes emits `notes-changed` (see `notes_cmds`).
 
 use crate::autosave_notice::AutosaveStatus;
+use crate::library_place_cmds::PlacementState;
 use crate::notes_cmds::notes_changed;
 use crate::{Audio, lock};
 use grooviq_engine::{
@@ -236,20 +237,25 @@ pub async fn project_edit(
 fn replaced<T>(
     app: &AppHandle,
     audio: &Audio,
+    placements: &PlacementState,
     replace: impl FnOnce(&mut Session) -> Result<T, String>,
 ) -> Result<T, String> {
-    let (result, before, after) = replace_session(&mut session(audio), &audio.output, replace)?;
+    let (result, before, after) =
+        replace_session(&mut session(audio), &audio.output, placements, replace)?;
     notes_changed(app, before, after);
     Ok(result)
 }
 
-fn replace_session<T>(
+pub(crate) fn replace_session<T>(
     session: &mut Session,
     output: &grooviq_engine::AudioOutput,
+    placements: &PlacementState,
     replace: impl FnOnce(&mut Session) -> Result<T, String>,
 ) -> Result<(T, u32, u32), String> {
     let before = session.notes_revision();
     let result = replace(session)?;
+    // Clear the old ticket before a placement can enter the new project.
+    placements.clear(None);
     output.stop_preview();
     Ok((result, before, session.notes_revision()))
 }
@@ -373,8 +379,14 @@ pub async fn transport_stop(audio: State<'_, Audio>) -> Result<(), String> {
 
 /// Starts an empty, untitled project. The UI asks about unsaved changes first.
 #[tauri::command]
-pub async fn project_new(app: AppHandle, audio: State<'_, Audio>) -> Result<ProjectView, String> {
-    let view = replaced(&app, &audio, |s| s.new_project().map_err(|e| e.to_string()))?;
+pub async fn project_new(
+    app: AppHandle,
+    audio: State<'_, Audio>,
+    placements: State<'_, PlacementState>,
+) -> Result<ProjectView, String> {
+    let view = replaced(&app, &audio, &placements, |s| {
+        s.new_project().map_err(|e| e.to_string())
+    })?;
     audio.clear_retired_autosaves().await;
     Ok(view)
 }
@@ -384,6 +396,7 @@ pub async fn project_new(app: AppHandle, audio: State<'_, Audio>) -> Result<Proj
 pub async fn project_open(
     app: AppHandle,
     audio: State<'_, Audio>,
+    placements: State<'_, PlacementState>,
     path: String,
 ) -> Result<OpenResult, String> {
     let path = PathBuf::from(path);
@@ -399,7 +412,7 @@ pub async fn project_open(
         }
     })
     .await?;
-    let report = replaced(&app, &audio, |s| {
+    let report = replaced(&app, &audio, &placements, |s| {
         s.open(&path, loaded, decoded).map_err(|e| e.to_string())
     })?;
     audio.clear_retired_autosaves().await;
@@ -531,6 +544,7 @@ pub async fn recovery_status(audio: State<'_, Audio>) -> Result<Option<RecoveryV
 pub async fn recovery_restore(
     app: AppHandle,
     audio: State<'_, Audio>,
+    placements: State<'_, PlacementState>,
 ) -> Result<OpenResult, String> {
     let recovery = lock(&audio.pending_recovery)
         .clone()
@@ -546,7 +560,7 @@ pub async fn recovery_restore(
         }
     })
     .await?;
-    let report = replaced(&app, &audio, |s| {
+    let report = replaced(&app, &audio, &placements, |s| {
         s.open_recovered(
             recovery.original.as_deref(),
             loaded,
@@ -609,7 +623,8 @@ mod tests {
             sample_rate: 48000.0,
         });
         let controller = Arc::new(std::sync::Mutex::new(controller));
-        let mut session = Session::new(Arc::clone(&controller));
+        let session = Arc::new(std::sync::Mutex::new(Session::new(Arc::clone(&controller))));
+        let placements = PlacementState::new(session.clone());
         let output = AudioOutput::start(
             null_backend(),
             Arc::clone(&controller),
@@ -622,11 +637,12 @@ mod tests {
         stop_transport(&controller, &output).unwrap();
         assert!(!output.preview_current(first));
         let next = output.begin_preview().unwrap();
-        assert!(
-            replace_session(&mut session, &output, |_| Err::<(), _>("refused".into())).is_err()
-        );
+        let refused = replace_session(&mut lock(&session), &output, &placements, |_| {
+            Err::<(), _>("refused".into())
+        });
+        assert!(refused.is_err());
         assert!(output.preview_current(next));
-        replace_session(&mut session, &output, |s| {
+        replace_session(&mut lock(&session), &output, &placements, |s| {
             s.new_project().map_err(|e| e.to_string())
         })
         .unwrap();

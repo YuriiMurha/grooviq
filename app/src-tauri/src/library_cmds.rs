@@ -27,6 +27,10 @@ impl LibraryState {
         })
     }
 
+    pub(crate) fn loaded(&self) -> Result<&Library, Error> {
+        self.manager.get().ok_or(Error::UnknownFolder)
+    }
+
     // Only on a blocking worker. The first call can read settings and acquire
     // the cache writer lock. Concurrent requests share the same initialization.
     fn library(&self) -> &Library {
@@ -146,8 +150,14 @@ pub async fn library_choose<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub async fn library_remove(state: State<'_, Arc<LibraryState>>, root: u32) -> Result<(), Error> {
-    worker(state, move |library| library.remove(root)).await
+pub async fn library_remove(
+    state: State<'_, Arc<LibraryState>>,
+    placements: State<'_, crate::library_place_cmds::PlacementState>,
+    root: u32,
+) -> Result<(), Error> {
+    let result = worker(state, move |library| library.remove(root)).await;
+    placements.forget_folder(root);
+    result
 }
 
 #[tauri::command]
@@ -271,7 +281,7 @@ pub async fn library_search(
     .await
 }
 
-fn source(root: u32, revision: &str, id: &str) -> Result<Source, Error> {
+pub(crate) fn source(root: u32, revision: &str, id: &str) -> Result<Source, Error> {
     Ok(Source {
         root,
         revision: decimal(revision).ok_or(Error::StalePage)?,
@@ -291,7 +301,7 @@ pub async fn library_describe(
     id: String,
 ) -> Result<LibraryDetail, Error> {
     let source = source(root, &revision, &id)?;
-    let library = state.manager.get().ok_or(Error::UnknownFolder)?;
+    let library = state.loaded()?;
     state.media.describe(library, source).await
 }
 
@@ -304,7 +314,7 @@ pub async fn library_preview(
     ticket: String,
 ) -> Result<(), Error> {
     let source = source(root, &revision, &id)?;
-    let library = state.manager.get().ok_or(Error::UnknownFolder)?;
+    let library = state.loaded()?;
     state
         .media
         .preview(library, source, ticket_id(&ticket)?)

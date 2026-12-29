@@ -76,13 +76,34 @@ fn filters_only_sounds_and_opens_read_only_by_id() {
             .is_empty()
     );
     assert!(index.open(SoundId([0; 16])).is_err());
-    let mut handle = index.open(id).unwrap();
+    let opened = index.open_named(id).unwrap();
+    assert_eq!(opened.name, "Kick_02.WaV");
+    let mut handle = opened.file;
     assert!(handle.write_all(b"changed").is_err());
     // Holds even on Windows, where incompatible sharing modes can block moves.
     let moved = f.folder.join("moved.wav");
     fs::rename(f.folder.join("Loops/Kick_02.WaV"), &moved).unwrap();
-    assert_eq!(fs::read(moved).unwrap(), b"original");
-    assert!(index.open(id).is_err());
+    assert_eq!(fs::read(&moved).unwrap(), b"original");
+    assert!(index.open_named(id).is_err());
+    let original = f.folder.join("Loops/Kick_02.WaV");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&moved, &original).unwrap();
+        assert!(index.open_named(id).is_err());
+        fs::remove_file(&original).unwrap();
+    }
+    fs::write(original, b"replacement").unwrap();
+    let mut bytes = vec![];
+    handle.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"original");
+    bytes.clear();
+    index
+        .open_named(id)
+        .unwrap()
+        .file
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, b"replacement");
 }
 
 #[test]
@@ -119,6 +140,8 @@ fn stable_native_identity_is_separate_from_search_and_display() {
     for (a, b) in index.entries.iter().zip(&loaded.entries) {
         assert_eq!(a.id, b.id);
         assert_eq!(a.path(&index.text), b.path(&loaded.text));
+        let (_, name) = loaded.resolve(b.id).unwrap();
+        assert_eq!(name, a.path(&index.text).file_name().unwrap());
     }
 }
 
@@ -385,7 +408,12 @@ fn two_files_with_the_same_lossy_name_open_their_own_bytes() {
     assert_eq!(page.hits[0].name, page.hits[1].name);
     let mut read = Vec::new();
     for hit in page.hits {
-        cached.open(hit.id).unwrap().read_to_end(&mut read).unwrap();
+        let opened = cached.open_named(hit.id).unwrap();
+        opened.file.take(1).read_to_end(&mut read).unwrap();
+        assert_eq!(
+            opened.name.as_bytes(),
+            &[*read.last().unwrap(), b'.', b'w', b'a', b'v']
+        );
     }
     read.sort_unstable();
     assert_eq!(read, [0x80, 0x81]);

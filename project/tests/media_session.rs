@@ -132,6 +132,31 @@ fn sampler_removal_history_holds_media_until_shared_history_evicts_it() {
 }
 
 #[test]
+fn an_import_keeps_a_pending_relink_and_both_cancellation_tokens_live() {
+    let (mut s, assets, _processor, _) = rig(1 << 20);
+    let track = s.project().arrangement.tracks[0].id;
+    let (first, prepared) = prepare(&mut s, &assets, import(track), file(128));
+    let asset = s
+        .publish_media(&first, prepared, Instant::now())
+        .unwrap()
+        .created_ids[0];
+
+    let (relink, _) = prepare(&mut s, &assets, MediaTarget::Relink { asset }, file(256));
+    let (addition, _) = prepare(&mut s, &assets, import(track), file(512));
+    let mut pending = s.pending_media_requests();
+    pending.sort_unstable();
+    assert_eq!(pending, [relink.request(), addition.request()]);
+    for intent in [relink, addition] {
+        assert!(
+            !intent
+                .cancellation()
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+        s.check_media_intent(&intent).unwrap();
+    }
+}
+
+#[test]
 fn media_ticket_cancel_after_admission_prevents_publication() {
     let (mut s, assets, _, _) = rig(1 << 20);
     let track = s.project().arrangement.tracks[0].id;

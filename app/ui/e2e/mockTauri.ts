@@ -9,7 +9,7 @@ import type {
   ArrangementEdit, ArrangementReply, AudioAsset, AutomationTarget, ClipContent, ClipSummary, CommandMap, DeferredCommands,
   Edit, ExportFormat, ExportRequest, HistoryEffect, HistoryHead, HistoryValue, InstrumentParam, IPC_LIMITS, LogEntry, LoopRegion, NewNote,
   Note, NotesAck, NotesEdit, OpenReport, OutputDto, PatternEdit, PatternReply, PatternsView,
-  PatternStamp, PlayMode, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
+  PatternStamp, PlacementDestination, PlacementFailure, PlacementRequest, PlayMode, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
 } from "../src/api/generated/contract";
 import type { EventArgs } from "../src/api/ipc";
 import type { MixerSnapshot } from "../src/api/mixer";
@@ -2653,6 +2653,28 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     synth_note: () => null,
     library_folders: () => ({ folders: [], restoring: false, ticket: "0", notice: null }),
     library_choose: () => null,
+    library_clear_placement: () => null,
+    library_commit_placement: () => { throw { kind: "invalidTicket" } satisfies PlacementFailure; },
+    library_prepare_placement: ({ request }) => {
+      if (!/^(0|[1-9][0-9]{0,19})$/.test(request.revision) || BigInt(request.revision) > 0xffff_ffff_ffff_ffffn) {
+        throw { kind: "library", reason: "stale" } satisfies PlacementFailure;
+      }
+      if (!/^[0-9a-f]{32}$/.test(request.id)) throw { kind: "library", reason: "invalidId" } satisfies PlacementFailure;
+      if (request.generation !== s.generation) throw { kind: "projectChanged" } satisfies PlacementFailure;
+      const target = request.destination;
+      if (target.kind !== "clip" && s.project.channels.length >= MAX_CHANNELS) {
+        throw { kind: "rackFull" } satisfies PlacementFailure;
+      }
+      if (target.kind === "hit") {
+        const pattern = target.pattern === s.project.pattern.id ? s.project.pattern : patternBank.get(target.pattern)?.pattern;
+        if (!pattern || target.step >= pattern.steps) throw { kind: "patternChanged" } satisfies PlacementFailure;
+      }
+      if (target.kind === "clip" && (target.startTick >= 38_400_000 ||
+          !s.project.arrangement?.tracks.some(track => track.id === target.track))) {
+        throw { kind: "trackChanged" } satisfies PlacementFailure;
+      }
+      throw { kind: "library", reason: "unknownFolder" } satisfies PlacementFailure;
+    },
     library_cancel: unknownSoundFolder,
     library_contains: unknownSoundFolder,
     library_describe: unknownSoundFolder,
@@ -3217,8 +3239,29 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     typeof v === "string" && Object.hasOwn(playModes, v) ? null : "expected pattern or song");
   const loopRegion = fields({ startTick: wireU64, endTick: wireU64, enabled: bool } satisfies Checks<LoopRegion>);
   const soundRef = { root: u32, revision: str, id: str };
+  // Placement never accepts a path, a supplied name or extra destination fields.
+  const strictFields = (spec: Record<string, RawCheck>, value: unknown) => {
+    const why = checkFields(spec, value);
+    if (why) return why;
+    return Object.keys(value as object).every((key) => Object.hasOwn(spec, key)) ? null : "unknown field";
+  };
+  const destinations = {
+    append: {},
+    hit: { pattern: u32, step: u32 },
+    clip: { track: u32, startTick: u32 },
+  } satisfies { [K in PlacementDestination["kind"]]: Checks<Omit<Extract<PlacementDestination, { kind: K }>, "kind">> };
+  const destination = validator<PlacementDestination>((v) => {
+    const kind = (v as { kind?: unknown } | null)?.kind;
+    return typeof kind === "string" && Object.hasOwn(destinations, kind)
+      ? strictFields({ kind: str, ...destinations[kind as PlacementDestination["kind"]] }, v)
+      : "unknown placement destination";
+  });
+  const placement = { ...soundRef, generation: u64, destination } satisfies Checks<PlacementRequest>;
   const ARGS = {
     library_cancel: { root: u32 },
+    library_clear_placement: { ticket: optional(u32) },
+    library_commit_placement: { ticket: u32 },
+    library_prepare_placement: { request: validator<PlacementRequest>((v) => strictFields(placement, v)) },
     library_contains: soundRef,
     library_describe: soundRef,
     library_preview: { ...soundRef, ticket: str },

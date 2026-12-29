@@ -1,5 +1,5 @@
 //! Control-side stereo peak tree. Never call from an audio callback.
-use crate::SampleBuf;
+use crate::{SampleBuf, media_budget::MediaLimit};
 use std::sync::Arc;
 
 pub const MAX_BINS: usize = 16_384;
@@ -40,6 +40,21 @@ impl Peak {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InvalidWaveform;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeakBuildError {
+    Memory(MediaLimit),
+    Invalid(&'static str),
+}
+
+impl std::fmt::Display for PeakBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Memory(reason) => reason.fmt(f),
+            Self::Invalid(reason) => f.write_str(reason),
+        }
+    }
+}
+
 pub struct PeakPyramid {
     sample: Arc<SampleBuf>,
     levels: Vec<Vec<Peak>>,
@@ -87,12 +102,20 @@ impl PeakPyramid {
         sample: Arc<SampleBuf>,
         budget: &crate::media_budget::MediaBudget,
     ) -> Result<Arc<Self>, String> {
-        budget.sample(&sample).map_err(|e| e.to_string())?;
+        Self::try_budgeted(sample, budget).map_err(|error| error.to_string())
+    }
+    pub fn try_budgeted(
+        sample: Arc<SampleBuf>,
+        budget: &crate::media_budget::MediaBudget,
+    ) -> Result<Arc<Self>, PeakBuildError> {
+        budget.sample(&sample).map_err(PeakBuildError::Memory)?;
         let mut count = sample.len().div_ceil(BASE);
         let mut bins = 0usize;
         let mut levels = 0usize;
         loop {
-            bins = bins.checked_add(count).ok_or("Peak size overflow")?;
+            bins = bins
+                .checked_add(count)
+                .ok_or(PeakBuildError::Invalid("Peak size overflow"))?;
             levels += 1;
             if count <= 1 {
                 break;
@@ -106,10 +129,11 @@ impl PeakPyramid {
             } else {
                 1
             }) * std::mem::size_of::<Vec<Peak>>();
-        let hold = budget.reserve(reserved).map_err(|e| e.to_string())?;
-        let pyramid = Arc::new(Self::new(sample).map_err(|_| "Invalid waveform")?);
+        let hold = budget.reserve(reserved).map_err(PeakBuildError::Memory)?;
+        let pyramid =
+            Arc::new(Self::new(sample).map_err(|_| PeakBuildError::Invalid("Invalid waveform"))?);
         hold.bind(2, &pyramid, pyramid.allocated_peak_bytes())
-            .map_err(|e| e.to_string())?;
+            .map_err(PeakBuildError::Memory)?;
         Ok(pyramid)
     }
     pub fn sample(&self) -> &Arc<SampleBuf> {
@@ -200,5 +224,45 @@ impl PeakPyramid {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media_budget::{MediaBudget, MediaLimit};
+
+    #[test]
+    fn typed_peak_failures_preserve_the_string_api() {
+        let sample = Arc::new(SampleBuf {
+            rate: 48000.0,
+            l: vec![f32::NAN],
+            r: vec![0.0],
+        });
+        for (limit, expected, message) in [
+            (
+                0,
+                PeakBuildError::Memory(MediaLimit),
+                "Retained media exceeds its shared memory budget; remove unused media/history or close held exports.",
+            ),
+            (
+                4096,
+                PeakBuildError::Invalid("Invalid waveform"),
+                "Invalid waveform",
+            ),
+        ] {
+            let budget = MediaBudget::with_limit(limit);
+            let reason = PeakPyramid::try_budgeted(sample.clone(), &budget)
+                .err()
+                .unwrap();
+            assert_eq!(reason, expected);
+            assert_eq!(reason.to_string(), message);
+            assert_eq!(
+                PeakPyramid::budgeted(sample.clone(), &budget)
+                    .err()
+                    .unwrap(),
+                message
+            );
+        }
     }
 }

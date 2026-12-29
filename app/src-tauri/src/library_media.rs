@@ -9,7 +9,10 @@ use grooviq_engine::{
 use grooviq_sound_index::{Index, OpenError, SoundId};
 use serde::Serialize;
 use std::io::{self, Read};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 
@@ -113,23 +116,48 @@ fn read_sample(
 
 // The list is tiny (at most six workers). Each entry belongs to a worker,
 // not its caller, so timeout and cancellation cannot manufacture capacity.
-#[derive(Default)]
-struct Slots<const PER_FOLDER: usize, const TOTAL: usize>(Arc<Mutex<Vec<u32>>>);
-struct Permit {
-    slots: Arc<Mutex<Vec<u32>>>,
+struct Slot {
     root: u32,
+    reading: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub(crate) struct Slots<const PER_FOLDER: usize, const TOTAL: usize>(Arc<Mutex<Vec<Slot>>>);
+pub(crate) struct Permit {
+    slots: Arc<Mutex<Vec<Slot>>>,
+    pub(crate) reading: Arc<AtomicBool>,
+}
+
+pub(crate) enum Occupied {
+    FileAccess,
+    Busy,
 }
 
 impl<const PER_FOLDER: usize, const TOTAL: usize> Slots<PER_FOLDER, TOTAL> {
     fn take(&self, root: u32) -> Result<Permit, Error> {
+        self.try_take(root).map_err(|_| Error::Busy)
+    }
+
+    pub(crate) fn try_take(&self, root: u32) -> Result<Permit, Occupied> {
         let mut used = lock(&self.0);
-        if used.len() >= TOTAL || used.iter().filter(|&&id| id == root).count() >= PER_FOLDER {
-            return Err(Error::Busy);
+        let folder_full = used.iter().filter(|s| s.root == root).count() >= PER_FOLDER;
+        if folder_full || used.len() >= TOTAL {
+            // When this folder is full, releasing another folder cannot help it.
+            let mut blocking = used.iter().filter(|s| !folder_full || s.root == root);
+            return Err(if blocking.all(|s| s.reading.load(Ordering::Acquire)) {
+                Occupied::FileAccess
+            } else {
+                Occupied::Busy
+            });
         }
-        used.push(root);
+        let reading = Arc::new(AtomicBool::new(false));
+        used.push(Slot {
+            root,
+            reading: reading.clone(),
+        });
         Ok(Permit {
             slots: Arc::clone(&self.0),
-            root,
+            reading,
         })
     }
 }
@@ -137,7 +165,10 @@ impl<const PER_FOLDER: usize, const TOTAL: usize> Slots<PER_FOLDER, TOTAL> {
 impl Drop for Permit {
     fn drop(&mut self) {
         let mut slots = lock(&self.slots);
-        let at = slots.iter().position(|&id| id == self.root).unwrap();
+        let at = slots
+            .iter()
+            .position(|s| Arc::ptr_eq(&s.reading, &self.reading))
+            .unwrap();
         slots.swap_remove(at);
     }
 }

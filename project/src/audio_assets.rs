@@ -55,12 +55,25 @@ impl Drop for SourceReservation {
 }
 
 pub struct PreparedAudio {
-    _reservation: Arc<SourceReservation>,
+    _reservation: Option<Arc<SourceReservation>>,
     /// This request's name and exact original byte allocation, including on cache hits.
     pub original: SampleFile,
     /// Shared immutable decoded samples and peaks, independent of original file metadata.
     pub peaks: Arc<PeakPyramid>,
 }
+
+impl PreparedAudio {
+    /// Browser workers already charge the original, decoded sample and peaks to
+    /// the project budget. They never enter the Playlist import queue.
+    pub fn from_browser(original: SampleFile, peaks: Arc<PeakPyramid>) -> Self {
+        Self {
+            _reservation: None,
+            original,
+            peaks,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetError {
     Busy,
@@ -231,7 +244,7 @@ impl AudioAssets {
                         }
                         hook(Stage::Cached(cache.len()));
                         Arc::new(PreparedAudio {
-                            _reservation: job.reservation.clone(),
+                            _reservation: Some(job.reservation.clone()),
                             original: job.file.clone(),
                             peaks,
                         })

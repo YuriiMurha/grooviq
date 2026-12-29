@@ -273,6 +273,18 @@ impl Session {
         {
             return Err("Media request cancelled or superseded".into());
         }
+        let ack = self.publish_prepared_media(&intent.target, prepared, now)?;
+        self.media_requests.remove(&intent.key());
+        Ok(ack)
+    }
+
+    // Only the asynchronous Playlist worker has a pending request to retire.
+    pub(super) fn publish_prepared_media(
+        &mut self,
+        target: &MediaTarget,
+        prepared: Arc<PreparedAudio>,
+        now: Instant,
+    ) -> Result<crate::arrangement_edit::ArrangementAck, String> {
         self.media_budget
             .original(&prepared.original.bytes)
             .map_err(|e| e.to_string())?;
@@ -281,7 +293,7 @@ impl Session {
             .map_err(|e| e.to_string())?;
         let mut candidate = self.project.clone();
         let mut ids = vec![];
-        let asset = match &intent.target {
+        let asset = match target {
             MediaTarget::Import {
                 track,
                 start_tick,
@@ -364,7 +376,6 @@ impl Session {
         self.decoded = decoded;
         self.media_peaks.insert(asset, prepared.peaks.clone());
         self.install_histories(histories);
-        self.media_requests.remove(&intent.key());
         self.changed(true, now);
         Ok(crate::arrangement_edit::ArrangementAck {
             state: self.arrangement_version(),

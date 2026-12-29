@@ -3,6 +3,8 @@
 
 mod folders;
 mod picker;
+#[path = "library_place.rs"]
+pub(crate) mod place;
 mod storage;
 mod workers;
 
@@ -403,7 +405,9 @@ impl Library {
         self.with_snapshot(id, revision, Arc::clone)
     }
 
-    // Only a short commit under the grant lock. Never read or decode here.
+    // Placement holds the grant through session validation, history admission
+    // and engine publication so a removal or rescan cannot race that edit.
+    // File access, decoding, peaks and window notifications stay outside.
     pub fn with_snapshot<T>(
         &self,
         id: u32,
