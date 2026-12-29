@@ -8,7 +8,7 @@ import { KitProvider } from "../kit/KitProvider";
 import { paintTheme } from "../theme/apply";
 import { SoundBrowser, type Density } from "./SoundBrowser";
 import { pack } from "./pack";
-import { pageSize, soundName, type BrowserHost, type Category, type Folder, type Sound } from "./browser";
+import { BrowserModel, pageSize, soundName, type BrowserHost, type Category, type Folder, type Sound } from "./browser";
 import "./fixture.css";
 
 const params = new URLSearchParams(location.search);
@@ -155,10 +155,10 @@ export function Fixture() {
   const [waiting, setWaiting] = useState<Sound | null>(null);
   const [rows, setRows] = useState(["Kick", "Snare", "Closed hat", "Open hat", "Rim", "Sub bass"]);
   const [action, setAction] = useState("Pick a sound");
-  const host = useMemo(() => silentHost(setWaiting, async sound => {
+  const model = useMemo(() => new BrowserModel(silentHost(setWaiting, async sound => {
     setRows(old => [...old, soundName(sound.name)]);
     setAction("Added " + soundName(sound.name));
-  }), []);
+  })), []);
   useEffect(() => {
     const changed = () => setNarrow(narrowScreen.matches);
     narrowScreen.addEventListener("change", changed);
@@ -177,7 +177,7 @@ export function Fixture() {
       </select>
     </header>
     <div className="sb-stage">
-      <SoundBrowser host={host} narrow={narrow} density={density} />
+      <SoundBrowser model={model} narrow={narrow} density={density} />
       <section tabIndex={0} className="sb-demo-rack" aria-label="Example rack">
         <h2>Channel rack</h2>
         {rows.map((name, i) => <div key={i} style={{ "--ink": "var(--ink-" + (i % 6 + 1) + ")" } as React.CSSProperties}>

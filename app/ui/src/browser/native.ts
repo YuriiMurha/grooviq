@@ -202,6 +202,16 @@ export function nativeLibrary(invoke = invokeCommand) {
       if (wire(root, revision) !== page.revision) throw "stale";
       return { next: page.next, hits: page.hits.map(hit => ({ ...hit, root, revision })) };
     },
+    // Resolve the original revision immediately before handing the edit to
+    // the project queue. A rejected stale ID refreshes the same panel.
+    async submit(sound: Ref, send: (source: ReturnType<typeof ref>) => Promise<void>) {
+      beginAction();
+      await checked(() => {
+        const source = ref(sound);
+        if (snapshot?.find(f => f.id === source.root)?.status === "missing") throw "missing";
+        return send(source);
+      });
+    },
     async contains(sound: Ref) {
       return checked(() => invoke("library_contains", ref(sound)));
     },

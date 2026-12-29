@@ -3,7 +3,7 @@ import type { KeyboardEvent, RefObject } from "react";
 import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
 import { BrowserModel, busy, categories, nameParts, peakHeight, problem, soundName, time, visibleRange } from "./browser";
-import type { BrowserHost, Detail, Folder, Sound } from "./browser";
+import type { Detail, Folder, Sound } from "./browser";
 import "./browser.css";
 
 export type Density = "compact" | "roomy";
@@ -202,10 +202,11 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
   );
 }
 
-export function SoundBrowser({ host, narrow, density = "compact" }: {
-  host: BrowserHost; narrow: boolean; density?: Density;
+// The workspace and the panel share one model so a drop and Enter go
+// through the same placement guard, even when the overlay is hidden.
+export function SoundBrowser({ model, narrow, density = "compact" }: {
+  model: BrowserModel; narrow: boolean; density?: Density;
 }) {
-  const model = useMemo(() => new BrowserModel(host), [host]);
   useSyncExternalStore(model.subscribe, model.snapshot);
   useEffect(() => model.connect(), [model]);
   const [expanded, setExpanded] = useState(false);
@@ -227,11 +228,15 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
     if (hadFolder.current && !folder && (focus === document.body || panel.current?.contains(focus))) {
       addFolder.current?.focus();
     }
+    if (!hadFolder.current && folder && narrow && expanded && focus === document.body) {
+      search.current?.focus();
+    }
     hadFolder.current = !!folder;
-  }, [folder]);
+  }, [folder, narrow, expanded]);
 
   useLayoutEffect(() => {
     if (!open) model.stop();
+    model.host.setOpen?.(open);
   }, [model, open]);
 
   const close = useCallback(() => {

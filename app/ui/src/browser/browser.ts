@@ -1,4 +1,5 @@
 import { Details } from "./details";
+import type { Placement } from "./placement";
 
 export const categories = ["All", "Drums", "Bass", "Loops", "Voices", "Effects"] as const;
 export type Category = typeof categories[number];
@@ -36,6 +37,7 @@ export interface Query { root: number; revision: number; text: string; category:
 // The adapter supplies a cached folder snapshot and updates it at a bounded
 // rate. Every file operation takes an ID and revision, never a display path.
 export interface BrowserHost {
+  setOpen?: (open: boolean) => void;
   watch: (update: (folders: readonly Folder[], notice?: string) => void) => () => void;
   choose: () => Promise<void>;
   refresh: (id: number) => Promise<void>;
@@ -49,7 +51,7 @@ export interface BrowserHost {
   preview: (sound: SoundRef, ticket: number) => Promise<void>;
   stop: (ticket: number) => void;
   waiting: (sound: Sound | null) => void;
-  place: (sound: SoundRef) => Promise<void>;
+  place: (sound: SoundRef, target?: Omit<Placement, "sound">) => Promise<void>;
 }
 
 export const pageSize = 128;
@@ -444,10 +446,15 @@ export class BrowserModel {
     this.changed();
   }
 
-  async place() {
-    const sound = this.selected;
-    if (!sound || !this.canPlace) {
-      if (this.selectedDetail === "online") {
+  // Enter and the card use the current pick. A drag owns its original ID
+  // even when a different sound is waiting in the rack.
+  async place(request?: Placement) {
+    const sound = request?.sound ?? this.selected;
+    if (!sound || !this.connected || this.placing) return;
+    const picked = this.isSelected(sound);
+    const detail = picked ? this.selectedDetail : this.details.get(sound);
+    if (picked ? !this.canPlace : typeof detail === "string") {
+      if (detail === "online") {
         this.message = cloudNotice;
         this.changed();
       }
@@ -459,15 +466,22 @@ export class BrowserModel {
     this.message = "";
     this.changed();
     try {
-      await this.host.place(reference(sound));
-      if (this.connected && pick === this.pick && this.selected) {
+      await this.host.place(reference(sound), request && { project: request.project, destination: request.destination });
+      if (picked && this.connected && pick === this.pick && this.selected) {
         this.clearSelection();
       }
     } catch (reason) {
-      if (this.connected && this.pick === pick && this.selected) {
-        if (reason === "gone") return this.clearSelection();
-        if (reason === "online") this.online = sound;
-        this.message = reason === "online" ? cloudNotice : "Couldn’t add this sound. Try again.";
+      if (this.connected && this.pick === pick) {
+        if (reason === "gone" && this.isSelected(sound)) return this.clearSelection();
+        if (reason === "online" && this.isSelected(sound)) this.online = this.selected;
+        switch (reason) {
+          case "online": this.message = cloudNotice; break;
+          case "missing": this.message = "Reconnect the drive and refresh the folder."; break;
+          case "unknownFolder":
+          case "stale": this.message = "This folder changed. Choose the sound again."; break;
+          case "projectChanged": this.message = "The project changed. Place the sound again."; break;
+          default: this.message = "Couldn’t add this sound. Try again.";
+        }
       }
     } finally {
       this.placing = false;

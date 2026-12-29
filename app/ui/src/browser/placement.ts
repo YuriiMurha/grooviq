@@ -27,7 +27,7 @@ export type Release =
   | { kind: "cancelled" }
   | { kind: "place"; request: Placement };
 
-function copy(target: Destination): Destination {
+export function copyDestination(target: Destination): Destination {
   switch (target.kind) {
     case "append": return { kind: "append" };
     case "hit": {
@@ -52,7 +52,7 @@ function sameTarget(shown: Destination, current: Destination) {
   }
 }
 
-function valid(target: Destination, generation: number) {
+export function validDestination(target: Destination, generation: number) {
   switch (target.kind) {
     case "append": return true;
     case "hit": return target.pattern.generation === generation && Number.isSafeInteger(target.step) &&
@@ -80,7 +80,7 @@ export class PlacementDrag {
   }
 
   get dragging() { return this.moved && !this.closed; }
-  get preview() { return this.shown && copy(this.shown.destination); }
+  get preview() { return this.shown && copyDestination(this.shown.destination); }
 
   private current(pointer: Pointer, now: Source | null) {
     const { sound, project } = this.source;
@@ -93,8 +93,8 @@ export class PlacementDrag {
     if (this.closed || pointer.pointerId !== this.origin.pointerId) return;
     if (!this.current(pointer, now)) return this.cancel();
     this.moved ||= crossedThreshold(this.origin, pointer);
-    this.shown = this.moved && hit && Number.isSafeInteger(hit.layout) && valid(hit.destination, this.source.project.generation)
-      ? { layout: hit.layout, destination: copy(hit.destination) } : null;
+    this.shown = this.moved && hit && Number.isSafeInteger(hit.layout) && validDestination(hit.destination, this.source.project.generation)
+      ? { layout: hit.layout, destination: copyDestination(hit.destination) } : null;
   }
 
   cancel(pointerId = this.origin.pointerId) {

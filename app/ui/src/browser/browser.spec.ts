@@ -1,6 +1,20 @@
 import { expect, test } from "@playwright/test";
 
 test("walk a silent library, place the chosen sound and recover from unavailable media", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 480 });
+  await page.goto("/src/browser/fixture.html");
+  const rack = page.getByRole("region", { name: "Example rack" });
+  const before = await rack.boundingBox();
+  await page.getByRole("button", { name: "Sounds", exact: true }).click();
+  await page.getByRole("option", { name: /Punch_02_G/ }).click();
+  await expect(page.getByRole("button", { name: "Stop preview" })).toBeInViewport();
+  expect(await rack.boundingBox()).toEqual(before);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(640);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox")).toBeHidden();
+  await expect(page.getByRole("status", { name: "Waiting sound" })).toHaveText("Analog_Kick_Tuned_Punch_02_G");
+  expect(await rack.boundingBox()).toEqual(before);
+
   for (const [width, height] of [[1280, 800], [900, 560]]) {
     await page.setViewportSize({ width, height });
     const rail = page.getByRole("button", { name: "Sounds", exact: true });
