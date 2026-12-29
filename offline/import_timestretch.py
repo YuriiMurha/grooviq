@@ -62,6 +62,15 @@ publish = false
 [dependencies]
 libm = {{ version = "=0.2.16", default-features = false }}
 {deps}
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# Preserve upstream idioms in the extracted scalar kernels.
+[lints.clippy]
+style = "allow"
+manual_memcpy = "allow"
+manual_is_multiple_of = "allow"
 ''')
 
 
@@ -262,8 +271,7 @@ See offline/import_timestretch.py for source ranges and local changes.""")
     shutil.copytree(src / "tables", dest / "tables", ignore=shutil.ignore_patterns("README.md"))
     fft = src / "fft.rs"
     adapter = '''use rustfft::{Radix4, FftDirection, num_complex::Complex};
-''' + lines(fft, (4, 5)) + '''
-pub(crate) struct PackedFft {
+''' + lines(fft, (4, 5)) + '''pub(crate) struct PackedFft {
     forward: Radix4<f32>,
     inverse: Radix4<f32>,
     work: Vec<Complex<f32>>,

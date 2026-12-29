@@ -1,7 +1,6 @@
 use rustfft::{FftDirection, Radix4, num_complex::Complex};
 /// Split-packed convention: DC at 0, Nyquist at N/2, real(k) at k
 /// and imag(k) at N/2+k. Forward is conventional DFT; inverse is unnormalized.
-
 pub(crate) struct PackedFft {
     forward: Radix4<f32>,
     inverse: Radix4<f32>,

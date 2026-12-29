@@ -8,3 +8,12 @@ publish = false
 [dependencies]
 libm = { version = "=0.2.16", default-features = false }
 timestretch-core = { path = "core" }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# Preserve upstream idioms in the extracted scalar kernels.
+[lints.clippy]
+style = "allow"
+manual_memcpy = "allow"
+manual_is_multiple_of = "allow"

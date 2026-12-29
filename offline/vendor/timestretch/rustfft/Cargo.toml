@@ -9,3 +9,12 @@ publish = false
 libm = { version = "=0.2.16", default-features = false }
 num-complex = "=0.4.6"
 num-traits = "=0.2.19"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# Preserve upstream idioms in the extracted scalar kernels.
+[lints.clippy]
+style = "allow"
+manual_memcpy = "allow"
+manual_is_multiple_of = "allow"
