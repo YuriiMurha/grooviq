@@ -1,3 +1,4 @@
+import { audioInspectorEdit, type InspectorResize, type SliderField } from "./audio/inspector";
 import { applyClipPatch } from "./clipPatch";
 import { IPC_LIMITS } from "../api/generated/contract";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, ArrangementSeekReply, ArrangementStamp, ProjectHistoryReply } from "../api/arrangement";
@@ -21,7 +22,7 @@ export type PlaylistState = Readonly<{
   waveformVersions: ReadonlyMap<number, number>;
 }>;
 export type PlaylistResult =
-  | Readonly<{ status: "applied" | "refused"; reply: ArrangementReply }>
+  | Readonly<{ status: "applied" | "refused"; reply: ArrangementReply; afterRefusal?: true }>
   | Readonly<{ status: "cancelled"; reply?: ArrangementReply }>
   | Readonly<{ status: "stale" | "blocked" | "unsettled" }>
   | Readonly<{ status: "unpublished"; native: "applied" | "unknown"; message: string }>;
@@ -48,6 +49,27 @@ export type PlaylistAdapter = Readonly<{
   publishProject: (view: ProjectView, origin: ProjectStamp) => boolean;
   changed: (state: PlaylistState) => void;
 }>;
+type SliderChange = { field: SliderField; value: number };
+type SliderFlight = {
+  stamp: ArrangementStamp;
+  clip: number;
+  current: () => boolean;
+  changes: Map<SliderField, number>;
+  follow?: { result: Promise<PlaylistResult>; resolve: (result: PlaylistResult) => void };
+};
+
+function sliderResize(snapshot: PlaylistSnapshot, id: number, changes: Map<SliderField, number>) {
+  const clip = snapshot.clips.find(row => row.id === id);
+  if (!clip || clip.content.type !== "audio") return null;
+  let content = clip.content;
+  for (const [field, value] of changes) {
+    const next = audioInspectorEdit({ ...clip, content }, { field, value });
+    if (next?.content.type === "audio") content = next.content;
+  }
+  if (content === clip.content) return undefined;
+  return { kind: "resize", clip: id, startTick: clip.startTick, content } satisfies InspectorResize;
+}
+
 type MediaFlight = {
   readonly ticket: number;
   readonly kind: MediaKind;
@@ -144,6 +166,7 @@ export class PlaylistController {
   private stampedView: ProjectView | null = null;
   private epoch = 0;
   private waveformVersions: ReadonlyMap<number, number> = new Map();
+  private slider: SliderFlight | null = null;
   private mediaFlight: MediaFlight | null = null;
   constructor(private readonly adapter: PlaylistAdapter) {}
   get state(): PlaylistState { return this.value; }
@@ -169,7 +192,7 @@ export class PlaylistController {
     return { generation: snapshot.generation, revision: snapshot.revision };
   }
   private current(origin: ProjectStamp, epoch: number): boolean { return this.epoch === epoch && this.adapter.current(origin); }
-  retire = (): void => { this.epoch++; this.publishedView = null; this.set(EMPTY_PLAYLIST); };
+  retire = (): void => { this.epoch++; this.slider = null; this.publishedView = null; this.set(EMPTY_PLAYLIST); };
 
   retireMedia = (): void => {
     this.mediaFlight = null;
@@ -377,13 +400,13 @@ export class PlaylistController {
 
   reload = () => this.refresh("full");
 
-  private async refresh(mode: "full" | "check" | "inLane"): Promise<boolean> {
+  private async refresh(mode: "full" | "check" | "inLane" | "afterRefusal"): Promise<boolean> {
     this.publishedView = null;
-    const checkMarker = mode !== "full";
-    if (mode !== "inLane" && (this.value.busy || this.adapter.blocked())) return false;
+    const checkMarker = mode === "check" || mode === "inLane";
+    if ((mode === "full" || mode === "check") && (this.value.busy || this.adapter.blocked())) return false;
     const origin = { ...this.adapter.origin() }, epoch = this.epoch;
-    const recoverPublication = this.value.requiresRefresh;
-    let ownsBusy = !checkMarker;
+    const recoverPublication = this.value.requiresRefresh || mode === "afterRefusal";
+    let ownsBusy = mode === "full";
     if (ownsBusy) this.set({ ...this.value, busy: true });
     try {
       const read = async () => {
@@ -512,7 +535,34 @@ export class PlaylistController {
     }
   };
 
-  mutate = (expected: ArrangementStamp, operations: readonly ArrangementOperation[], still?: () => boolean): Promise<PlaylistResult> => {
+  canFollowAudio = (stamp: ArrangementStamp, clip: number): boolean => {
+    const active = this.slider;
+    return !!active && active.clip === clip && active.current() && stampEquals(stamp, active.stamp);
+  };
+
+  adjustAudio = (expected: ArrangementStamp, clip: number, edit: SliderChange): Promise<PlaylistResult> => {
+    const active = this.slider;
+    if (active && this.canFollowAudio(expected, clip)) {
+      active.changes.set(edit.field, edit.value);
+      if (!active.follow) {
+        let resolve!: (result: PlaylistResult) => void;
+        const result = new Promise<PlaylistResult>(done => { resolve = done; });
+        active.follow = { result, resolve };
+      }
+      return active.follow.result;
+    }
+    const snapshot = this.value.snapshot;
+    if (!snapshot || !stampEquals(expected, snapshot)) return Promise.resolve({ status: "stale" });
+    const op = sliderResize(snapshot, clip, new Map([[edit.field, edit.value]]));
+    if (!op) return Promise.resolve({ status: op === null ? "stale" : "blocked" });
+    return this.startMutation(expected, [op], undefined, clip);
+  };
+
+  mutate = (expected: ArrangementStamp, operations: readonly ArrangementOperation[], still?: () => boolean) =>
+    this.startMutation(expected, operations, still);
+
+  private startMutation(expected: ArrangementStamp, operations: readonly ArrangementOperation[], still?: () => boolean,
+    sliderClip?: number): Promise<PlaylistResult> {
     if (this.value.busy || this.mediaFlight || this.value.requiresRefresh || this.adapter.blocked()) return Promise.resolve({ status: "blocked" });
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return Promise.resolve({ status: "stale" });
     requireStamp(expected);
@@ -523,16 +573,10 @@ export class PlaylistController {
     const unique = batch.length === 1 && batch[0].kind === "makeUnique" ? batch[0] : null;
     const patternUnique = unique !== null &&
       this.value.snapshot.clips.some(clip => clip.id === unique.clip && clip.content.type === "pattern") ? unique : null;
-    // run() registers this unsaved intent synchronously before the first await or native I/O.
-    return this.work.run(async (): Promise<PlaylistResult> => {
-      this.set({ ...this.value, busy: true, message: null, cancelledMedia: null });
-      let finish: (() => void) | null = null;
+    const send = async (admitted: PlaylistSnapshot, batch: readonly ArrangementOperation[]): Promise<PlaylistResult> => {
       let invoked = false;
       let applied = false;
       try {
-        finish = this.adapter.beginTransition();
-        // Exclude the registered wrapper itself, not work.settle (a different function).
-        if (!await settleProjectEdits(this.settle)) return { status: "unsettled" };
         return await this.adapter.enqueueMutation<PlaylistResult>(async () => {
           const current = () => this.current(origin, epoch);
           if (!current()) throw new PlaylistOutcome({ status: "stale" });
@@ -597,11 +641,56 @@ export class PlaylistController {
         const message = messageOf(error);
         this.set({ ...this.value, requiresRefresh: invoked, message });
         return invoked ? { status: "unpublished", native: applied ? "applied" : "unknown", message } : { status: "unsettled" };
-      } finally {
-        finish?.();
-        if (this.current(origin, epoch)) this.set({ ...this.value, busy: false });
       }
-    }, result => result.status === "applied" || result.status === "cancelled" || result.status === "blocked" ||
-      (patternUnique !== null && result.status === "unpublished" && result.native === "applied"));
-  };
+    };
+    const slider: SliderFlight | null = sliderClip === undefined ? null : {
+      stamp: { generation: admitted.generation, revision: admitted.revision },
+      clip: sliderClip, current: () => this.current(origin, epoch), changes: new Map(),
+    };
+    let follow: PlaylistResult = { status: "stale" };
+    // Keep both writes inside the same settlement and transition. Only an inspector
+    // slider can attach to this request, and only until its first answer arrives.
+    return this.work.run(async (): Promise<PlaylistResult> => {
+      this.slider = slider;
+      this.set({ ...this.value, busy: true, message: null, cancelledMedia: null });
+      let finish: (() => void) | null = null;
+      let refusal: string | null = null;
+      try {
+        finish = this.adapter.beginTransition();
+        if (!await settleProjectEdits(this.settle)) return { status: "unsettled" };
+        const first = await send(admitted, batch);
+        if (!slider?.follow || !slider.current()) return first;
+        this.slider = null;
+        if (first.status === "refused") {
+          refusal = this.value.message;
+          if (!await this.refresh("afterRefusal") || !slider.current()) return first;
+        } else if (first.status !== "applied") return first;
+        const base = this.value.snapshot;
+        if (!base) return first;
+        const next = sliderResize(base, slider.clip, slider.changes);
+        if (next) {
+          follow = await send(base, [next]);
+          if (first.status === "refused" && follow.status === "applied") follow = { ...follow, afterRefusal: true };
+        } else if (next === undefined) follow = { status: "blocked" };
+        return first;
+      } catch (error) {
+        if (!this.current(origin, epoch)) return { status: "stale" };
+        this.set({ ...this.value, message: messageOf(error) });
+        return { status: "unsettled" };
+      } finally {
+        if (this.slider === slider) this.slider = null;
+        slider?.follow?.resolve(follow);
+        finish?.();
+        if (this.current(origin, epoch)) {
+          const message = this.value.message;
+          this.set({ ...this.value, busy: false, message: refusal && message && refusal !== message
+            ? refusal + " " + message : refusal ?? message });
+        }
+      }
+    }, result => {
+      if (follow.status === "refused" || follow.status === "unpublished" || follow.status === "unsettled") return false;
+      return result.status === "applied" || result.status === "cancelled" || result.status === "blocked" ||
+        (patternUnique !== null && result.status === "unpublished" && result.native === "applied");
+    });
+  }
 }

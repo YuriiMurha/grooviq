@@ -978,6 +978,8 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     </div>
     {snapshot && inspectedAudio && selectedAsset && <AudioClipInspector key={`${snapshot.generation}:${inspectedAudio.id}`}
       clip={inspectedAudio} asset={selectedAsset} stamp={snapshot} disabled={inspectorDisabled} bpm={bpm} beats={beats} unit={unit}
+      canFollow={stamp => visible && inspectorId === selected && model.canFollowAudio(stamp, inspectedAudio.id)}
+      onAdjust={(stamp, edit) => { cancel(); return model.adjustAudio(stamp, inspectedAudio.id, edit); }}
       onEdit={(stamp, operation) => { cancel(); void commit(stamp, [operation], false); }} />}
     {snapshot && inspectedAutomation &&
       <AutomationPointEditor key={`${snapshot.generation}:${inspectedAutomation.id}`}

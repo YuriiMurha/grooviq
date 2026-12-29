@@ -71,6 +71,7 @@ export function usePlaylist(session: SessionAdapter) {
     void controller.projectViewChanged(session.view);
   }, [controller, session.view]);
   return { state, reload: controller.reload, mutate: controller.mutate, seek: controller.seek, unsettled: controller.unsettled,
+    adjustAudio: controller.adjustAudio, canFollowAudio: controller.canFollowAudio,
     automationContext: binding.automationContext,
     importAudio: controller.importAudio, relinkAudio: controller.relinkAudio, cancelMedia: controller.cancelMedia, settleMedia: controller.settleMedia,
     historyStamp: binding.historyStamp, publishHistory: controller.publishHistory };
