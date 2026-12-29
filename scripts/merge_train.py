@@ -22,6 +22,7 @@ LABEL = "merge-train"
 AUTO_MERGE = "BYPASS risk: GitHub auto-merge is enabled"
 ACTIONS_APP = 15368
 REPO_ID = 1459356589
+CI_WORKFLOW_ID = 419584594  # Must match ci-mac-rust-shadow.cjs and ci-mac-guard.yml.
 ACTIONS_RUN_URL = f"https://github.com/{REPO}/actions/runs/"
 ACTIONS_JOB_LINK = re.compile(rf"{re.escape(ACTIONS_RUN_URL)}([1-9][0-9]*)(?:/job/([1-9][0-9]*))?")
 RUST = ("rust (macos-latest)", "rust (windows-latest)")
@@ -308,7 +309,8 @@ class MacRebuilds:
 
         git.publish(replacement, head)
         print(f"Pushed batch {replacement} ({numbers(batch.members)}) replacing {head} "
-              f"for unassigned Mac {fresh[0]['id']} in run {fresh[0]['run_id']} ({count+1}/{self.LIMIT}).")
+              f"for unassigned Mac {fresh[0]['id']} in run {fresh[0]['run_id']} ({count+1}/{self.LIMIT}).", flush=True)
+        repo.cancel_replaced_batch(fresh[0]["run_id"], head, replacement, self.enabled)
         if count + 1 == self.LIMIT:
             print(f"Mac rebuild limit reached for {replacement}. Leaving it waiting.")
         return True
@@ -924,6 +926,34 @@ class GitHub:
                 or windows["status"] not in ("queued", "in_progress")):
             return None
         return mac, windows
+
+    def cancel_replaced_batch(self, run_id, old, replacement, enabled):
+        # A normal cancellation still schedules the always() browser summary,
+        # keeping the replacement pending in the same concurrency group.
+        try:
+            if (type(run_id) is not int or run_id <= 0 or old == replacement
+                    or not SHA.fullmatch(old) or not SHA.fullmatch(replacement) or not enabled()):
+                print("Skipped force-cancel: invalid replacement or supervisor no longer enabled.")
+                return
+            run = self.api(f"actions/runs/{run_id}")
+            if (run["id"] != run_id or run["head_sha"] != old or run["head_branch"] != BATCH_BRANCH
+                    or run["repository"]["id"] != REPO_ID or run["head_repository"]["id"] != REPO_ID
+                    or run["workflow_id"] != CI_WORKFLOW_ID or run["path"] != ".github/workflows/ci.yml"
+                    or run["event"] != "push" or run["run_attempt"] != 1
+                    or run["status"] not in ("queued", "in_progress") or run["conclusion"] is not None
+                    or not enabled()):
+                print(f"Skipped force-cancel of run {run_id}: live batch run or supervisor check declined.")
+                return
+            ref = self.api(f"git/ref/heads/{BATCH_BRANCH}")
+            if (ref["ref"] != BATCH_REF or ref["object"]["type"] != "commit"
+                    or ref["object"]["sha"] != replacement or not enabled()):
+                print(f"Skipped force-cancel of run {run_id}: replacement ref or supervisor check declined.")
+                return
+            self.api(f"actions/runs/{run_id}/force-cancel", method="POST")
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            # The leased push already succeeded. Never retry a write on an ambiguous response.
+            detail = " ".join(error_detail(error).splitlines())[:200]
+            print(f"Could not confirm cancellation of replaced run {run_id}: {detail}")
 
     def mac_capacity(self, enabled):
         # A run can still be queued while some of its jobs already have runners.
