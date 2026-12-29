@@ -1,11 +1,15 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ListPicker } from "../layout/ListPicker";
 import { Icon } from "../kit/icons";
-import { Menu } from "../kit/Menu";
+import { useFindBindings } from "../find/bindings";
+import { transportItems } from "../find/commands";
+import { Menu, type MenuEntry } from "../kit/Menu";
 import { modeDisabled } from "../patterns/playbackMode";
 import type { PatternPicker } from "../patterns/usePatterns";
 
-const modes = [{ id: "pattern", name: "Pattern" }, { id: "song", name: "Song" }];
+const modes = transportItems.filter(item => item.action === "pattern" || item.action === "song")
+  .map(item => ({ id: item.action, name: item.label }));
+type Option = typeof transportItems[number]["action"];
 
 export function PatternModeControls({ picker }: { picker: PatternPicker }) {
   const reason = modeDisabled(picker);
@@ -45,23 +49,29 @@ export function TransportMenu({ picker, metronome, keyboard, onMetronome, onKeyb
     media.addEventListener("change", resize);
     return () => media.removeEventListener("change", resize);
   }, []);
+  const reason = modeDisabled(picker);
+  const items: MenuEntry<Option>[] = transportItems.map(item => {
+    const action = item.action;
+    return action === "pattern" || action === "song"
+      ? { ...item, disabled: !!reason, checked: { kind: "radio", value: picker.mode === action } }
+      : { ...item, checked: { kind: "checkbox", value: action === "metronome" ? metronome : keyboard } };
+  });
+  const choose = (action: Option) => {
+    if (action === "pattern" || action === "song") {
+      if (action !== picker.mode) void picker.changeMode(action);
+    } else if (action === "metronome") onMetronome();
+    else onKeyboard();
+  };
+  useFindBindings(Object.fromEntries(items.map(({ action, label, disabled, checked }) => [action, {
+    run: () => choose(action), disabled: disabled ? reason : undefined,
+    place: small ? "Top bar, Transport options" : "Top bar",
+    anchor: () => document.querySelector<HTMLElement>(small ? ".transport-more" : checked?.kind === "radio"
+      ? ".pattern-mode-controls button" : `.transport-buttons [aria-label="${label}"]`),
+  }])));
   return <div ref={box} className="transport-options" hidden={!small}>
     {small && <Menu label="Transport options" triggerClass="btn transport-more" title="Transport options"
       hint="Change playback mode, metronome or typing keyboard." onError={onError}
-      items={[
-        { action: "pattern", icon: "music-2", label: "Pattern", disabled: !!modeDisabled(picker),
-          checked: { kind: "radio", value: picker.mode === "pattern" } },
-        { action: "song", icon: "list-music", label: "Song", disabled: !!modeDisabled(picker),
-          checked: { kind: "radio", value: picker.mode === "song" } },
-        { action: "metronome", icon: "metronome", label: "Metronome", checked: { kind: "checkbox", value: metronome } },
-        { action: "keyboard", icon: "keyboard", label: "Typing keyboard", checked: { kind: "checkbox", value: keyboard } },
-      ]}
-      onAction={action => {
-        if (action === "pattern" || action === "song") {
-          if (action !== picker.mode) void picker.changeMode(action);
-        } else if (action === "metronome") onMetronome();
-        else onKeyboard();
-      }}>
+      items={items} onAction={choose}>
       <Icon name="ellipsis" /><span className="visually-hidden">Transport options</span>
     </Menu>}
   </div>;
