@@ -506,6 +506,7 @@ test("a refused stop after reload leaves the inherited tone ready to stop in Set
   await expect.poll(() => mock.eval("m => m.state.tone")).toBe(false);
   await expect(app.getByRole("button", { name: "Test tone", exact: true })).toBeVisible();
   await app.keyboard.press("Escape");
+  await expect(header(app).getByRole("button", { name: /^Settings/ })).toBeFocused();
   expect(await commands()).toEqual([false, false]);
 });
 

@@ -24,7 +24,14 @@ export function Popover({ anchor, label, panel, initialFocus, onClose, children 
         <Base.Positioner anchor={anchor} positionMethod="fixed" align="end" sideOffset={8} collisionPadding={8}
           collisionAvoidance={{ side: "none", align: "shift" }} className="kit-popover-position">
           <Base.Popup ref={panel} className="popover" aria-label={label} initialFocus={initialFocus}
-            onKeyDown={event => moveTab(event.currentTarget, event, false)}>
+            onKeyDown={event => {
+              moveTab(event.currentTarget, event, false);
+              // At the first control, let Base restore the opener. macOS Tab can skip it.
+              if (event.key === "Tab" && event.shiftKey && !event.defaultPrevented) {
+                event.preventDefault();
+                onClose();
+              }
+            }}>
             {children}
           </Base.Popup>
         </Base.Positioner>

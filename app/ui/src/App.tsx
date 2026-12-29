@@ -147,7 +147,11 @@ export function App() {
   const [testSignal] = useState(() => toneSwitch(testTone, setTone));
   const toneFailed = useCallback((error: unknown, on: boolean) => {
     toast(String(error), true);
-    if (!on) setOpen(true);
+    if (!on) {
+      // After a reload there is no opener for the popover to return to.
+      if (document.activeElement === document.body) outputAnchor.current?.querySelector("button")?.focus({ preventScroll: true });
+      setOpen(true);
+    }
   }, [toast]);
   const session = useSession(useCallback((message: string) => toast(message, true), [toast]));
   const { view } = session;
