@@ -38,11 +38,12 @@ export function useBlockDrag<T extends { pointer: number }>(identity: string) {
     };
   }, [identity, finish]);
 
-  function update(value: T) {
+  const update = useCallback((value: T) => {
     if (isProjectReplacing() || (held.current && value.pointer !== held.current.pointer)) return;
     if (!held.current) trackPendingInput(held, true);
     held.current = value;
     show(value);
-  }
-  return { draft, current: () => held.current, update, finish };
+  }, []);
+  const current = useCallback(() => held.current, []);
+  return { draft, current, update, finish };
 }
