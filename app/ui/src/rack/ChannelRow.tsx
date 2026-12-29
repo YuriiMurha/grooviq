@@ -27,6 +27,7 @@ interface Props {
   selected: boolean;
   onSelect: () => void;
   onNotes?: () => void;
+  onMixer?: (channel: ChannelView, opener: HTMLElement) => void;
   onExpand?: () => void;
   onDuplicate: (trigger: HTMLElement | null) => void;
   /** Asks whether to remove the channel. */
@@ -39,7 +40,7 @@ const PREVIEW_KEY = 60;
 /** One channel of the rack: mute, the name (press to hear it), volume, pan and solo. The steps
  * are drawn by the step grid beside the rows. Pressing a row selects it; Delete on a focused row
  * or its context menu asks to remove it. */
-export function ChannelRow({ height, after, channel, onMix, onError, selected, onSelect, onNotes, onExpand, onDuplicate, onRemove }: Props) {
+export function ChannelRow({ height, after, channel, onMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onDuplicate, onRemove }: Props) {
   /** The preview sounding now (its press), while the name is held. */
   const previewing = useRef<{ press: Press; off: (press: number) => Promise<unknown> } | null>(null);
   const pointer = useRef<number | null>(null);
@@ -51,6 +52,7 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
   const synth = channel.kind === "synth";
   const [mute, submitMute] = useSubmittedValue(channel.mute, mute => onMix({ mute }));
   const [solo, submitSolo] = useSubmittedValue(channel.solo, solo => onMix({ solo }));
+  const route = channel.mixerNumber === undefined ? "Master" : `Mixer track ${channel.mixerNumber}`;
 
   // A preview plays only while the person holds the name down: the sample, or the synth's C4.
   const preview = (on: boolean) => {
@@ -185,11 +187,10 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
         height, marginBottom: after,
       } as CSSProperties}
       onPointerDownCapture={(e) => {
-        // The piano button selects and opens in one action. Selecting first
-        // would move the existing editor here and immediately toggle it shut.
-        if (e.button === 0 && !(e.target as Element).closest(".notes-button")) onSelect();
+        // These buttons select on activation. Moving Notes on press would move the target before release.
+        if (e.button === 0 && !(e.target as Element).closest(".notes-button, .mixer-route")) onSelect();
       }}
-      onFocus={(event) => { if (!event.target.closest(".notes-button")) onSelect(); }}
+      onFocus={(event) => { if (!event.target.closest(".notes-button, .mixer-route")) onSelect(); }}
       onKeyDown={onRowKeyDown}
       onContextMenu={onContextMenu}
     >
@@ -281,6 +282,13 @@ export function ChannelRow({ height, after, channel, onMix, onError, selected, o
       >
         S
       </button>
+      {onMixer && height > 17 && (
+        <button type="button" className="mixer-route" aria-label={`Open ${route} for ${name}`}
+          title={`Open ${route} for ${name}`} data-hint={`Open ${route} for ${name}. F9 returns here.`}
+          onClick={event => onMixer(channel, event.currentTarget)}>
+          {channel.mixerNumber ?? "Master"}
+        </button>
+      )}
       {menu && (
         <RackMenu kind="row" anchor={menu} label={`${name} channel`} onKeyDown={menuKeys}>
           <button

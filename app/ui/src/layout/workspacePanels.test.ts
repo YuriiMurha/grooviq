@@ -6,6 +6,18 @@ const key = (state: WorkspacePanels, input: string, selected = 2) =>
 const notes = key(INITIAL_WORKSPACE, "F7");
 
 describe("workspace actions", () => {
+  it("a strip request closes Notes and replaces the previous target without toggling the mixer", () => {
+    const target = { generation: 1, channel: 4, track: 81 };
+    const routed = changePanels(notes, { type: "mixer", target });
+    expect(routed).toMatchObject({ lower: "mixer", open: null, full: false, mixerTarget: target });
+    const direct = changePanels(routed, { type: "mixer", target: { generation: 1, channel: 7 } });
+    expect(direct.lower).toBe("mixer");
+    expect(direct.mixerTarget?.track).toBeUndefined();
+    const closed = key(direct, "F9");
+    expect(closed.lower).toBe("playlist");
+    expect(key(closed, "F9").mixerTarget).toBeUndefined();
+  });
+
   it("rule 3: Escape dismisses a drag or a menu before the open row", () => {
     const layers = { dragging: true, menu: true };
     expect(escapeAction(notes, layers)).toBe("drag");

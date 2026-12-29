@@ -40,6 +40,7 @@ interface Props {
   onError?: (message: string) => void;
   /** Opens the piano roll on a channel (a click on a roll channel's preview). */
   onOpenRoll?: (channel: number) => void;
+  onOpenMixer?: (channel: ChannelView, opener: HTMLElement) => void;
   onExpand?: (channel: number) => void;
   onAdded?: (channel: number, kind: "synth" | "sampler") => void;
   editor?: ReturnType<typeof fitRowEditor>;
@@ -96,7 +97,7 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 /** The channel rack: a row per channel beside one step grid, then adding channels (button or
  * files dropped on the window), the pattern length and swing. */
 export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {},
-  onExpand, onAdded, editor, focusNotes, keyboard, releaseKeys, onPreviewHeight, onCommitHeight, createRenderer }: Props) {
+  onExpand, onAdded, onOpenMixer, editor, focusNotes, keyboard, releaseKeys, onPreviewHeight, onCommitHeight, createRenderer }: Props) {
   const project = useProject();
   const { view, apply, runFor, stamp } = project;
   const { channel: selected, select } = useSelection();
@@ -267,7 +268,8 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
       </header>
       {channels.length > 0 && (
         <div className="rack-body">
-          <div className="rack-rows" ref={rowsRef} style={{ height: layout.height }}>
+          <div className="rack-rows" ref={rowsRef} style={{ height: layout.height }}
+            data-master={onOpenMixer && channels.some(ch => ch.mixerTrack === undefined) || undefined}>
             {channels.map((ch, index) => (
               <ChannelRow
                 height={layout.rows[index].height}
@@ -279,6 +281,7 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
                 selected={ch.id === selected}
                 onSelect={() => select(ch.id)}
                 onNotes={() => onOpenRoll(ch.id)}
+                onMixer={onOpenMixer}
                 onExpand={() => onExpand?.(ch.id)}
                 onDuplicate={(trigger) => duplicate(ch.id, trigger)}
                 onRemove={() => setRemoving(ch)}
