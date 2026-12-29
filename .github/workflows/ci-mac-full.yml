@@ -32,6 +32,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
+        timeout-minutes: 3
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -82,7 +83,7 @@ jobs:
       - name: Run workspace tests
         id: nextest
         shell: bash
-        run: rm -f target/nextest/ci/junit.xml && cargo nextest run --workspace --all-features --profile ci
+        run: rm -f target/nextest/ci/junit.xml && cargo nextest run --workspace --all-features --profile ci --config profile.test.package.grooviq-project.opt-level=1 --config profile.test.package.grooviq-engine.opt-level=1
       # Unlike the package-scoped local replay command, the workspace unifies features across
       # members, enabling engine profiling for the project replay. Both run the same transcript
       # assertions, which do not test feature absence.
@@ -108,7 +109,7 @@ jobs:
           path: target/nextest/ci/junit.xml
           retention-days: 7
       - name: Run workspace doctests
-        run: cargo test --workspace --all-features --doc
+        run: cargo test --workspace --all-features --doc --config profile.test.package.grooviq-project.opt-level=1 --config profile.test.package.grooviq-engine.opt-level=1
       - name: Note-edit budget runner tests
         run: node --test scripts/notes-edit-budget.test.mjs
       - name: Optimized 10,000-note edit budget

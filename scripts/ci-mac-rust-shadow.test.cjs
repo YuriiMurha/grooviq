@@ -407,6 +407,20 @@ test("the full Mac job matches every native CI step, command and build setting",
   assert.deepEqual([fullJob.steps[0], ...fullJob.steps.slice(2)], expected);
 });
 
+test("nightly dist goldens use the release targets and verification command", () => {
+  const nightly = readWorkflow("ci-dist-goldens.yml").jobs["dist-goldens"];
+  const release = readWorkflow("release.yml").jobs.build;
+  const targets = job => job.strategy.matrix.include.map(({ os, target }) => ({ os, target }));
+  const guard = job => {
+    const steps = job.steps.filter(step => step.name === "Verify dist golden renders");
+    assert.equal(steps.length, 1);
+    const [{ shell, run }] = steps;
+    return { shell, run };
+  };
+  assert.deepEqual(targets(nightly), targets(release));
+  assert.deepEqual(guard(nightly), guard(release));
+});
+
 test("the full verification summary binds the checkout to the event commit and its tree", t => {
   const [job] = Object.values(readWorkflow("ci-mac-full.yml").jobs);
   const step = job.steps[1];
