@@ -688,15 +688,11 @@ impl AudioProcessor {
                         self.graph.remove_channel(id);
                     }
                 }
-                Msg::SetSamplerRevision { channel, bank } => {
-                    let leaving = if self.faulted {
-                        Some(bank)
-                    } else {
-                        self.graph.set_sampler_revision(channel, bank)
-                    };
-                    if let Some(old) = leaving {
-                        self.discard(Trash::SamplerRevision(old));
+                Msg::PublishSampler(mut update) => {
+                    if !self.faulted {
+                        self.graph.publish_sampler(&mut update);
                     }
+                    self.discard(Trash::SamplerUpdate(update));
                 }
                 Msg::SetSample { channel, sample } => {
                     let leaving = if self.faulted {
@@ -1463,6 +1459,45 @@ mod tests {
             cmd,
             mode_changed: matches!(cmd, Command::SetPlaybackMode { .. }),
             seek_id: None,
+        }
+    }
+
+    #[test]
+    fn stale_and_faulted_publications_return_the_entire_update() {
+        use grooviq_dsp::sampler::{KeyMode, Region, RegionBank, SPEC};
+        let (mut p, mut commands, mut trash) = processor();
+        let mut channel = node(1);
+        channel.instance = 10;
+        assert!(commands.push(Msg::AddChannel(channel)).is_ok());
+        p.process(&mut [0.; BLOCK * 2], 2);
+        for instance in [9, 10] {
+            if instance == 10 {
+                p.fault();
+            }
+            let audio = sample();
+            let bank = Arc::new(
+                RegionBank::new(
+                    audio.clone(),
+                    &[Region::new(0, 60, 0..audio.len())],
+                    KeyMode::Whole,
+                )
+                .unwrap(),
+            );
+            let update = crate::command::SamplerUpdate {
+                channel: ChannelId(1),
+                instance,
+                replace: true,
+                sample: Some(audio.clone()),
+                bank: Some(bank.clone()),
+                changes: [None; SPEC.len()],
+            };
+            assert!(commands.push(Msg::PublishSampler(Box::new(update))).is_ok());
+            p.process(&mut [0.; BLOCK * 2], 2);
+            let Ok(Trash::SamplerUpdate(returned)) = trash.pop() else {
+                panic!("missing sampler return")
+            };
+            assert!(Arc::ptr_eq(returned.sample.as_ref().unwrap(), &audio));
+            assert!(Arc::ptr_eq(returned.bank.as_ref().unwrap(), &bank));
         }
     }
 

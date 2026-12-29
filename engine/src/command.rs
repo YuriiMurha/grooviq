@@ -269,6 +269,17 @@ impl Command {
     }
 }
 
+/// One allocation carries the new sound in and displaced owners out.
+/// None in the parameter array leaves that control untouched.
+pub(crate) struct SamplerUpdate {
+    pub channel: ChannelId,
+    pub instance: u64,
+    pub replace: bool,
+    pub sample: Option<Arc<SampleBuf>>,
+    pub bank: Option<Arc<RegionBank>>,
+    pub changes: [Option<f32>; grooviq_dsp::sampler::SPEC.len()],
+}
+
 /// What travels through the command queue to the processor.
 pub(crate) enum Msg {
     /// A clamped command for the block that contains frame `due` (0: the next block).
@@ -292,11 +303,7 @@ pub(crate) enum Msg {
         channel: ChannelId,
         sample: Option<Arc<SampleBuf>>,
     },
-    /// A complete revision for future triggers. The current voices keep their source.
-    SetSamplerRevision {
-        channel: ChannelId,
-        bank: Arc<RegionBank>,
-    },
+    PublishSampler(Box<SamplerUpdate>),
     /// The pattern to play; the old one goes back through the trash queue.
     SetPattern(Box<PatternData>),
     SetSong(Box<crate::SongData>),
@@ -403,11 +410,13 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
                 cut.push(id);
                 continue;
             }
-            Msg::AddChannel(_)
-            | Msg::SetSamplerRevision { .. }
-            | Msg::SetPattern(_)
-            | Msg::SetSong(_)
-            | Msg::SetMix(_) => {
+            Msg::PublishSampler(update) => {
+                if update.replace {
+                    cut.push(update.channel);
+                }
+                continue;
+            }
+            Msg::AddChannel(_) | Msg::SetPattern(_) | Msg::SetSong(_) | Msg::SetMix(_) => {
                 continue;
             }
             // The rebuilt graph already has its sources and mix; only its transport
@@ -512,6 +521,7 @@ pub(crate) enum Trash {
     Channel(Box<ChannelNode>),
     Sample(Arc<SampleBuf>),
     SamplerRevision(Arc<RegionBank>),
+    SamplerUpdate(Box<SamplerUpdate>),
     Pattern(Box<PatternData>),
     Song(Box<crate::SongData>),
     Timeline(Box<TimelineUpdate>),

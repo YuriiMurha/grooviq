@@ -569,14 +569,11 @@ impl Graph {
         }
     }
 
-    pub(crate) fn set_sampler_revision(
-        &mut self,
-        id: ChannelId,
-        bank: Arc<RegionBank>,
-    ) -> Option<Arc<RegionBank>> {
-        match self.channel(id) {
-            Some(channel) => channel.set_sampler_revision(bank),
-            None => Some(bank),
+    pub(crate) fn publish_sampler(&mut self, update: &mut crate::command::SamplerUpdate) {
+        if let Some(channel) = self.channel(update.channel)
+            && channel.instance == update.instance
+        {
+            channel.publish_sampler(update);
         }
     }
 
