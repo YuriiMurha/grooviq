@@ -1,4 +1,18 @@
+import { settlePattern } from "../api/patterns";
+import type { ProjectView } from "../api/project";
 import { beginProjectTransition, finishAdjustments } from "./pending";
+
+export async function settleForClose(
+  signal: AbortSignal,
+  settle: () => Promise<boolean>,
+  adopt: (view: ProjectView) => void,
+) {
+  if (!await settle() || signal.aborted) return false;
+  const reply = await settlePattern(undefined, signal);
+  if (reply.status === "refused" || signal.aborted) return false;
+  adopt(reply.state.view);
+  return reply.state.view;
+}
 
 /** Only a confirmed clean result can bypass the question. A repeated close
  * supersedes the first check, so a late answer cannot override Cancel. */
@@ -9,7 +23,8 @@ export function closeRequests(
   leave: () => void,
 ) {
   let cancel: (() => void) | undefined;
-  const request = (dirty: boolean) => {
+  const request = (dirty: boolean, questionOpen: boolean) => {
+    if (questionOpen) return;
     if (busy.current || dirty) {
       cancel?.();
       finishAdjustments();
