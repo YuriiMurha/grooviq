@@ -40,13 +40,13 @@
   --overlay-shadow: rgba(4, 4, 22, 0.9);
   --overlay-scrim: rgba(4, 4, 22, 0.66);
   --control-shadow: rgba(3, 4, 16, 0.5);
-  --step-a: #1a1e40;        /* beats 1 and 3 of the bar */
-  --step-b: #14183a;        /* beats 2 and 4 */
+  --step-a: #2a2e56;        /* beats 1 and 3 of the bar */
+  --step-b: #22274a;        /* beats 2 and 4 */
   --step-lit: #2a3566;      /* a lit step above its velocity fill */
   --grid-focus: var(--select);    /* the step grid's keyboard focus ring */
   --rec: #f0504a;           /* Riso Bright Red: the record button while it records */
   --on-rec: var(--paper);
-  --knob-track: #2a3062;
+  --knob-track: #32396d;
   --knob-gap: var(--bg);
   --reg-x: 2px;             /* the one misregistration vector, used everywhere */
   --reg-y: 2px;
