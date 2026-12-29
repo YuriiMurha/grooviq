@@ -124,7 +124,7 @@ fn audio_schedule(clips: &[(u32, Vec<Stereo>)]) -> AudioSchedule {
             id,
             source_rate: RATE as u32,
             source_frames: FRAMES as u64,
-            decoded: Some(Arc::new(SampleBuf { rate: RATE, l, r })),
+            decoded: Some(Arc::new(SampleBuf::try_new(RATE, l, r).unwrap())),
         });
         entries.push(AudioClip {
             id,

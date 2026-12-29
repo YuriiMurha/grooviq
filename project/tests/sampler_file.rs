@@ -1010,11 +1010,7 @@ fn moved() -> (SamplerEdit, Arc<grooviq_dsp::sampler::SampleBuf>) {
         .with_triggers(&[0, 80, 192])
         .unwrap();
     let l: Vec<_> = (0..256).map(|i| (i + 1) as f32 / 512.).collect();
-    let pcm = Arc::new(grooviq_dsp::sampler::SampleBuf {
-        rate: 48000.,
-        r: l.clone(),
-        l,
-    });
+    let pcm = Arc::new(grooviq_dsp::sampler::SampleBuf::try_new(48000., l.clone(), l).unwrap());
     (edit, pcm)
 }
 

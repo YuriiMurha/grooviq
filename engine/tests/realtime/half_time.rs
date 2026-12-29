@@ -65,11 +65,12 @@ fn live_half_time_install_tempo_retrigger_and_removal_are_realtime() {
     const RETRIGGER_FRAME: usize = TEMPO_FRAME + 6893;
     const SOURCE_FRAMES: usize = 16_384;
     let frames = 0..SOURCE_FRAMES;
-    let sample = SampleBuf {
-        rate: SR,
-        l: frames.clone().map(|i| (i % 997) as f32 / 4096.0).collect(),
-        r: frames.map(|i| -((i * 7 % 991) as f32) / 4096.0).collect(),
-    };
+    let sample = SampleBuf::try_new(
+        SR,
+        frames.clone().map(|i| (i % 997) as f32 / 4096.0).collect(),
+        frames.map(|i| -((i * 7 % 991) as f32) / 4096.0).collect(),
+    )
+    .unwrap();
     let (audio, diagnostics) = AudioSchedule::build(
         vec![AudioAsset {
             id: 1,

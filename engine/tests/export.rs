@@ -28,11 +28,7 @@ fn defaults() -> Vec<f32> {
 fn click() -> Arc<SampleBuf> {
     let mut l = vec![0.0; 16];
     l[0] = 1.0;
-    Arc::new(SampleBuf {
-        rate: SR as f32,
-        r: l.clone(),
-        l,
-    })
+    Arc::new(SampleBuf::try_new(SR as f32, l.clone(), l).unwrap())
 }
 
 /// `seconds` of a decaying 220 Hz sine (left) and 330 Hz (right), peak 0.6.
@@ -46,21 +42,13 @@ fn tone(seconds: f32) -> Arc<SampleBuf> {
             })
             .collect()
     };
-    Arc::new(SampleBuf {
-        rate: SR as f32,
-        l: wave(220.0),
-        r: wave(330.0),
-    })
+    Arc::new(SampleBuf::try_new(SR as f32, wave(220.0), wave(330.0)).unwrap())
 }
 
 /// `seconds` of 0.5.
 fn dc(seconds: f32) -> Arc<SampleBuf> {
     let n = (seconds * SR as f32) as usize;
-    Arc::new(SampleBuf {
-        rate: SR as f32,
-        l: vec![0.5; n],
-        r: vec![0.5; n],
-    })
+    Arc::new(SampleBuf::try_new(SR as f32, vec![0.5; n], vec![0.5; n]).unwrap())
 }
 
 fn channel(id: u32, sample: &Arc<SampleBuf>, sampler: Vec<f32>, mix: ChannelMix) -> ChannelSetup {
@@ -335,11 +323,7 @@ fn a_tenth_of_a_second_of_silence_ends_the_tail() {
         let mut l = vec![0.5; n(0.05)];
         l.extend(vec![0.0; n(gap)]);
         l.extend(vec![0.5; n(0.05)]);
-        let sample = Arc::new(SampleBuf {
-            rate: SR as f32,
-            r: l.clone(),
-            l,
-        });
+        let sample = Arc::new(SampleBuf::try_new(SR as f32, l.clone(), l).unwrap());
         EngineState {
             bpm: 140.0,
             channels: vec![channel(1, &sample, defaults(), ChannelMix::default())],
@@ -508,11 +492,7 @@ fn eight_second_export() -> std::time::Duration {
 /// `seconds` of the constant `value` on both sides.
 fn dc_at(seconds: f32, value: f32) -> Arc<SampleBuf> {
     let n = (seconds * SR as f32) as usize;
-    Arc::new(SampleBuf {
-        rate: SR as f32,
-        l: vec![value; n],
-        r: vec![value; n],
-    })
+    Arc::new(SampleBuf::try_new(SR as f32, vec![value; n], vec![value; n]).unwrap())
 }
 
 /// One note of `sample` on the last step, at unity gain with declick off, so the sample's

@@ -101,7 +101,7 @@ mod counts {
             s.set_param(pitch_track as u32, 0.0);
         }
         let rate = SR * fixed_step.unwrap_or(1.0);
-        s.set_sample(Some(Arc::new(SampleBuf { rate, l, r })));
+        s.set_sample(Some(Arc::new(SampleBuf::try_new(rate, l, r).unwrap())));
         let s = settle(s, &chord(55, voices));
         assert_eq!(s.active_voices(), voices);
         s
@@ -229,11 +229,14 @@ mod counts {
     // Identical voices, events, and output blocks. Only the routing differs.
     fn channel_scene(strips: bool) -> (Controller, AudioProcessor, Vec<f32>) {
         use grooviq_engine::mixer::*;
-        let sample = Arc::new(SampleBuf {
-            rate: SR,
-            l: vec![0.004; 2 * SAMPLE_RATE as usize],
-            r: vec![-0.002; 2 * SAMPLE_RATE as usize],
-        });
+        let sample = Arc::new(
+            SampleBuf::try_new(
+                SR,
+                vec![0.004; 2 * SAMPLE_RATE as usize],
+                vec![-0.002; 2 * SAMPLE_RATE as usize],
+            )
+            .unwrap(),
+        );
         let channels = (1..=64)
             .map(|id| {
                 ChannelSetup::sampler(

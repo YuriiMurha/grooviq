@@ -69,11 +69,9 @@ fn rig(
         DecodedSamples {
             samples: [(
                 id,
-                Arc::new(SampleBuf {
-                    rate: 48_000.0,
-                    l: vec![0.5; frames],
-                    r: vec![0.5; frames],
-                }),
+                Arc::new(
+                    SampleBuf::try_new(48_000.0, vec![0.5; frames], vec![0.5; frames]).unwrap(),
+                ),
             )]
             .into(),
             ..Default::default()
@@ -454,11 +452,7 @@ fn sample_relink_generation_and_shared_eviction_retire_real_capabilities() {
             name: "tiny.wav".into(),
             bytes: Arc::new(vec![]),
         },
-        Arc::new(SampleBuf {
-            rate: 48000.0,
-            l: vec![0.2; 2],
-            r: vec![0.2; 2],
-        }),
+        Arc::new(SampleBuf::try_new(48000.0, vec![0.2; 2], vec![0.2; 2]).unwrap()),
         Instant::now(),
     )
     .unwrap();
@@ -537,11 +531,7 @@ fn new_project_reuses_channel_id_without_accepting_old_target() {
                 name: "tiny.wav".into(),
                 bytes: Arc::new(vec![]),
             },
-            Arc::new(SampleBuf {
-                rate: 48000.0,
-                l: vec![0.5],
-                r: vec![0.5],
-            }),
+            Arc::new(SampleBuf::try_new(48000.0, vec![0.5], vec![0.5]).unwrap()),
             Instant::now(),
         )
         .unwrap()

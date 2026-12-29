@@ -540,11 +540,7 @@ fn settings_and_pcm_are_validated_before_preparing_audio() {
     );
     for bad in [
         source(vec![f32::NAN; 4]),
-        Arc::new(SampleBuf {
-            rate: RATE,
-            l: vec![0.; 4],
-            r: vec![0.; 3],
-        }),
+        Arc::new(SampleBuf::try_new(RATE, vec![0.; 4], vec![0.; 3]).unwrap()),
     ] {
         assert_eq!(
             RegionBank::new(bad, std::slice::from_ref(&slot), KeyMode::Whole).err(),

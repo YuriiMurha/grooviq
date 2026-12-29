@@ -105,7 +105,7 @@ fn noise_sample(rate: f32) -> Arc<SampleBuf> {
     let len = 10 * SR as usize;
     let l: Vec<f32> = (0..len).map(|_| next()).collect();
     let r: Vec<f32> = (0..len).map(|_| next()).collect();
-    Arc::new(SampleBuf { rate, l, r })
+    Arc::new(SampleBuf::try_new(rate, l, r).unwrap())
 }
 
 /// A sampler playing a long sample: keys from 55 up, so most voices read between frames

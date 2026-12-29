@@ -44,11 +44,7 @@ fn wav() -> Vec<u8> {
     bytes
 }
 fn sample() -> Arc<SampleBuf> {
-    Arc::new(SampleBuf {
-        rate: 48000.0,
-        l: vec![0.1; 2],
-        r: vec![0.1; 2],
-    })
+    Arc::new(SampleBuf::try_new(48000.0, vec![0.1; 2], vec![0.1; 2]).unwrap())
 }
 impl Rig {
     fn drain(&mut self) {

@@ -1183,11 +1183,9 @@ mod tests {
                     c.send(Command::Play).unwrap();
                 }
             }
-            let sample = Arc::new(crate::SampleBuf {
-                rate: 48_000.,
-                l: vec![0.4; 4096],
-                r: vec![0.4; 4096],
-            });
+            let sample = Arc::new(
+                crate::SampleBuf::try_new(48_000., vec![0.4; 4096], vec![0.4; 4096]).unwrap(),
+            );
             let id = slot.preview.begin().unwrap();
             assert_eq!(slot.preview.play(id, &sample), Ok(true));
             let mut heard = [0.; 257];
@@ -1222,11 +1220,7 @@ mod tests {
         };
 
         let audio = |value| {
-            Arc::new(SampleBuf {
-                rate: 48_000.,
-                l: vec![value; 1024],
-                r: vec![value; 1024],
-            })
+            Arc::new(SampleBuf::try_new(48_000., vec![value; 1024], vec![value; 1024]).unwrap())
         };
         let (control, processor) = engine_with(
             EngineConfig {
@@ -1283,11 +1277,8 @@ mod tests {
     #[test]
     fn preview_failure_reopen_and_detach_invalidate_every_old_owner() {
         let (_c, slot) = populated_slot();
-        let sample = Arc::new(crate::SampleBuf {
-            rate: 48_000.,
-            l: vec![1.; 1024],
-            r: vec![1.; 1024],
-        });
+        let sample =
+            Arc::new(crate::SampleBuf::try_new(48_000., vec![1.; 1024], vec![1.; 1024]).unwrap());
         let id = slot.preview.begin().unwrap();
         assert_eq!(slot.preview.play(id, &sample), Ok(true));
         let claim = slot.claim_control();
@@ -1340,11 +1331,8 @@ mod tests {
     #[test]
     fn rendering_keeps_samples_alive_until_control_replaces_processor() {
         use crate::{ChannelId, ChannelMix, ChannelSetup, EngineState, SampleBuf, engine_with};
-        let sample = Arc::new(SampleBuf {
-            rate: 48_000.0,
-            l: vec![0.5; 480],
-            r: vec![0.5; 480],
-        });
+        let sample =
+            Arc::new(SampleBuf::try_new(48_000.0, vec![0.5; 480], vec![0.5; 480]).unwrap());
         let weak = Arc::downgrade(&sample);
         let (c, p) = engine_with(
             EngineConfig {
@@ -2041,11 +2029,8 @@ mod tests {
                 id: SourceId::Channel(1),
                 destination: MASTER,
             });
-            let sample = Arc::new(SampleBuf {
-                rate: 48000.,
-                l: vec![0.25; 1024],
-                r: vec![0.25; 1024],
-            });
+            let sample =
+                Arc::new(SampleBuf::try_new(48000., vec![0.25; 1024], vec![0.25; 1024]).unwrap());
             state.channels.push(ChannelSetup::sampler(
                 id,
                 Some(sample),
@@ -2534,11 +2519,9 @@ mod tests {
             f.shared.guard.store(guard, Ordering::Release);
             assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
             f.assert_refused_and_restored(&f.select(&f.new));
-            let sample = Arc::new(crate::SampleBuf {
-                rate: 48_000.,
-                l: vec![0.5; 1024],
-                r: vec![0.5; 1024],
-            });
+            let sample = Arc::new(
+                crate::SampleBuf::try_new(48_000., vec![0.5; 1024], vec![0.5; 1024]).unwrap(),
+            );
             let id = f.shared.slot.preview.begin().unwrap();
             assert_eq!(f.shared.slot.preview.play(id, &sample), Ok(true));
             let mut pcm = [0.0; BLOCK * 2];
@@ -3095,11 +3078,8 @@ mod loom {
             });
             route.slot.preview.set_rate(48_000);
             let id = route.slot.preview.begin().unwrap();
-            let sample = Arc::new(crate::SampleBuf {
-                rate: 48_000.,
-                l: vec![1.; 4],
-                r: vec![1.; 4],
-            });
+            let sample =
+                Arc::new(crate::SampleBuf::try_new(48_000., vec![1.; 4], vec![1.; 4]).unwrap());
             assert_eq!(route.slot.preview.play(id, &sample), Ok(true));
             let other = ModelArc::clone(&route);
             let callback = model_thread::spawn(move || other.callback(id));
@@ -3120,11 +3100,9 @@ mod loom {
             let id = slot.preview.begin().unwrap();
             let other = ModelArc::clone(&slot);
             let publish = model_thread::spawn(move || {
-                let sample = Arc::new(crate::SampleBuf {
-                    rate: 48_000.,
-                    l: vec![1.; 128],
-                    r: vec![1.; 128],
-                });
+                let sample = Arc::new(
+                    crate::SampleBuf::try_new(48_000., vec![1.; 128], vec![1.; 128]).unwrap(),
+                );
                 assert_eq!(other.preview.play(id, &sample), Ok(true));
             });
             let mut claim = slot.try_claim().unwrap();
@@ -3156,11 +3134,9 @@ mod loom {
             });
             let other = ModelArc::clone(&slot);
             let publisher = model_thread::spawn(move || {
-                let sample = Arc::new(crate::SampleBuf {
-                    rate: 48_000.,
-                    l: vec![1.; 128],
-                    r: vec![1.; 128],
-                });
+                let sample = Arc::new(
+                    crate::SampleBuf::try_new(48_000., vec![1.; 128], vec![1.; 128]).unwrap(),
+                );
                 assert_eq!(other.preview.play(id, &sample), Ok(true));
             });
             wait.recv().unwrap();
@@ -3183,11 +3159,8 @@ mod loom {
             let slot = ModelArc::new(AudioSlot::new(Arc::new(LiveShared::default())));
             slot.preview.set_rate(48_000);
             let id = slot.preview.begin().unwrap();
-            let sample = Arc::new(crate::SampleBuf {
-                rate: 48_000.,
-                l: vec![1.; 4],
-                r: vec![1.; 4],
-            });
+            let sample =
+                Arc::new(crate::SampleBuf::try_new(48_000., vec![1.; 4], vec![1.; 4]).unwrap());
             assert_eq!(slot.preview.play(id, &sample), Ok(true));
             let other = ModelArc::clone(&slot);
             let stop = model_thread::spawn(move || other.preview.stop());

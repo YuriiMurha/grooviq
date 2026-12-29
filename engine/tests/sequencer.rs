@@ -26,21 +26,13 @@ fn cfg(sample_rate: f32) -> EngineConfig {
 fn click() -> Arc<SampleBuf> {
     let mut l = vec![0.0; 16];
     l[0] = 1.0;
-    Arc::new(SampleBuf {
-        rate: SR,
-        r: l.clone(),
-        l,
-    })
+    Arc::new(SampleBuf::try_new(SR, l.clone(), l).unwrap())
 }
 
 /// Two seconds of 0.5.
 fn dc() -> Arc<SampleBuf> {
     let n = 2 * SR as usize;
-    Arc::new(SampleBuf {
-        rate: SR,
-        l: vec![0.5; n],
-        r: vec![0.5; n],
-    })
+    Arc::new(SampleBuf::try_new(SR, vec![0.5; n], vec![0.5; n]).unwrap())
 }
 
 /// Sampler parameters at their defaults with declick off (one-shot by default).
@@ -444,11 +436,7 @@ fn a_note_off_owed_across_an_idle_block_end_does_not_cut_the_next_hit() {
 fn gated(len: usize, notes: Vec<SeqNote>) -> EngineState {
     let mut gate = exact();
     gate[ONE_SHOT] = 0.0;
-    let sample = Arc::new(SampleBuf {
-        rate: SR,
-        l: vec![0.5; len],
-        r: vec![0.5; len],
-    });
+    let sample = Arc::new(SampleBuf::try_new(SR, vec![0.5; len], vec![0.5; len]).unwrap());
     EngineState {
         bpm: 120.0,
         channels: vec![channel(1, &sample, gate)],
@@ -724,11 +712,7 @@ fn a_new_sample_rate_mid_play_keeps_the_position() {
     // A click recorded at 96 kHz reads as one frame at both rates.
     let mut l = vec![0.0; 16];
     l[0] = 1.0;
-    let click96 = Arc::new(SampleBuf {
-        rate: 96_000.0,
-        r: l.clone(),
-        l,
-    });
+    let click96 = Arc::new(SampleBuf::try_new(96_000.0, l.clone(), l).unwrap());
     let every: Vec<u32> = (0..16).collect();
     let state = EngineState {
         bpm: 120.0,
@@ -770,11 +754,7 @@ fn a_new_sample_rate_mid_play_keeps_the_position() {
 fn clicks96(bpm: f32) -> EngineState {
     let mut l = vec![0.0; 16];
     l[0] = 1.0;
-    let click96 = Arc::new(SampleBuf {
-        rate: 96_000.0,
-        r: l.clone(),
-        l,
-    });
+    let click96 = Arc::new(SampleBuf::try_new(96_000.0, l.clone(), l).unwrap());
     let every: Vec<u32> = (0..16).collect();
     EngineState {
         bpm,
@@ -919,11 +899,7 @@ fn a_new_rate_mid_play_neither_replays_nor_skips_a_note() {
     // that starts one frame after a tick's frame: that tick has played and must not again.
     let mut l = vec![0.0; 16];
     l[0] = 1.0;
-    let click44 = Arc::new(SampleBuf {
-        rate: 44_100.0,
-        r: l.clone(),
-        l,
-    });
+    let click44 = Arc::new(SampleBuf::try_new(44_100.0, l.clone(), l).unwrap());
     let every: Vec<u32> = (0..3_840).collect();
     let state = EngineState {
         bpm: 120.0,

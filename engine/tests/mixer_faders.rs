@@ -56,11 +56,10 @@ fn fixture_with_inputs(
             id,
             source_rate: rate as u32,
             source_frames: frames,
-            decoded: Some(Arc::new(SampleBuf {
-                rate,
-                l: vec![l; frames as usize],
-                r: vec![r; frames as usize],
-            })),
+            decoded: Some(Arc::new(
+                SampleBuf::try_new(rate, vec![l; frames as usize], vec![r; frames as usize])
+                    .unwrap(),
+            )),
         });
         clips.push(AudioClip {
             id,

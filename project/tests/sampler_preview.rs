@@ -27,11 +27,14 @@ fn preview_gates_follow_written_notes_in_project_time() {
         let frame = |tick: u32| trim + ticks_to_frames(tick as f64, bpm, 48000.);
         let end = frame(bar + 3);
         let frames = if tail { frame(bar + 260) } else { end };
-        let audio = Arc::new(SampleBuf {
-            rate: 48000.,
-            l: vec![0.25; frames as usize],
-            r: vec![-0.25; frames as usize],
-        });
+        let audio = Arc::new(
+            SampleBuf::try_new(
+                48000.,
+                vec![0.25; frames as usize],
+                vec![-0.25; frames as usize],
+            )
+            .unwrap(),
+        );
         let mut edit = SamplerEdit::new(&file, 48000, frames).unwrap();
         edit.mode = Playback::Slices;
         edit.tempo = sample_bpm.map(|value| Accepted {

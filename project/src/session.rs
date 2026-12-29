@@ -4181,11 +4181,7 @@ mod dirty_tests {
         s.add_channel(
             Path::new("unit.wav"),
             file,
-            Arc::new(SampleBuf {
-                rate: 48_000.0,
-                l: vec![0.0; 4],
-                r: vec![0.0; 4],
-            }),
+            Arc::new(SampleBuf::try_new(48_000.0, vec![0.0; 4], vec![0.0; 4]).unwrap()),
             now,
         )
         .unwrap();
@@ -4375,11 +4371,7 @@ mod dirty_tests {
     #[test]
     fn undoing_the_sample_replacement_itself_restores_the_saved_bytes() {
         let (mut s, dir, now) = rig();
-        let sample = Arc::new(SampleBuf {
-            rate: 48_000.0,
-            l: vec![0.0; 8],
-            r: vec![0.0; 8],
-        });
+        let sample = Arc::new(SampleBuf::try_new(48_000.0, vec![0.0; 8], vec![0.0; 8]).unwrap());
         let file = |byte| crate::SampleFile {
             name: "beat.wav".into(),
             bytes: Arc::new(vec![byte; 8]),
@@ -4414,11 +4406,7 @@ mod dirty_tests {
                     name: "clip.wav".into(),
                     bytes: Arc::new(Vec::new()),
                 },
-                Arc::new(SampleBuf {
-                    rate: 48_000.0,
-                    l: vec![0.0; 8],
-                    r: vec![0.0; 8],
-                }),
+                Arc::new(SampleBuf::try_new(48_000.0, vec![0.0; 8], vec![0.0; 8]).unwrap()),
                 now,
             )
             .unwrap()

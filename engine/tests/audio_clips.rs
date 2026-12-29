@@ -19,11 +19,14 @@ fn schedule(c: Vec<AudioClip>) -> AudioSchedule {
             id: 1,
             source_rate: 48000,
             source_frames: 6,
-            decoded: Some(Arc::new(SampleBuf {
-                rate: 48000.0,
-                l: vec![0., 1., 2., 3., 4., 5.],
-                r: vec![0., -1., -2., -3., -4., -5.],
-            })),
+            decoded: Some(Arc::new(
+                SampleBuf::try_new(
+                    48000.0,
+                    vec![0., 1., 2., 3., 4., 5.],
+                    vec![0., -1., -2., -3., -4., -5.],
+                )
+                .unwrap(),
+            )),
         }],
         c,
     )
@@ -112,11 +115,9 @@ fn admission_asset() -> AudioAsset {
         id: 1,
         source_rate: 8000,
         source_frames: 8,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: 8000.0,
-            l: vec![0.25; 8],
-            r: vec![-0.25; 8],
-        })),
+        decoded: Some(Arc::new(
+            SampleBuf::try_new(8000.0, vec![0.25; 8], vec![-0.25; 8]).unwrap(),
+        )),
     }
 }
 
@@ -239,11 +240,10 @@ fn fractional_trim_does_not_mix_excluded_neighbors() {
         id: 1,
         source_rate: 8000,
         source_frames: 3,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: 8000.0,
-            l: vec![100.0, 1.0, 100.0],
-            r: vec![-100.0, -1.0, -100.0],
-        })),
+        decoded: Some(Arc::new(
+            SampleBuf::try_new(8000.0, vec![100.0, 1.0, 100.0], vec![-100.0, -1.0, -100.0])
+                .unwrap(),
+        )),
     };
     for reverse in [false, true] {
         let c = AudioClip {
@@ -290,11 +290,14 @@ fn long_state(rate: u32, frames: usize) -> EngineState {
         id: 1,
         source_rate: rate,
         source_frames: frames as u64,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: rate as f32,
-            l: (0..frames).map(|i| i as f32 / frames as f32).collect(),
-            r: vec![0.; frames],
-        })),
+        decoded: Some(Arc::new(
+            SampleBuf::try_new(
+                rate as f32,
+                (0..frames).map(|i| i as f32 / frames as f32).collect(),
+                vec![0.; frames],
+            )
+            .unwrap(),
+        )),
     };
     let mut c = clip();
     c.source_start = 0;
@@ -402,11 +405,9 @@ fn provenance_time_mapping_and_one_frame() {
         id: 1,
         source_rate: 48000,
         source_frames: 4,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: 96000.,
-            l: vec![1., 2., 3., 4.],
-            r: vec![1., 2., 3., 4.],
-        })),
+        decoded: Some(Arc::new(
+            SampleBuf::try_new(96000., vec![1., 2., 3., 4.], vec![1., 2., 3., 4.]).unwrap(),
+        )),
     };
     let (audio, w) = AudioSchedule::build(vec![a], vec![c]).unwrap();
     assert_eq!(w.len(), 1);
@@ -542,11 +543,9 @@ fn capacity_at_adjacent_half_open_endpoints_never_drops_onsets() {
         id: 1,
         source_rate: 48000,
         source_frames: 15,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: 48000.,
-            l: vec![0.001; 15],
-            r: vec![0.; 15],
-        })),
+        decoded: Some(Arc::new(
+            SampleBuf::try_new(48000., vec![0.001; 15], vec![0.; 15]).unwrap(),
+        )),
     };
     // At 400 BPM a tick is 7.5 frames; two ticks are exactly 15 frames.
     let base = AudioClip {
@@ -592,11 +591,9 @@ fn generated_sine_resampling_and_slice_reference() {
             id: 1,
             source_rate: rate,
             source_frames: 1000,
-            decoded: Some(Arc::new(SampleBuf {
-                rate: rate as f32,
-                l: l.clone(),
-                r: l.clone(),
-            })),
+            decoded: Some(Arc::new(
+                SampleBuf::try_new(rate as f32, l.clone(), l.clone()).unwrap(),
+            )),
         };
         let c = AudioClip {
             source_start: 10,
@@ -643,11 +640,14 @@ fn nonzero_loop_start_and_carry_are_fixed_seconds() {
         id: 1,
         source_rate: 48000,
         source_frames: 48000,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: 48000.,
-            l: (0..48000).map(|i| i as f32 / 48000.).collect(),
-            r: vec![0.; 48000],
-        })),
+        decoded: Some(Arc::new(
+            SampleBuf::try_new(
+                48000.,
+                (0..48000).map(|i| i as f32 / 48000.).collect(),
+                vec![0.; 48000],
+            )
+            .unwrap(),
+        )),
     };
     let c = AudioClip {
         start_tick: 240,
@@ -695,16 +695,8 @@ fn audio_only_export_has_exact_frame_horizon() {
 #[test]
 fn malformed_decoded_buffers_and_provenance_are_refused() {
     for b in [
-        SampleBuf {
-            rate: f32::NAN,
-            l: vec![0.],
-            r: vec![0.],
-        },
-        SampleBuf {
-            rate: 48000.,
-            l: vec![0.],
-            r: vec![],
-        },
+        SampleBuf::try_new(f32::NAN, vec![0.], vec![0.]).unwrap(),
+        SampleBuf::try_new(48000., vec![0.], vec![]).unwrap(),
         SampleBuf {
             rate: 48000.,
             l: vec![f32::NAN],
@@ -740,11 +732,9 @@ fn saturated_audio_callback_probe() {
         id: 1,
         source_rate: 48000,
         source_frames: 48000,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: 48000.,
-            l: vec![0.001; 48000],
-            r: vec![-0.001; 48000],
-        })),
+        decoded: Some(Arc::new(
+            SampleBuf::try_new(48000., vec![0.001; 48000], vec![-0.001; 48000]).unwrap(),
+        )),
     };
     let c = AudioClip {
         source_start: 0,
@@ -782,11 +772,9 @@ fn one_frame_reverse_and_forward_resampling_match() {
         id: 1,
         source_rate: 8000,
         source_frames: 1,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: 8000.,
-            l: vec![1.],
-            r: vec![1.],
-        })),
+        decoded: Some(Arc::new(
+            SampleBuf::try_new(8000., vec![1.], vec![1.]).unwrap(),
+        )),
     };
     let render_one = |reverse| {
         let c = AudioClip {
@@ -825,11 +813,14 @@ fn trimmed_reverse_progress_survives_rate_and_tempo_change() {
         id: 1,
         source_rate: 48000,
         source_frames: 48000,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: 48000.,
-            l: (0..48000).map(|i| i as f32 / 48000.).collect(),
-            r: vec![0.; 48000],
-        })),
+        decoded: Some(Arc::new(
+            SampleBuf::try_new(
+                48000.,
+                (0..48000).map(|i| i as f32 / 48000.).collect(),
+                vec![0.; 48000],
+            )
+            .unwrap(),
+        )),
     };
     let c = AudioClip {
         source_start: 12000,

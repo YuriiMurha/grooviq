@@ -665,11 +665,7 @@ mod tests {
     use super::*;
     #[test]
     fn foreign_parameter_indices_cannot_change_a_pass() {
-        let audio = Arc::new(SampleBuf {
-            rate: 48000.,
-            l: vec![0.1; 128],
-            r: vec![0.1; 128],
-        });
+        let audio = Arc::new(SampleBuf::try_new(48000., vec![0.1; 128], vec![0.1; 128]).unwrap());
         let mut pass = Pass::edited(audio, None, &[], 48000., &EngineState::default());
         let before = pass.sound.params;
         pass.param(sampler::SPEC.len() as u32, 0.5);

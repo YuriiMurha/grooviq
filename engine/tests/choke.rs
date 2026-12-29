@@ -26,11 +26,7 @@ fn cfg() -> EngineConfig {
 /// Two seconds of 0.5.
 fn dc() -> Arc<SampleBuf> {
     let n = 2 * SR as usize;
-    Arc::new(SampleBuf {
-        rate: SR,
-        l: vec![0.5; n],
-        r: vec![0.5; n],
-    })
+    Arc::new(SampleBuf::try_new(SR, vec![0.5; n], vec![0.5; n]).unwrap())
 }
 
 /// Sampler parameters at their defaults with declick off, so the output is the sample itself.

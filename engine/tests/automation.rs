@@ -101,11 +101,9 @@ fn fixed_grid_smoothing_is_callback_partition_invariant() {
     fn render(size: usize) -> Vec<f32> {
         let mut ch = channel();
         ch.instrument = Instrument::Sampler {
-            sample: Some(Arc::new(SampleBuf {
-                rate: 48000.0,
-                l: vec![0.3; 48000],
-                r: vec![0.3; 48000],
-            })),
+            sample: Some(Arc::new(
+                SampleBuf::try_new(48000.0, vec![0.3; 48000], vec![0.3; 48000]).unwrap(),
+            )),
             params: vec![],
         };
         let schedule = AutomationSchedule::build(vec![clip()], std::slice::from_ref(&ch)).unwrap();

@@ -18,11 +18,14 @@ pub fn build(envelope: f32, velocity_mapping: bool, attack: f32) -> Sampler {
         (x as f32 / u32::MAX as f32) - 0.5
     };
     let mut s = Sampler::new(SR);
-    s.set_sample(Some(Arc::new(SampleBuf {
-        rate: SR,
-        l: (0..96_000).map(|_| next()).collect(),
-        r: (0..96_000).map(|_| next()).collect(),
-    })));
+    s.set_sample(Some(Arc::new(
+        SampleBuf::try_new(
+            SR,
+            (0..96_000).map(|_| next()).collect(),
+            (0..96_000).map(|_| next()).collect(),
+        )
+        .unwrap(),
+    )));
     for (name, value) in [
         ("filter_type", 1.0),
         ("cutoff", 4_000.0),

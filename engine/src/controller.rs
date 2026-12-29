@@ -3160,11 +3160,9 @@ mod tests {
         let setup = |id, frames| {
             ChannelSetup::sampler(
                 id,
-                Some(Arc::new(SampleBuf {
-                    rate: 48000.,
-                    l: vec![0.25; frames],
-                    r: vec![0.25; frames],
-                })),
+                Some(Arc::new(
+                    SampleBuf::try_new(48000., vec![0.25; frames], vec![0.25; frames]).unwrap(),
+                )),
                 vec![],
                 Default::default(),
             )
@@ -3222,11 +3220,9 @@ mod tests {
         let id = ChannelId(1);
         let setup = ChannelSetup::sampler(
             id,
-            Some(Arc::new(SampleBuf {
-                rate: 48_000.,
-                l: vec![0.25; 4096],
-                r: vec![0.25; 4096],
-            })),
+            Some(Arc::new(
+                SampleBuf::try_new(48_000., vec![0.25; 4096], vec![0.25; 4096]).unwrap(),
+            )),
             vec![],
             Default::default(),
         );
@@ -3284,11 +3280,7 @@ mod tests {
         c.add_channel(setup(1)).unwrap();
         p.process(&mut [0.; crate::BLOCK * 2], 2);
         let id = ChannelId(1);
-        let pcm = Arc::new(SampleBuf {
-            rate: 48000.,
-            l: vec![0.25; 8],
-            r: vec![0.25; 8],
-        });
+        let pcm = Arc::new(SampleBuf::try_new(48000., vec![0.25; 8], vec![0.25; 8]).unwrap());
         let make = |key| {
             Arc::new(
                 RegionBank::new(pcm.clone(), &[Region::new(0, key, 0..8)], KeyMode::Slices)

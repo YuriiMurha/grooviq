@@ -32,11 +32,7 @@ fn asset() -> AudioAsset {
         id: 1,
         source_rate: 48_000,
         source_frames: 96_000,
-        decoded: Some(Arc::new(SampleBuf {
-            rate: 48_000.0,
-            l,
-            r,
-        })),
+        decoded: Some(Arc::new(SampleBuf::try_new(48_000.0, l, r).unwrap())),
     }
 }
 
@@ -81,15 +77,18 @@ fn routes() -> Vec<(u32, u64)> {
 }
 
 fn sample() -> Arc<SampleBuf> {
-    Arc::new(SampleBuf {
-        rate: 44_100.0,
-        l: (0..30_000)
-            .map(|i| ((i % 97) as f32 / 97.0 - 0.5) * (1.0 - i as f32 / 30_000.0))
-            .collect(),
-        r: (0..30_000)
-            .map(|i| ((i % 61) as f32 / 61.0 - 0.4) * 0.6)
-            .collect(),
-    })
+    Arc::new(
+        SampleBuf::try_new(
+            44_100.0,
+            (0..30_000)
+                .map(|i| ((i % 97) as f32 / 97.0 - 0.5) * (1.0 - i as f32 / 30_000.0))
+                .collect(),
+            (0..30_000)
+                .map(|i| ((i % 61) as f32 / 61.0 - 0.4) * 0.6)
+                .collect(),
+        )
+        .unwrap(),
+    )
 }
 
 fn state(only: Only, mix: MixSetup) -> EngineState {
@@ -255,7 +254,7 @@ fn render_insert_scene(mix: MixSetup, inputs: Vec<[Vec<f32>; 2]>, frames: usize)
             id,
             source_rate: SR as u32,
             source_frames,
-            decoded: Some(Arc::new(SampleBuf { rate: SR, l, r })),
+            decoded: Some(Arc::new(SampleBuf::try_new(SR, l, r).unwrap())),
         });
         clips.push(AudioClip {
             id,
@@ -2155,7 +2154,7 @@ mod insert_removal {
                 id: 1,
                 source_rate: RATE as u32,
                 source_frames: FRAMES as u64,
-                decoded: Some(Arc::new(SampleBuf { rate: RATE, l, r })),
+                decoded: Some(Arc::new(SampleBuf::try_new(RATE, l, r).unwrap())),
             }],
             vec![AudioClip {
                 id: 1,

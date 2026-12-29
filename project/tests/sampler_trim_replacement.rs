@@ -44,11 +44,7 @@ fn file() -> SampleFile {
 }
 
 fn sample() -> Arc<SampleBuf> {
-    Arc::new(SampleBuf {
-        rate: 48000.0,
-        l: vec![0.25; 2],
-        r: vec![0.25; 2],
-    })
+    Arc::new(SampleBuf::try_new(48000.0, vec![0.25; 2], vec![0.25; 2]).unwrap())
 }
 
 fn empty_history_usage() -> (usize, usize, usize) {

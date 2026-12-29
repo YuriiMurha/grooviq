@@ -113,15 +113,18 @@ fn mix(variant: u32) -> MixSetup {
 
 #[test]
 fn live_mixer_installs_and_pulled_sources_never_allocate() {
-    let buf = Arc::new(SampleBuf {
-        rate: 48_000.0,
-        l: (0..48_000)
-            .map(|i| ((i % 89) as f32 - 44.0) / 100.0)
-            .collect(),
-        r: (0..48_000)
-            .map(|i| ((i % 53) as f32 - 26.0) / 90.0)
-            .collect(),
-    });
+    let buf = Arc::new(
+        SampleBuf::try_new(
+            48_000.0,
+            (0..48_000)
+                .map(|i| ((i % 89) as f32 - 44.0) / 100.0)
+                .collect(),
+            (0..48_000)
+                .map(|i| ((i % 53) as f32 - 26.0) / 90.0)
+                .collect(),
+        )
+        .unwrap(),
+    );
     let clip = |id, start_tick| AudioClip {
         id,
         asset: 1,
@@ -533,11 +536,9 @@ fn retired_instance_reroute(delayed_main: bool) {
                 mix: old.clone(),
                 channels: vec![ChannelSetup::sampler(
                     channel,
-                    Some(Arc::new(SampleBuf {
-                        rate: 48_000.0,
-                        l: vec![0.5; 2048],
-                        r: vec![0.5; 2048],
-                    })),
+                    Some(Arc::new(
+                        SampleBuf::try_new(48_000.0, vec![0.5; 2048], vec![0.5; 2048]).unwrap(),
+                    )),
                     vec![],
                     ChannelMix::default(),
                 )],

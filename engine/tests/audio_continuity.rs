@@ -9,13 +9,16 @@ enum Update {
 }
 
 fn render(update: Update) -> (Vec<f32>, bool) {
-    let sample = Arc::new(SampleBuf {
-        rate: 48_000.0,
-        l: (0..96_000)
-            .map(|frame| 0.1 + frame as f32 / 1_000_000.0)
-            .collect(),
-        r: vec![0.0; 96_000],
-    });
+    let sample = Arc::new(
+        SampleBuf::try_new(
+            48_000.0,
+            (0..96_000)
+                .map(|frame| 0.1 + frame as f32 / 1_000_000.0)
+                .collect(),
+            vec![0.0; 96_000],
+        )
+        .unwrap(),
+    );
     let (audio, _) = AudioSchedule::build(
         vec![AudioAsset {
             id: 1,

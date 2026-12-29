@@ -78,7 +78,7 @@ fn audio(signal: Signal) -> AudioSchedule {
                     id,
                     source_rate: RATE as u32,
                     source_frames: asset_frames as u64,
-                    decoded: Some(Arc::new(SampleBuf { rate: RATE, l, r })),
+                    decoded: Some(Arc::new(SampleBuf::try_new(RATE, l, r).unwrap())),
                 },
                 AudioClip {
                     id,
@@ -2126,11 +2126,9 @@ fn a_reclaimed_instrument_alias_demotes_the_install_and_returns_its_ticket() {
     let mut initial = state(ramp, with_instrument(setup(true, scene)));
     initial.channels.push(ChannelSetup::sampler(
         INSTRUMENT,
-        Some(Arc::new(SampleBuf {
-            rate: RATE,
-            l: vec![0.125; FRAMES],
-            r: vec![0.125; FRAMES],
-        })),
+        Some(Arc::new(
+            SampleBuf::try_new(RATE, vec![0.125; FRAMES], vec![0.125; FRAMES]).unwrap(),
+        )),
         vec![],
         ChannelMix::default(),
     ));

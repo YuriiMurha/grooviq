@@ -32,16 +32,8 @@ pub fn scene() -> (PerfScene, Vec<f32>) {
             .collect()
     };
     let inputs = [
-        SampleBuf {
-            rate,
-            l: signal(17, 3, 0),
-            r: signal(13, 5, 12),
-        },
-        SampleBuf {
-            rate,
-            l: signal(11, 7, 9),
-            r: signal(19, 2, 4),
-        },
+        SampleBuf::try_new(rate, signal(17, 3, 0), signal(13, 5, 12)).unwrap(),
+        SampleBuf::try_new(rate, signal(11, 7, 9), signal(19, 2, 4)).unwrap(),
     ];
     assert!(
         inputs

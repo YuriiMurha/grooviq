@@ -42,7 +42,18 @@ pub struct SampleBuf {
     pub r: Vec<f32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NonFiniteSample;
+
 impl SampleBuf {
+    /// Build a stereo buffer on the control side, rejecting invalid PCM values.
+    pub fn try_new(rate: f32, l: Vec<f32>, r: Vec<f32>) -> Result<Self, NonFiniteSample> {
+        if !l.iter().chain(&r).all(|s| s.is_finite()) {
+            return Err(NonFiniteSample);
+        }
+        Ok(Self { rate, l, r })
+    }
+
     /// Frames (per channel).
     pub fn len(&self) -> usize {
         self.l.len()

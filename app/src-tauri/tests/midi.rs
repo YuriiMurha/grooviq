@@ -1448,11 +1448,9 @@ mod voices {
         let setup = match kind {
             Kind::Sampler => {
                 // A long steady sample: nothing ends by itself while a note is held.
-                let sample = SampleBuf {
-                    rate: RATE as f32,
-                    l: vec![0.5; RATE * 20],
-                    r: vec![0.5; RATE * 20],
-                };
+                let sample =
+                    SampleBuf::try_new(RATE as f32, vec![0.5; RATE * 20], vec![0.5; RATE * 20])
+                        .unwrap();
                 ChannelSetup::sampler(
                     channel,
                     Some(Arc::new(sample)),

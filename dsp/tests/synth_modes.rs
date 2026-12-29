@@ -166,11 +166,9 @@ fn the_sampler_and_synth_agree_on_slide_timing() {
         .map(|i| libm::sin(2.0 * std::f64::consts::PI * 440.0 * i as f64 / SR as f64) as f32)
         .collect();
     let mut s = Sampler::new(SR);
-    s.set_sample(Some(Arc::new(SampleBuf {
-        rate: SR,
-        r: x.clone(),
-        l: x,
-    })));
+    s.set_sample(Some(Arc::new(
+        SampleBuf::try_new(SR, x.clone(), x).unwrap(),
+    )));
     s.set_param(index(&sampler::PARAM_IDS, "root"), 69.0);
     s.set_param(index(&sampler::PARAM_IDS, "one_shot"), 0.0);
     let b = render(&mut s, 20_000, &events);

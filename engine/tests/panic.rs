@@ -221,12 +221,8 @@ fn a_panic_restart_restores_channels_samples_and_mix() {
         .map(|i| libm::sinf(i as f32 * 0.03) * 0.7)
         .collect();
     let r: Vec<f32> = l.iter().map(|x| -0.5 * x).collect();
-    let first = Arc::new(SampleBuf {
-        rate: SR,
-        l: vec![0.3; 100],
-        r: vec![0.3; 100],
-    });
-    let sample = Arc::new(SampleBuf { rate: SR, l, r });
+    let first = Arc::new(SampleBuf::try_new(SR, vec![0.3; 100], vec![0.3; 100]).unwrap());
+    let sample = Arc::new(SampleBuf::try_new(SR, l, r).unwrap());
     let state = EngineState {
         channels: vec![ChannelSetup::sampler(
             ChannelId(4),

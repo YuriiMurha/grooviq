@@ -567,11 +567,7 @@ mod tests {
 
     fn node(never_skip: bool) -> ChannelNode {
         let l: Vec<f32> = (0..200).map(|i| 0.9 * libm::powf(0.97, i as f32)).collect();
-        let sample = Arc::new(SampleBuf {
-            rate: SR,
-            r: l.clone(),
-            l,
-        });
+        let sample = Arc::new(SampleBuf::try_new(SR, l.clone(), l).unwrap());
         let params = SPEC.iter().map(|&(_, _, d)| d).collect();
         let setup =
             ChannelSetup::sampler(ChannelId(1), Some(sample), params, ChannelMix::default());
@@ -827,11 +823,7 @@ mod automation_tests {
         let mut pcm = vec![0.; 1024];
         pcm[256] = 0.25;
         pcm[512] = 0.5;
-        let sample = Arc::new(SampleBuf {
-            rate: 48000.,
-            r: pcm.clone(),
-            l: pcm,
-        });
+        let sample = Arc::new(SampleBuf::try_new(48000., pcm.clone(), pcm).unwrap());
         let mut params = SPEC.map(|(_, _, d)| d);
         params[14] = 0.;
         let setup = ChannelSetup::sampler(

@@ -23,11 +23,7 @@ fn p(name: &str) -> u32 {
 }
 
 fn buf(rate: f32, l: Vec<f32>) -> Arc<SampleBuf> {
-    Arc::new(SampleBuf {
-        rate,
-        r: l.clone(),
-        l,
-    })
+    Arc::new(SampleBuf::try_new(rate, l.clone(), l).unwrap())
 }
 
 /// One full-scale sample, then zeros.
@@ -185,11 +181,7 @@ fn centered_wide_sampler_trimmed_stereo_is_block_independent_without_allocations
     for (i, value) in r[128..896].iter_mut().enumerate() {
         *value = (i * 19 % 89) as f32 / 128.0 - 0.125;
     }
-    let source = Arc::new(SampleBuf {
-        rate: 143_040.0,
-        l,
-        r,
-    });
+    let source = Arc::new(SampleBuf::try_new(143_040.0, l, r).unwrap());
     let note = [on(0, 60, 1.0)];
     for reverse in [0.0, 1.0] {
         let play = |block| {
@@ -228,11 +220,7 @@ fn faster_reads_keep_trimmed_stereo_edges_isolated() {
     l[128..384].fill(-0.75);
     r[128..384].fill(0.5);
     for ratio in [1, 4, 8] {
-        let source = Arc::new(SampleBuf {
-            rate: SR * ratio as f32,
-            l: l.clone(),
-            r: r.clone(),
-        });
+        let source = Arc::new(SampleBuf::try_new(SR * ratio as f32, l.clone(), r.clone()).unwrap());
         let frames = 64 / ratio;
         for reverse in [0.0, 1.0] {
             let mut s = sampler(SR, Arc::clone(&source));
@@ -1338,11 +1326,14 @@ fn velocity_maps_to_level_and_filter() {
 #[test]
 fn velocity_modulated_filter_preserves_output_bits() {
     const FRAMES: usize = 128;
-    let source = Arc::new(SampleBuf {
-        rate: SR,
-        l: white(2 * FRAMES, 0x9E37_79B9),
-        r: white(2 * FRAMES, 0x6C07_8965),
-    });
+    let source = Arc::new(
+        SampleBuf::try_new(
+            SR,
+            white(2 * FRAMES, 0x9E37_79B9),
+            white(2 * FRAMES, 0x6C07_8965),
+        )
+        .unwrap(),
+    );
     let mut s = sampler(SR, source);
     for (name, value) in [
         ("filter_type", 1.0),
@@ -1378,11 +1369,14 @@ fn filter_envelope_product_preserves_output_bits() {
     const FRAME: usize = 64;
     let mut s = sampler(
         SR,
-        Arc::new(SampleBuf {
-            rate: SR,
-            l: white(2 * FRAMES, 0x9E37_79B9),
-            r: white(2 * FRAMES, 0x6C07_8965),
-        }),
+        Arc::new(
+            SampleBuf::try_new(
+                SR,
+                white(2 * FRAMES, 0x9E37_79B9),
+                white(2 * FRAMES, 0x6C07_8965),
+            )
+            .unwrap(),
+        ),
     );
     for (name, value) in [
         ("filter_type", 1.0),

@@ -81,11 +81,14 @@ fn rig(
         },
     });
     project.next_id = 6;
-    let sample = Arc::new(SampleBuf {
-        rate: 48000.0,
-        l: (0..48001).map(|n| n as f32 / 480_010.0).collect(),
-        r: (0..48001).map(|n| n as f32 / 480_010.0).collect(),
-    });
+    let sample = Arc::new(
+        SampleBuf::try_new(
+            48000.0,
+            (0..48001).map(|n| n as f32 / 480_010.0).collect(),
+            (0..48001).map(|n| n as f32 / 480_010.0).collect(),
+        )
+        .unwrap(),
+    );
     s.open(
         &d.path().join("song.grooviq"),
         Loaded {

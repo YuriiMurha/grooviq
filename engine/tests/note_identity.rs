@@ -64,11 +64,7 @@ fn channel(mode: Mode) -> ChannelSetup {
     match mode.inst {
         Inst::Sampler => {
             let n = 4 * SR as usize;
-            let sample = Arc::new(SampleBuf {
-                rate: SR,
-                l: vec![0.5; n],
-                r: vec![0.5; n],
-            });
+            let sample = Arc::new(SampleBuf::try_new(SR, vec![0.5; n], vec![0.5; n]).unwrap());
             let p = param(
                 &sampler::SPEC,
                 &sampler::PARAM_IDS,

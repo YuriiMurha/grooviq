@@ -7,11 +7,14 @@ struct RenderPair {
 
 impl RenderPair {
     fn new(frames: usize) -> Self {
-        let sample = Arc::new(SampleBuf {
-            rate: 44_100.0,
-            l: (0..frames).map(|i| (i % 61) as f32 / 64.0 - 0.25).collect(),
-            r: (0..frames).map(|i| 0.5 - (i % 47) as f32 / 64.0).collect(),
-        });
+        let sample = Arc::new(
+            SampleBuf::try_new(
+                44_100.0,
+                (0..frames).map(|i| (i % 61) as f32 / 64.0 - 0.25).collect(),
+                (0..frames).map(|i| 0.5 - (i % 47) as f32 / 64.0).collect(),
+            )
+            .unwrap(),
+        );
         let mut actual = Sampler::new(48_000.0);
         let mut eager = Sampler::new(48_000.0);
         actual.set_sample(Some(Arc::clone(&sample)));

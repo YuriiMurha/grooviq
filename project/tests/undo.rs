@@ -2156,11 +2156,7 @@ fn sampler_gesture_cannot_undo_an_older_note() {
                 name: "Kick.wav".into(),
                 bytes: Arc::new(vec![1, 2, 3]),
             },
-            Arc::new(SampleBuf {
-                rate: 48000.0,
-                l: vec![0.2; 128],
-                r: vec![0.2; 128],
-            }),
+            Arc::new(SampleBuf::try_new(48000.0, vec![0.2; 128], vec![0.2; 128]).unwrap()),
             now,
         )
         .unwrap()
@@ -2208,11 +2204,8 @@ fn sampler_gesture_cannot_undo_an_older_note() {
         .unwrap();
     assert_eq!(session.project().channels[0].sampler["tune"], 4.0);
     let original_sample = session.sample(channel).unwrap();
-    let replacement = Arc::new(SampleBuf {
-        rate: 48000.0,
-        l: vec![0.4; 256],
-        r: vec![0.4; 256],
-    });
+    let replacement =
+        Arc::new(SampleBuf::try_new(48000.0, vec![0.4; 256], vec![0.4; 256]).unwrap());
     session
         .set_channel_sample(
             channel,

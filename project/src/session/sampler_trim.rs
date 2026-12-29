@@ -361,11 +361,7 @@ mod tests {
                     name: "tiny.wav".into(),
                     bytes: Arc::new(vec![]),
                 },
-                Arc::new(SampleBuf {
-                    rate: 48000.0,
-                    l: vec![0.5],
-                    r: vec![0.5],
-                }),
+                Arc::new(SampleBuf::try_new(48000.0, vec![0.5], vec![0.5]).unwrap()),
                 Instant::now(),
             )
             .unwrap()

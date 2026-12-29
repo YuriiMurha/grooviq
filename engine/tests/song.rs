@@ -3,11 +3,9 @@ use std::sync::Arc;
 fn state() -> EngineState {
     let mut params: Vec<_> = grooviq_dsp::sampler::SPEC.iter().map(|s| s.2).collect();
     params[14] = 0.0;
-    let sample = Arc::new(SampleBuf {
-        rate: 48000.0,
-        l: vec![1.0, 0.0, 0.0, 0.0],
-        r: vec![1.0, 0.0, 0.0, 0.0],
-    });
+    let sample = Arc::new(
+        SampleBuf::try_new(48000.0, vec![1.0, 0.0, 0.0, 0.0], vec![1.0, 0.0, 0.0, 0.0]).unwrap(),
+    );
     EngineState {
         bpm: 120.0,
         channels: vec![ChannelSetup::sampler(
@@ -223,11 +221,9 @@ fn seek_and_loop_release_only_their_own_plain_notes() {
     params[14] = 0.0;
     s.channels = vec![ChannelSetup::sampler(
         ChannelId(1),
-        Some(Arc::new(SampleBuf {
-            rate: 48000.0,
-            l: vec![0.2; 48000],
-            r: vec![0.2; 48000],
-        })),
+        Some(Arc::new(
+            SampleBuf::try_new(48000.0, vec![0.2; 48000], vec![0.2; 48000]).unwrap(),
+        )),
         params,
         ChannelMix::default(),
     )];
@@ -418,11 +414,9 @@ fn region_export_crops_future_audio_and_automation_without_invalid_horizon() {
             id: 2,
             source_rate: 48000,
             source_frames: 128,
-            decoded: Some(Arc::new(SampleBuf {
-                rate: 48000.0,
-                l: vec![0.25; 128],
-                r: vec![0.25; 128],
-            })),
+            decoded: Some(Arc::new(
+                SampleBuf::try_new(48000.0, vec![0.25; 128], vec![0.25; 128]).unwrap(),
+            )),
         }],
         vec![AudioClip {
             id: 3,
@@ -487,11 +481,9 @@ fn region_export_excludes_onset_at_exact_end() {
             id: 2,
             source_rate: 48000,
             source_frames: 128,
-            decoded: Some(Arc::new(SampleBuf {
-                rate: 48000.0,
-                l: vec![0.25; 128],
-                r: vec![0.25; 128],
-            })),
+            decoded: Some(Arc::new(
+                SampleBuf::try_new(48000.0, vec![0.25; 128], vec![0.25; 128]).unwrap(),
+            )),
         }],
         vec![AudioClip {
             id: 3,

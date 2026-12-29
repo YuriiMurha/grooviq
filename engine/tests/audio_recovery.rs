@@ -8,11 +8,14 @@ fn config(rate: f32) -> EngineConfig {
 }
 
 fn state(frames: usize) -> EngineState {
-    let sample = Arc::new(SampleBuf {
-        rate: 48_000.0,
-        l: (0..frames).map(|i| 0.1 + i as f32 / 100_000.0).collect(),
-        r: vec![0.0; frames],
-    });
+    let sample = Arc::new(
+        SampleBuf::try_new(
+            48_000.0,
+            (0..frames).map(|i| 0.1 + i as f32 / 100_000.0).collect(),
+            vec![0.0; frames],
+        )
+        .unwrap(),
+    );
     let audio = AudioSchedule::build(
         vec![AudioAsset {
             id: 1,

@@ -376,11 +376,7 @@ fn tone_sample(len: usize) -> Arc<SampleBuf> {
     let l: Vec<f32> = (0..len)
         .map(|i| libm::sinf(i as f32 * 0.05) * 0.5)
         .collect();
-    Arc::new(SampleBuf {
-        rate: SR,
-        r: l.clone(),
-        l,
-    })
+    Arc::new(SampleBuf::try_new(SR, l.clone(), l).unwrap())
 }
 
 #[test]
@@ -512,13 +508,8 @@ fn channel_messages_never_allocate_on_the_audio_thread() {
 #[test]
 fn sequencing_never_allocates() {
     // Steady, so the default de-click fade-in still lets it be heard.
-    let steady = |len: usize| {
-        Arc::new(SampleBuf {
-            rate: SR,
-            l: vec![0.5; len],
-            r: vec![0.5; len],
-        })
-    };
+    let steady =
+        |len: usize| Arc::new(SampleBuf::try_new(SR, vec![0.5; len], vec![0.5; len]).unwrap());
     let gate = {
         // Gate mode, so held notes wait for their note-offs.
         let mut p: Vec<f32> = grooviq_dsp::sampler::SPEC
@@ -1023,11 +1014,7 @@ mod shimmer_reverb;
 #[test]
 fn audio_clip_lifetimes_and_transport_are_realtime_safe() {
     use grooviq_engine::{AudioAsset, AudioClip, AudioSchedule, PlaybackMode};
-    let sample = Arc::new(SampleBuf {
-        rate: 48000.,
-        l: vec![0.2; 48000],
-        r: vec![-0.2; 48000],
-    });
+    let sample = Arc::new(SampleBuf::try_new(48000., vec![0.2; 48000], vec![-0.2; 48000]).unwrap());
     let audio = AudioSchedule::build(
         vec![AudioAsset {
             id: 1,
@@ -1627,11 +1614,7 @@ fn preview_start_replace_stop_and_retirement_are_realtime_safe() {
     let slot = opened.lock().unwrap().clone().unwrap();
     let mut pcm = [0.; 256];
     let start = |frames| {
-        let sample = Arc::new(SampleBuf {
-            rate: SR,
-            l: vec![1.; frames],
-            r: vec![1.; frames],
-        });
+        let sample = Arc::new(SampleBuf::try_new(SR, vec![1.; frames], vec![1.; frames]).unwrap());
         let id = output.begin_preview().unwrap();
         assert_eq!(output.play_preview(id, &sample), Ok(true));
         // The callback receives the only remaining strong reference.
@@ -1847,11 +1830,7 @@ fn sampler_audition_switches_repeats_and_retires_off_the_callback() {
     use grooviq_dsp::sampler::{KeyMode, Region, RegionBank};
     use grooviq_engine::{BLOCK, SamplerChange, SamplerPreview};
     let id = ChannelId(1);
-    let source = Arc::new(SampleBuf {
-        rate: SR,
-        l: vec![0.25; 127],
-        r: vec![-0.25; 127],
-    });
+    let source = Arc::new(SampleBuf::try_new(SR, vec![0.25; 127], vec![-0.25; 127]).unwrap());
     let state = EngineState {
         channels: vec![ChannelSetup::sampler(
             id,

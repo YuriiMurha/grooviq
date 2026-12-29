@@ -16,11 +16,7 @@ fn state() -> EngineState {
             })
             .collect()
     };
-    let sample = SampleBuf {
-        rate: SAMPLE_RATE as f32,
-        l: wave(197.),
-        r: wave(311.),
-    };
+    let sample = SampleBuf::try_new(SAMPLE_RATE as f32, wave(197.), wave(311.)).unwrap();
     EngineState {
         channels: vec![ChannelSetup::sampler(
             CHANNEL,

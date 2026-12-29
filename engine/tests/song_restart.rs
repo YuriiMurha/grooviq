@@ -12,11 +12,9 @@ fn sustained_channel(len: usize) -> ChannelSetup {
     params[14] = 0.0;
     ChannelSetup::sampler(
         ChannelId(1),
-        Some(Arc::new(SampleBuf {
-            rate: 48000.0,
-            l: vec![0.2; len],
-            r: vec![0.2; len],
-        })),
+        Some(Arc::new(
+            SampleBuf::try_new(48000.0, vec![0.2; len], vec![0.2; len]).unwrap(),
+        )),
         params,
         ChannelMix::default(),
     )

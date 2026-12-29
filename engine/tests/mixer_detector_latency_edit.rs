@@ -81,7 +81,7 @@ fn audio(program_audible: bool) -> AudioSchedule {
                     id,
                     source_rate: RATE as u32,
                     source_frames: total as u64,
-                    decoded: Some(Arc::new(SampleBuf { rate: RATE, l, r })),
+                    decoded: Some(Arc::new(SampleBuf::try_new(RATE, l, r).unwrap())),
                 },
                 AudioClip {
                     id,

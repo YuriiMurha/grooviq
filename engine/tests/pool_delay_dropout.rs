@@ -110,11 +110,7 @@ fn state(feedback: f32, markers: &[usize], delay_track: MixerTrackId) -> EngineS
             id: 1,
             source_rate: RATE as u32,
             source_frames: frames as u64,
-            decoded: Some(Arc::new(SampleBuf {
-                rate: RATE,
-                l: left,
-                r: right,
-            })),
+            decoded: Some(Arc::new(SampleBuf::try_new(RATE, left, right).unwrap())),
         }],
         vec![AudioClip {
             id: 1,

@@ -26,17 +26,13 @@ fn click() -> Arc<SampleBuf> {
     let r: Vec<f32> = (0..200)
         .map(|i| -0.6 * libm::powf(0.95, i as f32))
         .collect();
-    Arc::new(SampleBuf { rate: SR, l, r })
+    Arc::new(SampleBuf::try_new(SR, l, r).unwrap())
 }
 
 /// Two seconds of a constant `level`.
 fn dc(level: f32) -> Arc<SampleBuf> {
     let n = 2 * SR as usize;
-    Arc::new(SampleBuf {
-        rate: SR,
-        l: vec![level; n],
-        r: vec![level; n],
-    })
+    Arc::new(SampleBuf::try_new(SR, vec![level; n], vec![level; n]).unwrap())
 }
 
 /// Sampler parameters at their defaults with declick off, so the output is the sample itself.
@@ -916,11 +912,7 @@ fn render_offline_with_matches_a_hand_driven_engine_with() {
 
 /// 4 800 frames (0.1 s) of 0.25 at 48 kHz.
 fn short() -> Arc<SampleBuf> {
-    Arc::new(SampleBuf {
-        rate: SR,
-        l: vec![0.25; 4_800],
-        r: vec![0.25; 4_800],
-    })
+    Arc::new(SampleBuf::try_new(SR, vec![0.25; 4_800], vec![0.25; 4_800]).unwrap())
 }
 
 /// Frames from the start of `l` until it first stops being 0.25, and whether only silence

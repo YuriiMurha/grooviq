@@ -14,11 +14,14 @@ fn state() -> EngineState {
             id: 1,
             source_rate: 48_000,
             source_frames: 4,
-            decoded: Some(Arc::new(SampleBuf {
-                rate: CONFIG.sample_rate,
-                l: vec![0.25, -2.0, 1.0, 0.0],
-                r: vec![-0.75, 0.125, 0.5, 0.0],
-            })),
+            decoded: Some(Arc::new(
+                SampleBuf::try_new(
+                    CONFIG.sample_rate,
+                    vec![0.25, -2.0, 1.0, 0.0],
+                    vec![-0.75, 0.125, 0.5, 0.0],
+                )
+                .unwrap(),
+            )),
         }],
         vec![AudioClip {
             id: 1,

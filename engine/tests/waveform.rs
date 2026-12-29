@@ -3,11 +3,8 @@ use std::sync::Arc;
 #[test]
 fn exact_ranges_signs_and_partial_bins() {
     let l: Vec<_> = (0..1031).map(|i| i as f32 / 1031.0 - 0.5).collect();
-    let sample = Arc::new(SampleBuf {
-        rate: 48000.0,
-        r: l.iter().map(|v| -v).collect(),
-        l,
-    });
+    let r = l.iter().map(|v| -v).collect();
+    let sample = Arc::new(SampleBuf::try_new(48000.0, l, r).unwrap());
     let pyramid = PeakPyramid::new(sample.clone()).unwrap();
     for (start, end, bins) in [(0, 1031, 7), (1, 1030, 33), (1029, 1031, 2), (0, 1, 1)] {
         let peaks = pyramid.query(start, end, bins).unwrap();
@@ -27,26 +24,14 @@ fn silence_impulse_tiny_and_invalid_buffers() {
     for length in [1, 63, 64, 65, 4097] {
         let mut l = vec![0.0; length];
         l[length - 1] = 1.0;
-        let tree = PeakPyramid::new(Arc::new(SampleBuf {
-            rate: 8000.0,
-            r: l.iter().map(|v| -v).collect(),
-            l,
-        }))
-        .unwrap();
+        let r = l.iter().map(|v| -v).collect();
+        let tree = PeakPyramid::new(Arc::new(SampleBuf::try_new(8000.0, l, r).unwrap())).unwrap();
         assert_eq!(tree.query(length - 1, length, 1).unwrap()[0].r_min, -1.0);
         assert!(tree.peak_bytes() <= (length.div_ceil(64) * 2 + 16) * 16);
     }
     for sample in [
-        SampleBuf {
-            rate: 48000.0,
-            l: vec![],
-            r: vec![],
-        },
-        SampleBuf {
-            rate: 1.0,
-            l: vec![0.0],
-            r: vec![0.0],
-        },
+        SampleBuf::try_new(48000.0, vec![], vec![]).unwrap(),
+        SampleBuf::try_new(1.0, vec![0.0], vec![0.0]).unwrap(),
         SampleBuf {
             rate: 48000.0,
             l: vec![f32::NAN],
@@ -58,11 +43,14 @@ fn silence_impulse_tiny_and_invalid_buffers() {
 }
 #[test]
 fn rust_binary_fixture() {
-    let tree = PeakPyramid::new(Arc::new(SampleBuf {
-        rate: 8000.0,
-        l: vec![-1.0, 0.5, 0.25, -0.75, 0.0],
-        r: vec![1.0, -0.5, -0.25, 0.75, 0.0],
-    }))
+    let tree = PeakPyramid::new(Arc::new(
+        SampleBuf::try_new(
+            8000.0,
+            vec![-1.0, 0.5, 0.25, -0.75, 0.0],
+            vec![1.0, -0.5, -0.25, 0.75, 0.0],
+        )
+        .unwrap(),
+    ))
     .unwrap();
     let bytes = tree.encode(9, 10, 11, 1, 3, 2).unwrap();
     let path =
@@ -75,11 +63,9 @@ fn rust_binary_fixture() {
 
 #[test]
 fn request_bin_cap_is_independent_of_source_length() {
-    let tree = PeakPyramid::new(Arc::new(SampleBuf {
-        rate: 48000.0,
-        l: vec![0.0; 20000],
-        r: vec![0.0; 20000],
-    }))
+    let tree = PeakPyramid::new(Arc::new(
+        SampleBuf::try_new(48000.0, vec![0.0; 20000], vec![0.0; 20000]).unwrap(),
+    ))
     .unwrap();
     assert!(tree.query(0, 20000, 16385).is_err());
     assert_eq!(tree.query(0, 20000, 16384).unwrap().len(), 16384);
@@ -93,11 +79,7 @@ fn nonmonotonic_interior_levels_match_direct_scan() {
     let right: Vec<_> = (0..20003)
         .map(|i| ((i * 3571 % 1013) as f32 - 506.0) / 507.0)
         .collect();
-    let sample = Arc::new(SampleBuf {
-        rate: 48000.0,
-        l: left,
-        r: right,
-    });
+    let sample = Arc::new(SampleBuf::try_new(48000.0, left, right).unwrap());
     let tree = PeakPyramid::new(sample.clone()).unwrap();
     for (start, end, bins) in [
         (0, 20003, 1),
@@ -115,42 +97,34 @@ fn nonmonotonic_interior_levels_match_direct_scan() {
 
 #[test]
 fn independent_query_and_buffer_geometry_guards() {
-    let tree = PeakPyramid::new(Arc::new(SampleBuf {
-        rate: 8000.0,
-        l: vec![0.0; 3],
-        r: vec![0.0; 3],
-    }))
+    let tree = PeakPyramid::new(Arc::new(
+        SampleBuf::try_new(8000.0, vec![0.0; 3], vec![0.0; 3]).unwrap(),
+    ))
     .unwrap();
     assert!(tree.query(0, 3, 0).is_err());
     assert!(tree.query(0, 1, 2).is_err());
     assert!(tree.encode(1, 2, 3, 0, 3, 0).is_err());
     assert!(tree.encode(1, 2, 3, 0, 1, 2).is_err());
     assert!(
-        PeakPyramid::new(Arc::new(SampleBuf {
-            rate: 8000.0,
-            l: vec![0.0; 3],
-            r: vec![0.0; 2]
-        }))
+        PeakPyramid::new(Arc::new(
+            SampleBuf::try_new(8000.0, vec![0.0; 3], vec![0.0; 2]).unwrap()
+        ))
         .is_err()
     );
     for rate in [7999.0, 384001.0, 8000.5, f32::INFINITY, f32::NAN] {
         assert!(
-            PeakPyramid::new(Arc::new(SampleBuf {
-                rate,
-                l: vec![0.0],
-                r: vec![0.0]
-            }))
+            PeakPyramid::new(Arc::new(
+                SampleBuf::try_new(rate, vec![0.0], vec![0.0]).unwrap()
+            ))
             .is_err(),
             "rate={rate}"
         );
     }
     for rate in [8000.0, 384000.0] {
         assert!(
-            PeakPyramid::new(Arc::new(SampleBuf {
-                rate,
-                l: vec![0.0],
-                r: vec![0.0]
-            }))
+            PeakPyramid::new(Arc::new(
+                SampleBuf::try_new(rate, vec![0.0], vec![0.0]).unwrap()
+            ))
             .is_ok()
         );
     }
@@ -160,19 +134,15 @@ fn duration_boundary_uses_lowest_legal_rate_without_giant_fixture() {
     // 38.4 MB of generated samples, versus 1.84 GB at the maximum source rate.
     let frames = 600 * 8000;
     assert!(
-        PeakPyramid::new(Arc::new(SampleBuf {
-            rate: 8000.0,
-            l: vec![0.0; frames],
-            r: vec![0.0; frames]
-        }))
+        PeakPyramid::new(Arc::new(
+            SampleBuf::try_new(8000.0, vec![0.0; frames], vec![0.0; frames]).unwrap()
+        ))
         .is_ok()
     );
     assert!(
-        PeakPyramid::new(Arc::new(SampleBuf {
-            rate: 8000.0,
-            l: vec![0.0; frames + 1],
-            r: vec![0.0; frames + 1]
-        }))
+        PeakPyramid::new(Arc::new(
+            SampleBuf::try_new(8000.0, vec![0.0; frames + 1], vec![0.0; frames + 1]).unwrap()
+        ))
         .is_err()
     );
 }

@@ -173,11 +173,7 @@ fn direct_sampler_trim_undo_retires_recovery_and_leaves_pending_earlier_files() 
                 name: "unit.wav".into(),
                 bytes: Arc::new(bytes.to_vec()),
             },
-            Arc::new(SampleBuf {
-                rate: 48_000.0,
-                l: vec![0.0; 4],
-                r: vec![0.0; 4],
-            }),
+            Arc::new(SampleBuf::try_new(48_000.0, vec![0.0; 4], vec![0.0; 4]).unwrap()),
             now,
         )
         .unwrap()

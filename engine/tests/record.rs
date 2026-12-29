@@ -23,11 +23,7 @@ fn cfg() -> EngineConfig {
 /// Two seconds of a constant `level`.
 fn dc(level: f32) -> Arc<SampleBuf> {
     let n = 2 * SR as usize;
-    Arc::new(SampleBuf {
-        rate: SR,
-        l: vec![level; n],
-        r: vec![level; n],
-    })
+    Arc::new(SampleBuf::try_new(SR, vec![level; n], vec![level; n]).unwrap())
 }
 
 /// A sampler channel that plays its sample exactly (declick off).

@@ -187,11 +187,7 @@ fn engine_state_carries_bpm_mix_samples_and_the_current_pattern() {
     ];
     p.current_pattern = 4;
 
-    let buf = Arc::new(SampleBuf {
-        rate: 44_100.0,
-        l: vec![0.1; 10],
-        r: vec![0.1; 10],
-    });
+    let buf = Arc::new(SampleBuf::try_new(44_100.0, vec![0.1; 10], vec![0.1; 10]).unwrap());
     let mut samples = HashMap::new();
     samples.insert(5, buf.clone());
 
@@ -262,11 +258,7 @@ fn synth_channels_compile_to_synth_instruments() {
     );
 
     // A sample decoded under the synth channel's id (left over from a sampler) is not used.
-    let buf = Arc::new(SampleBuf {
-        rate: 44_100.0,
-        l: vec![0.1; 10],
-        r: vec![0.1; 10],
-    });
+    let buf = Arc::new(SampleBuf::try_new(44_100.0, vec![0.1; 10], vec![0.1; 10]).unwrap());
     let samples = HashMap::from([(1, buf.clone()), (2, buf.clone())]);
     let state = engine_state(&p, &samples).unwrap();
     assert_eq!(state.channels.len(), 2);

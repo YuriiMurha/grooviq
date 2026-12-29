@@ -1439,11 +1439,9 @@ mod tests {
         let state = EngineState {
             channels: vec![ChannelSetup::sampler(
                 id,
-                Some(Arc::new(SampleBuf {
-                    rate: SR,
-                    l: vec![0.25; 1024],
-                    r: vec![0.25; 1024],
-                })),
+                Some(Arc::new(
+                    SampleBuf::try_new(SR, vec![0.25; 1024], vec![0.25; 1024]).unwrap(),
+                )),
                 vec![],
                 Default::default(),
             )],
@@ -1536,11 +1534,7 @@ mod tests {
     }
 
     fn sample() -> Arc<SampleBuf> {
-        Arc::new(SampleBuf {
-            rate: SR,
-            l: vec![0.5; 4_800],
-            r: vec![0.5; 4_800],
-        })
+        Arc::new(SampleBuf::try_new(SR, vec![0.5; 4_800], vec![0.5; 4_800]).unwrap())
     }
 
     fn node(id: u32) -> Box<ChannelNode> {
@@ -3238,11 +3232,9 @@ mod tests {
         for (id, value) in [("one_shot", 0.0), ("declick", 0.0), ("release", 1.0)] {
             params[PARAM_IDS.iter().position(|name| *name == id).unwrap()] = value;
         }
-        let sample = std::sync::Arc::new(SampleBuf {
-            rate: SR,
-            l: vec![0.125; 4096],
-            r: vec![0.125; 4096],
-        });
+        let sample = std::sync::Arc::new(
+            SampleBuf::try_new(SR, vec![0.125; 4096], vec![0.125; 4096]).unwrap(),
+        );
         let (mut control, processor) = engine_with(
             EngineConfig { sample_rate: SR },
             EngineState {

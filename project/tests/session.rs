@@ -56,11 +56,7 @@ fn sample_file(name: &str) -> SampleFile {
 }
 
 fn buffer() -> Arc<SampleBuf> {
-    Arc::new(SampleBuf {
-        rate: RATE,
-        l: vec![0.5; 4_800],
-        r: vec![0.5; 4_800],
-    })
+    Arc::new(SampleBuf::try_new(RATE, vec![0.5; 4_800], vec![0.5; 4_800]).unwrap())
 }
 
 /// Adds a channel named after `stem` and returns its id.
@@ -2946,11 +2942,7 @@ fn waveform_peaks_cover_the_sample() {
     // (min) to its last (max).
     let l: Vec<f32> = (0..1_000).map(|i| i as f32 / 1_000.0).collect();
     let r: Vec<f32> = l.iter().map(|x| x * 0.5).collect();
-    let buf = Arc::new(SampleBuf {
-        rate: RATE,
-        l: l.clone(),
-        r: r.clone(),
-    });
+    let buf = Arc::new(SampleBuf::try_new(RATE, l.clone(), r.clone()).unwrap());
     let view = session
         .add_channel(&path, sample_file("ramp.wav"), buf, Instant::now())
         .unwrap();
@@ -3052,11 +3044,7 @@ fn channel_requests_from_a_replaced_project_change_nothing() {
 fn waveform_requests_are_held_to_the_point_budget() {
     use grooviq_project::session::{MAX_WAVEFORM_POINTS, waveform_peaks};
     // Three frames whose mono mix is -0.5, 0.25 and 1.0.
-    let sample = SampleBuf {
-        rate: RATE,
-        l: vec![-1.0, 0.5, 1.0],
-        r: vec![0.0, 0.0, 1.0],
-    };
+    let sample = SampleBuf::try_new(RATE, vec![-1.0, 0.5, 1.0], vec![0.0, 0.0, 1.0]).unwrap();
     let pairs = |bytes: &[u8]| -> Vec<(f32, f32)> {
         bytes
             .as_chunks::<8>()

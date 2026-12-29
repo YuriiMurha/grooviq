@@ -12,11 +12,7 @@ const CFG: EngineConfig = EngineConfig {
 };
 
 fn pcm(value: f32) -> Arc<SampleBuf> {
-    Arc::new(SampleBuf {
-        rate: CFG.sample_rate,
-        l: vec![value; 8192],
-        r: vec![-value; 8192],
-    })
+    Arc::new(SampleBuf::try_new(CFG.sample_rate, vec![value; 8192], vec![-value; 8192]).unwrap())
 }
 
 fn revision(value: f32, key: u8) -> Arc<RegionBank> {
@@ -370,11 +366,8 @@ fn mono_and_legato_return_to_the_held_pitch_on_the_new_bank() {
         c.send(note(48, true)).unwrap();
         assert_eq!(block(&mut p), [0.25; BLOCK]);
         let l: Vec<_> = (0..8192).map(|i| -(i as f32 / 8192.)).collect();
-        let ramp = Arc::new(SampleBuf {
-            rate: CFG.sample_rate,
-            r: l.iter().map(|x| -x).collect(),
-            l,
-        });
+        let r = l.iter().map(|x| -x).collect();
+        let ramp = Arc::new(SampleBuf::try_new(CFG.sample_rate, l, r).unwrap());
         let new = Arc::new(
             RegionBank::new(ramp, &[Region::new(2, 60, 0..8192)], KeyMode::Whole).unwrap(),
         );
@@ -402,11 +395,8 @@ fn mono_and_legato_return_to_the_held_pitch_on_the_new_bank() {
 
 fn ramp_bank(mode: KeyMode, base: f32) -> Arc<RegionBank> {
     let l: Vec<_> = (0..16384).map(|i| base + i as f32 / 65536.).collect();
-    let audio = Arc::new(SampleBuf {
-        rate: CFG.sample_rate,
-        r: l.iter().map(|x| -x).collect(),
-        l,
-    });
+    let r = l.iter().map(|x| -x).collect();
+    let audio = Arc::new(SampleBuf::try_new(CFG.sample_rate, l, r).unwrap());
     Arc::new(RegionBank::new(audio, &[Region::new(1, 60, 0..16384)], mode).unwrap())
 }
 
@@ -492,11 +482,8 @@ fn marked_pcm() -> Arc<SampleBuf> {
     for (i, sample) in [(0, 0.125), (256, 0.25), (512, 0.375), (1023, 0.5)] {
         l[i] = sample;
     }
-    Arc::new(SampleBuf {
-        rate: CFG.sample_rate,
-        r: l.iter().map(|x| -x).collect(),
-        l,
-    })
+    let r = l.iter().map(|x| -x).collect();
+    Arc::new(SampleBuf::try_new(CFG.sample_rate, l, r).unwrap())
 }
 
 #[test]
@@ -670,11 +657,8 @@ fn swap_bass(callback: usize, at: usize, replace: bool, mix: ChannelMix) -> [Vec
     let l: Vec<_> = (0..4096)
         .map(|i| 0.6 * libm::sinf(i as f32 * std::f32::consts::TAU * 55. / CFG.sample_rate))
         .collect();
-    let sound = Arc::new(SampleBuf {
-        rate: CFG.sample_rate,
-        r: l.iter().map(|x| -x).collect(),
-        l,
-    });
+    let r = l.iter().map(|x| -x).collect();
+    let sound = Arc::new(SampleBuf::try_new(CFG.sample_rate, l, r).unwrap());
     initial.channels[0] = ChannelSetup::sampler(
         ID,
         Some(sound),
@@ -758,11 +742,8 @@ fn replacing_a_ringing_bass_has_no_larger_step_than_the_uninterrupted_note() {
 fn replacing_an_idle_one_shot_cannot_revive_its_last_sample() {
     let mut params = SPEC.map(|(_, _, default)| default);
     params[14] = 0.;
-    let audio = Arc::new(SampleBuf {
-        rate: CFG.sample_rate,
-        l: vec![0.5; 192],
-        r: vec![-0.5; 192],
-    });
+    let audio =
+        Arc::new(SampleBuf::try_new(CFG.sample_rate, vec![0.5; 192], vec![-0.5; 192]).unwrap());
     let mut initial = state();
     initial.channels[0] =
         ChannelSetup::sampler(ID, Some(audio), params.to_vec(), ChannelMix::default());
