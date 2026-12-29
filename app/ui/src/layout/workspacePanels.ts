@@ -1,9 +1,8 @@
+import type { MixerTarget } from "../mixer/mixerHost";
 import { editorFrame } from "./panelLayout";
 import { isCompactWindow } from "./compactWindow";
 
 type OpenRow = Readonly<{ channel: number }>;
-/** One explicit click in the rack. A displayed strip number can be reused after a removal. */
-export type MixerTarget = Readonly<{ generation: number; channel: number; track?: number }>;
 export type WorkspacePanels = Readonly<{
   lower: "playlist" | "mixer";
   mixerTarget?: MixerTarget;

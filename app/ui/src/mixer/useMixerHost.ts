@@ -5,12 +5,13 @@ import type { LiveFrame } from "../live/decode";
 import { useProject } from "../project/context";
 import { registerGestureCancellation } from "../project/pending";
 import { isProjectReplacing, isProjectReplacementPending, onProjectReplaceFailed, onProjectReplaced, onProjectReplacing } from "../project/replacement";
-import { createMixerHost, mixerHostControls } from "./mixerHost";
+import { createMixerHost, mixerHostControls, type MixerTarget } from "./mixerHost";
 import { createMixerMeterDriver, MIXER_METER_POLL_MS } from "./mixerMeterDriver";
 import type { MeterSource, MixerProps } from "./mixerModel";
 
 type MixerHostOptions = Readonly<{
   openingChannel?: number | null;
+  reveal?: MixerTarget;
   latestLive?: RefObject<LiveFrame | null>;
   meters?: MeterSource;
   clearClip?: (nodeId: string) => void;
@@ -20,11 +21,12 @@ type MixerHostOptions = Readonly<{
 export function useMixerHost(options: MixerHostOptions = {}) {
   const context = useProject();
   const { stamp, runFor, view } = context;
-  const { latestLive } = options;
+  const { latestLive, reveal } = options;
   const [meterDriver] = useState(() => createMixerMeterDriver());
   const mountedMeters = latestLive !== undefined && options.meters === undefined;
   const clearClip = mountedMeters ? meterDriver.clearClip : options.clearClip;
   const latestView = useRef(view);
+  const revealSelected = useRef<() => void>(null);
   const [host] = useState(() => createMixerHost({
     openingChannel: options.openingChannel,
     stamp,
@@ -37,7 +39,9 @@ export function useMixerHost(options: MixerHostOptions = {}) {
     edit: mixerEdit,
     clearClip,
   }));
-  useLayoutEffect(() => { host.connect({ stamp, runFor, clearClip }); }, [host, stamp, runFor, clearClip]);
+  useLayoutEffect(() => {
+    host.connect({ stamp, runFor, clearClip, revealSelected: () => revealSelected.current?.() });
+  }, [host, stamp, runFor, clearClip]);
   const state = useSyncExternalStore(host.subscribe, host.current);
   useLayoutEffect(() => {
     host.start();
@@ -53,6 +57,10 @@ export function useMixerHost(options: MixerHostOptions = {}) {
       host.stop();
     };
   }, [host]);
+  // On mount the opening read can already serve the rack's first request.
+  useLayoutEffect(() => {
+    if (reveal) host.requestTrack(reveal);
+  }, [host, reveal]);
   useLayoutEffect(() => {
     latestView.current = view;
     host.observe(view);
@@ -113,6 +121,7 @@ export function useMixerHost(options: MixerHostOptions = {}) {
     insert,
     closeInsert: () => host.closeInsert(),
     refresh: host.refresh,
+    revealSelected,
     resolveTrack: state.binding?.resolveTrack,
   };
 }

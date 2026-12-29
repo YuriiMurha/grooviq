@@ -1,9 +1,9 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { useState, type ReactNode, type Ref, type RefObject } from "react";
 import type { MixerInsertDetail } from "../api/mixer";
 import { ListPicker } from "../layout/ListPicker";
-import type { MixerTarget } from "../layout/workspacePanels";
 import type { LiveFrame } from "../live/decode";
 import { Mixer } from "./Mixer";
+import type { MixerTarget } from "./mixerHost";
 import type { MeterSource } from "./mixerModel";
 import { useMixerHost } from "./useMixerHost";
 import "./mixerPanel.css";
@@ -81,18 +81,8 @@ function SourceAssignments({ routing, pending }: { routing: SourceRouting; pendi
 
 /** Production mixer surface. Mount under ProjectContext. */
 export function MixerPanel({ openingChannel, reveal, availableHeight, focusRef, latestLive, meters, clearClip, renderInsertEditor }: MixerPanelProps) {
-  const { props, routing, error, pending, insert, refresh, resolveTrack } = useMixerHost({ openingChannel, latestLive, meters, clearClip });
-  const handled = useRef<MixerTarget | null>(null);
-  const revealSelected = useRef<() => void>(null);
-  useLayoutEffect(() => {
-    // Wait for the first binding. Each click owns one request, even on the same number.
-    if (!props || !resolveTrack || !reveal || handled.current === reveal) return;
-    handled.current = reveal;
-    const target = reveal.track === undefined ? props.master : props.tracks.find(track => resolveTrack(track.id) === reveal.track);
-    if (!target) return;
-    if (target.id === props.selectedId) revealSelected.current?.();
-    else void props.onCommand({ type: "select", nodeId: target.id });
-  }, [props, resolveTrack, reveal]);
+  const { props, routing, error, pending, insert, refresh, revealSelected } =
+    useMixerHost({ openingChannel, reveal, latestLive, meters, clearClip });
   const ownerTrack = props && insert && (props.master.id === insert.nodeId
     ? props.master : props.tracks.find(({ id }) => id === insert.nodeId));
   const editor = ownerTrack && insert?.detail && renderInsertEditor?.({

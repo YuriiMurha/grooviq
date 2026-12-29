@@ -26,7 +26,10 @@ function seed(mixer = mix) {
 
 type Shell = Window & {
   __TAURI_INTERNALS__: { invoke(cmd: string, args?: Record<string, unknown>, options?: unknown): Promise<unknown> };
-  __grooviqMock: { calls: { cmd: string; args: Record<string, unknown>; at: number }[] };
+  __grooviqMock: {
+    calls: { cmd: string; args: Record<string, unknown>; at: number }[];
+    state: { generation: number; project: { mixer: MixerSnapshot["mixer"] } };
+  };
   releaseMixer: () => void;
 };
 
@@ -46,8 +49,10 @@ async function install(page: Page, generation: number, mixer = mix, waitForRead 
       if (cmd === "mixer_meter" || cmd === "mixer_insert_meter") return null;
       w.__grooviqMock.calls.push({ cmd, args: structuredClone(args), at: performance.now() });
       if (cmd === "mixer_view") {
+        const { generation, project } = w.__grooviqMock.state;
+        const snapshot = generation === state.generation ? state : { ...state, generation, mixer: project.mixer };
         if (waitForRead) await held;
-        return structuredClone(state);
+        return structuredClone(snapshot);
       }
       if (cmd === "mixer_insert_detail") {
         const slot = state.mixer.tracks.find(track => track.id === args.track)?.inserts.find(slot => slot.id === args.insert);
@@ -94,11 +99,53 @@ test("repeated requests reveal the same distant strip and F9 returns to the last
   const copy = route(app, "Kick copy");
   await copy.press("Enter");
   await expect(selected(app, "Kick bus")).toBeInViewport({ ratio: 1 });
+  await expect(app.getByRole("button", { name: /^Kick copy Kick/ })).toHaveAttribute("aria-current", "true");
+  await app.keyboard.down("z");
+  try {
+    await expect.poll(() => mock.eval("m => m.live()")).toEqual(["2:48"]);
+  } finally { await app.keyboard.up("z"); }
+  await expect.poll(() => mock.eval("m => m.live()")).toEqual([]);
   await app.keyboard.press("F9");
   await expect(copy).toBeFocused();
   await expect(panel(app)).toBeHidden();
   expect(await mock.calls("mixer_edit")).toHaveLength(0);
   expect(await mock.calls("mixer_view")).toHaveLength(1);
+});
+
+test.describe("a scrolling rack", () => {
+  const many = [...names, ...Array.from({ length: 14 }, (_, i) => `Part ${i + 1}`)];
+  test.use({ viewport: { width: 900, height: 560 }, seed: {
+    project: project(many, {}, { mixer: mix }), files: soundsFor(many), audioLog: [],
+  } });
+  test("F9 brings the last route button back into view before returning the keyboard", async ({ app, mock }) => {
+    await install(app, (await mock.view()).generation);
+    const opener = route(app, "Kick");
+    await opener.click();
+    await expect(selected(app, "Kick bus")).toBeVisible();
+    await app.locator(".panel-rack").evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(opener).not.toBeInViewport();
+    await app.keyboard.press("F9");
+    await expect(opener).toBeFocused();
+    await expect(opener).toBeInViewport({ ratio: 1 });
+  });
+});
+
+test("an open Mixer follows the replacement project when it reuses channel and track IDs", async ({ app, mock }) => {
+  const before = (await mock.view()).generation;
+  await install(app, before);
+  await route(app, "Bass").click();
+  await expect(selected(app, "Bass bus")).toBeInViewport({ ratio: 1 });
+  const other = project(names, {}, { name: "Other", mixer: { ...mix, sources: mix.sources.map(s =>
+    s.source.channel === 7 ? { ...s, destination: 102 } : s) } });
+  await mock.eval(`m => {
+    m.files.set('/qa/other.grooviq', { kind: 'project', project: ${JSON.stringify(other)} });
+    m.queueDialog('/qa/other.grooviq');
+  }`);
+  await app.keyboard.press("ControlOrMeta+o");
+  await expect.poll(async () => (await mock.view()).generation).toBeGreaterThan(before);
+  await expect(route(app, "Bass")).toHaveAccessibleName("Open Mixer track 2 for Bass");
+  await expect(selected(app, "Drums")).toBeInViewport({ ratio: 1 });
+  expect(await mock.calls("mixer_edit")).toHaveLength(0);
 });
 
 test("an insert and a pending command do not pin selection or reopen an earlier track", async ({ app, mock }) => {
@@ -162,7 +209,15 @@ test("the column expands only for direct routes and never moves the steps", asyn
   await button.focus();
   await app.screenshot({ path: info.outputPath("direct.png"), scale: "css" });
   await install(app, (await mock.view()).generation, direct);
-  await button.press("Enter");
+  await app.getByRole("button", { name: "Notes for Kick", exact: true }).click();
+  const notes = app.getByRole("region", { name: "Piano roll", exact: true });
+  await expect(notes).toBeVisible();
+  const [opener, roll] = await Promise.all([button.boundingBox(), notes.boundingBox()]);
+  if (!opener || !roll) throw new Error("The next route and Notes must both be visible");
+  expect(opener.y).toBeGreaterThanOrEqual(roll.y + roll.height);
+  await button.click();
+  await expect(notes).toBeHidden();
+  await expect(app.getByRole("button", { name: /^Kick copy Kick/ })).toHaveAttribute("aria-current", "true");
   await expect(selected(app, "Master")).toBeInViewport({ ratio: 1 });
   await app.keyboard.press("F9");
   await expect(button).toBeFocused();

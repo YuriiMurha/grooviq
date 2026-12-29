@@ -253,7 +253,6 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const dispatch = useCallback((action: PanelAction, opener?: HTMLElement) => {
     const next = changePanels(panels, action);
     if (action.type === "mixer") {
-      if (action.target) setChosen(action.target.channel);
       if (next.lower === "mixer") {
         const active = document.activeElement;
         mixerOpener.current = opener ?? (active instanceof HTMLElement && active !== document.body ? active : null);
@@ -271,8 +270,11 @@ export function Workspace({ latest, sampleRate, playMode, songReader, onError, k
   const generation = view?.generation;
   const openMixerTrack = useCallback((ch: ChannelView, opener: HTMLElement) => {
     if (generation === undefined) return;
-    dispatch({ type: "mixer", target: { generation, channel: ch.id, track: ch.mixerTrack } }, opener);
-  }, [dispatch, generation]);
+    setChosen(ch.id);
+    mixerOpener.current = opener;
+    focus.current = "mixer";
+    setPanels(state => changePanels(state, { type: "mixer", target: { generation, track: ch.mixerTrack } }));
+  }, [generation]);
 
   useLayoutEffect(() => {
     const target = focus.current;
