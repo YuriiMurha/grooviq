@@ -2,20 +2,15 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ListPicker } from "../layout/ListPicker";
 import { Icon } from "../kit/icons";
 import { Menu } from "../kit/Menu";
+import { modeDisabled } from "../patterns/playbackMode";
 import type { PatternPicker } from "../patterns/usePatterns";
 
 const modes = [{ id: "pattern", name: "Pattern" }, { id: "song", name: "Song" }];
 
-function modeDisabled(picker: PatternPicker) {
-  if (picker.modePending) return "Wait for the playback mode to finish changing.";
-  if (picker.state.pending) return "Wait for the pattern edit to finish.";
-  if (picker.mode === null) return "Playback mode is loading.";
-}
-
 export function PatternModeControls({ picker }: { picker: PatternPicker }) {
   const reason = modeDisabled(picker);
   return <div className="pattern-mode-controls" data-hint="Play the selected pattern or the whole song.">
-    <ListPicker label="Playback mode" options={modes} value={picker.mode} placeholder="Loading…"
+    <ListPicker label="Playback mode" options={modes} value={picker.mode} placeholder={picker.modeLoading ? "Loading…" : "Unknown"}
       disabled={!!reason} reason={reason}
       onCommit={id => { if (id === "pattern" || id === "song") void picker.changeMode(id); }} />
   </div>;
