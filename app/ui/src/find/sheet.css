@@ -1,0 +1,62 @@
+.find-shade, .find-sheet { position: fixed; z-index: calc(var(--z-overlay) + 10); }
+.find-shade { inset: 0; background: var(--overlay-scrim); }
+.find-sheet {
+  --find-row: 42px;
+  inset: clamp(16px, 8vh, 68px) 0 auto;
+  width: min(560px, 100vw - 24px);
+  margin: 0 auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-l);
+  background: var(--panel);
+  box-shadow: 0 16px 42px var(--overlay-shadow), inset 0 1px var(--hair);
+}
+.find-field, .find-sheet footer { display: flex; align-items: center; gap: 10px; }
+.find-field {
+  color: var(--muted);
+  padding: 0 9px 0 12px;
+  height: 40px;
+  border-radius: var(--radius-m);
+  background: var(--well);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.find-field:focus-within { box-shadow: inset 0 0 0 1px var(--select); }
+.find-field input { flex: 1; background: none; border: 0; outline: none; font-size: 15px; color: var(--text); }
+.find-field input::placeholder { color: var(--muted); }
+.find-sheet button, .find-sheet kbd {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  padding: 2px 5px;
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+.find-results { display: grid; grid-template-columns: minmax(0, 1fr) 36px; overflow-y: auto; margin-block: 6px; max-height: min(378px, 100dvh - 154px); }
+.find-row {
+  height: var(--find-row);
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto auto;
+  align-content: center;
+  align-items: center;
+  column-gap: 10px;
+  padding: 0 8px 0 12px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+.find-name, .find-place { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.find-name { font-weight: 650; }
+.find-place, .find-row small, .find-sheet footer { color: var(--muted); font-size: 12px; }
+.find-row small { grid-column: 2 / -1; line-height: 15px; }
+.find-row[aria-disabled=true] { color: var(--muted); cursor: default; }
+.find-row[data-highlighted] { background: var(--raised); box-shadow: inset 3px 0 var(--select); }
+.find-targets { display: grid; grid-auto-rows: var(--find-row); place-items: center; }
+.find-targets button { display: grid; place-items: center; width: 32px; height: 32px; border: 0; }
+.find-targets button:disabled { visibility: hidden; }
+.find-sheet button:hover { color: var(--text); background: var(--raised); }
+.find-sheet footer { padding: 8px 6px 2px; border-top: 1px solid var(--line); justify-content: space-between; }
+.find-sheet footer kbd { margin-inline: 8px 2px; }
+.find-ring { outline: 3px solid var(--select) !important; outline-offset: -2px !important; }
+@media (max-height: 500px) {
+  .find-sheet { --find-row: 38px; top: 10px; }
+  .find-results { max-height: calc(100dvh - 120px); }
+}

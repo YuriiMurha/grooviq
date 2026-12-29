@@ -11,6 +11,7 @@ export interface FindBinding {
 
 const bindings = new Map<string, FindBinding>();
 export const bindingFor = (id: string) => bindings.get(id);
+export const bindingIds = () => bindings.keys();
 
 /** Read only on opening and activation. Editing a control never rerenders the search host. */
 export function useFindBindings(group: Record<string, FindBinding>) {

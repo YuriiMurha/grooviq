@@ -1,0 +1,20 @@
+.find-button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  height: var(--control-height);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--well);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.find-button:hover { color: var(--text); background: var(--raised); }
+.find-button kbd { font: 11px var(--mono); }
+@media (max-width: 1269px) {
+  .find-button { padding: 0; width: var(--control-height); justify-content: center; }
+  .find-button span, .find-button kbd { display: none; }
+}
