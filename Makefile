@@ -67,6 +67,10 @@ disk-check: ## Require free space on the repo volume (MIN_GIB=20)
 test-reclaim-caches: ## Exercise cache reclamation in temporary repositories
 	python3 -B -m unittest discover -s scripts -p test_reclaim_caches.py -v
 
+.PHONY: icons
+icons: ## Regenerate desktop app icons (macOS, Node.js)
+	node app/src-tauri/icons/make-icon.mjs
+
 ui-install: ## Install the UI's locked dependencies (npm ci)
 	npm --prefix $(UI) ci --no-audit --no-fund
 
