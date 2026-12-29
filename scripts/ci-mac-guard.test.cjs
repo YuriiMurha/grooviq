@@ -985,6 +985,7 @@ test("only the winning batch supplies Mac proof after both kinds of browser canc
     f.api.get = path => { reads++; return get(path); };
     const audit = await f.produce();
     assert.deepEqual(audit.records.map(r => r.result), [windows ? "fail" : "full", "unassigned", "unassigned"]);
+    assert.deepEqual(audit.records.slice(1).map(r => r.replacement), [f.run.created_at, f.old[0].run.created_at]);
     for (const { run } of f.old) assert.equal(audit.windows[run.id].result, "fail");
     assert.ok(reads <= 120);
     f.install(audit);
@@ -1058,6 +1059,25 @@ test("assigned cancellations cannot predate the next push, even for the only can
   for (const j of [jobs[4], jobs[6]]) Object.assign(j, { runner_id: 0, runner_name: "", steps: [] });
   run.created_at = f.run.created_at;
   assert.equal(await result(), "fail", "no later batch");
+});
+
+test("an intervening main push cannot explain a cancellation before the next batch", async () => {
+  const f = replacements();
+  const { run, jobs } = f.old[0];
+  const main = { ...otherBatch(f, "11:58:00"), head_branch: "main", run_attempt: 1,
+    status: "completed", conclusion: "success", updated_at: at("11:58:50") };
+  const history = f.routes[ci];
+  history.workflow_runs.splice(1, 0, main);
+  history.total_count++;
+  f.routes[`actions/runs/${main.id}/attempts/1/jobs?per_page=30`] = {
+    total_count: 1, jobs: [{ ...f.job, id: 820, run_id: main.id, run_attempt: 1, head_sha: main.head_sha,
+      started_at: at("11:58:05"), completed_at: at("11:58:45") }],
+  };
+  jobs[4].completed_at = at("11:59:00");
+  const audit = await f.produce();
+  assert.equal(audit.records.find(r => r.id === run.id).result, "fail");
+  f.install(audit);
+  assert.equal(await f.approve(), false);
 });
 
 test("the next batch can have another tree and must still be visible on the final read", async () => {
@@ -1151,6 +1171,7 @@ test("a replacement retry must prove every earlier Mac loss and all peer outcome
     [jobs[2], { conclusion: "failure" }], [jobs[6], { run_attempt: 2 }], [retry[0], { runner_id: 3 }],
     [retry[0], { id: jobs[0].id }],
     [page, { total_count: 23 }], [page, { total_count: 11, jobs: retry }],
+    [page, { total_count: 23, jobs: [...page.jobs, { ...jobs[0], id: 99, run_attempt: null }] }],
     [page, { total_count: 23, jobs: [...page.jobs, { ...jobs[0], id: 99, run_attempt: 3, runner_id: 9 }] }],
   ]) {
     const saved = { ...row };
