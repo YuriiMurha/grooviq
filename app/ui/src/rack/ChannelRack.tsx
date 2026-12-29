@@ -1,6 +1,5 @@
 import type { PatternStamp } from "../api/patterns";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
-import { flushSync } from "react-dom";
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type Ref, type RefObject } from "react";
 import { isCompactWindow } from "../layout/compactWindow";
 import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
@@ -25,6 +24,7 @@ export const EMPTY_RACK = "Drop a sound here to make a channel";
 
 interface Props {
   latest: RefObject<LiveFrame | null>;
+  resizeRef?: Ref<() => void>;
   /** The output's rate, for the latency shift of the playhead. */
   sampleRate: number;
   songReader?: SongReader;
@@ -80,7 +80,7 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 
 /** The channel rack: a row per channel beside one step grid, then adding channels (button or
  * files dropped on the window), the pattern length and swing. */
-export function ChannelRack({ latest, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
+export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {}, createRenderer }: Props) {
   const project = useProject();
   const { view, apply, runFor, stamp } = project;
   const { channel: selected, select } = useSelection();
@@ -138,22 +138,23 @@ export function ChannelRack({ latest, sampleRate, playMode, songReader, onError 
   const grid = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, compact: false });
   const hasRows = Boolean(view?.channels.length);
+  const measure = useCallback(() => {
+    const element = grid.current;
+    if (!element) return;
+    const width = Math.max(0, element.clientWidth - 2 * EDGE);
+    const compact = isCompactWindow(window.innerWidth);
+    setSize(old => old.width === width && old.compact === compact ? old : { width, compact });
+  }, []);
+  useImperativeHandle(resizeRef, () => measure, [measure]);
   useLayoutEffect(() => {
     const element = grid.current;
     if (!element) return;
-    const measure = (beforePaint: boolean) => {
-      const width = Math.max(0, element.clientWidth - 2 * EDGE);
-      const compact = isCompactWindow(window.innerWidth);
-      const update = () => setSize(old => old.width === width && old.compact === compact ? old : { width, compact });
-      if (beforePaint) flushSync(update);
-      else update();
-    };
-    measure(false);
+    measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => measure(true));
+    const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [hasRows]);
+  }, [hasRows, measure]);
   const rowCount = view?.channels.length ?? 0;
   const steps = view?.pattern.steps ?? 0;
   const layout = useMemo(() => rackLayout({
