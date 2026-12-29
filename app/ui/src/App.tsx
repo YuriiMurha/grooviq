@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { isSoundUndo } from "./browser/placementUndo";
 import { useSoundPlacement } from "./browser/useSoundPlacement";
 import { arrangementHistory, stepHistoryHead } from "./api/arrangement";
-import { dispatchGlobalHistory } from "./project/globalHistory";
+import { dispatchGlobalHistory, orderHistoryStep } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
 import { usePatterns } from "./patterns/usePatterns";
 import { Playlist } from "./playlist/Playlist";
@@ -57,7 +57,7 @@ import { metronomeSet, onRecordingStopped, recordSet } from "./api/notes";
 import { Workspace } from "./layout/Workspace";
 import { ProjectMenu } from "./project/ProjectMenu";
 import { SaveState } from "./project/SaveState";
-import { historyDragActive, invalidateRollHistory, withRollHistoryBarrier, trackDrags } from "./project/noteHistory";
+import { historyDragActive, invalidateRollHistory, trackDrags } from "./project/noteHistory";
 import { rollEditsUnsettled } from "./roll/commitQueue";
 import { isTypingTarget, modalIsOpen, shortcutFor } from "./project/shortcuts";
 import { useAutosaveHealth } from "./project/useAutosaveHealth";
@@ -289,18 +289,12 @@ export function App() {
         isCurrent: current,
         blocked,
         settle: settleProjectEdits,
-        ordered: async (command) => {
-          const result = await withRollHistoryBarrier(
-            (still) => session.history(origin, command, still, invalidateRollHistory, publishHistory), current,
-            (reply) => reply.status === "applied" || reply.status === "blocked",
-          );
-          if (result.status === "completed") return result.value;
-          if (result.error) throw result.error;
-          return { status: result.reason === "blocked" ? "blocked" : "stale" };
-        },
+        ordered: command => orderHistoryStep(
+          still => session.history(origin, command, still, invalidateRollHistory, publishHistory), current,
+        ),
         stamp: historyStamp,
         invoke: arrangementHistory, invokeHead: stepHistoryHead,
-        recordingInterrupted: () => toast(redo ? "Redo didn't run. Try again." : "Undo didn't run. Try again.", true),
+        notSent: () => toast(redo ? "Redo didn't run. Try again." : "Undo didn't run. Try again.", true),
       }, token).then((reply) => {
         if (!current()) return;
         if (!redo && reply.status === "applied" && notice?.kind === "added") sounds.notices.hide(notice);

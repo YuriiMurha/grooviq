@@ -1,3 +1,4 @@
+import { withRollHistoryBarrier } from "./noteHistory";
 import { finishAdjustments } from "./pending";
 import type { ArrangementStamp, ProjectHistoryReply } from "../api/arrangement";
 import type { PatternsView, PatternStamp } from "../api/patterns";
@@ -15,11 +16,25 @@ export type GlobalHistoryAdapter = Readonly<{
   ordered: (command: () => Promise<HistoryResult>) => Promise<HistoryResult>;
   stamp: () => ArrangementStamp | Promise<ArrangementStamp>;
   invoke: (stamp: ArrangementStamp, undo: boolean) => Promise<ProjectHistoryReply>;
-  recordingInterrupted?: () => void;
+  notSent?: () => void;
   invokeHead?: (generation: number, undo: boolean, token: string) => Promise<ProjectHistoryReply>;
   /** Read-only, exact target; asynchronous observations must retain the origin fence. */
   refresh?: (effect: HistoryEffect, stamp: ArrangementStamp, origin: ProjectStamp) => Promise<void>;
 }>;
+
+// A blocked shortcut leaves no failed edit for the next Save to acknowledge.
+export function historySettled(reply: HistoryResult) {
+  return reply.status === "applied" || reply.status === "blocked";
+}
+
+export async function orderHistoryStep(
+  run: (still: () => boolean) => Promise<HistoryResult>, current: () => boolean,
+): Promise<HistoryResult> {
+  const result = await withRollHistoryBarrier(run, current, historySettled);
+  if (result.status === "completed") return result.value;
+  if (result.error) throw result.error;
+  return { status: result.reason === "blocked" || result.reason === "detached" ? "blocked" : "stale" };
+}
 
 export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean, adapter: GlobalHistoryAdapter, token?: string): Promise<HistoryResult> {
   // Copy before awaiting: an adapter cannot rebind this intent to the replacement project.
@@ -28,7 +43,7 @@ export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean,
   if (adapter.blocked()) return { status: "blocked" };
   finishAdjustments();
   if (!await adapter.settle()) return { status: "unsettled" };
-  return adapter.ordered(async () => {
+  const result = await adapter.ordered(async () => {
     if (!adapter.isCurrent(captured)) return { status: "stale" };
     if (adapter.blocked()) return { status: "blocked" };
     const stamp = await adapter.stamp();
@@ -54,10 +69,7 @@ export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean,
       selected = reply.token;
       await new Promise<void>((resolve) => setTimeout(resolve, 16));
       if (!adapter.isCurrent(captured)) return { status: "stale" };
-      if (adapter.blocked()) {
-        adapter.recordingInterrupted?.();
-        return { status: "blocked" };
-      }
+      if (adapter.blocked()) return { status: "blocked" };
       if (performance.now() >= until) break;
     }
     if (reply.status === "applied" && (((reply.effect.kind === "notes" || reply.effect.kind === "patternList") && (!Number.isSafeInteger(reply.effect.pattern) || reply.effect.pattern < 0)) ||
@@ -69,6 +81,9 @@ export async function dispatchGlobalHistory(origin: ProjectStamp, redo: boolean,
     }
     return reply;
   });
+  // An old reply may already have changed the project. Never invite a retry there.
+  if (result.status === "blocked" && adapter.isCurrent(captured)) adapter.notSent?.();
+  return result;
 }
 
 /** A structured refusal still rejects within the mutation queue, so flush cannot certify it. */
@@ -95,10 +110,9 @@ export async function runHistoryLane(origin: ProjectStamp, command: () => Promis
   try {
     return await adapter.enqueueMutation(async () => {
       requireCurrent();
-      if (adapter.canStart && !adapter.canStart()) throw new HistoryOutcome({ status: "stale" });
+      if (adapter.canStart && !adapter.canStart()) return { status: "blocked" };
       const reply = await command();
       requireCurrent();
-      // A blocked shortcut sent no edit for the next Save to acknowledge.
       if (reply.status === "blocked") return reply;
       if (reply.status !== "applied" && reply.status !== "refused") throw new HistoryOutcome(reply);
       if (reply.generation !== captured.generation) throw new HistoryOutcome({ status: "stale" });

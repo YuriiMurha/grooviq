@@ -1,6 +1,6 @@
 import type { ProjectView } from "../api/project";
 import type { PatternsView } from "../api/patterns";
-import { runHistoryLane, type HistoryResult } from "./globalHistory";
+import { historySettled, orderHistoryStep, runHistoryLane, type HistoryResult } from "./globalHistory";
 import { ProjectCommandQueue } from "./pending";
 import { expect, it, vi } from "vitest";
 import { CommitQueue } from "../roll/commitQueue";
@@ -47,7 +47,7 @@ it.each(["before", "after"] as const)("roll admission ends %s a history send", a
   });
   const result = await runHistoryLane({ generation: 7, replacements: 0 }, send, { ...adapter, canStart: () => open });
   if (when === "before") {
-    expect(result.status).toBe("stale");
+    expect(result.status).toBe("blocked");
     expect(send).not.toHaveBeenCalled();
     expect(adopt).not.toHaveBeenCalled();
   } else {
@@ -178,4 +178,36 @@ it("a blocked send does not poison the next project settlement", async () => {
   expect(result.status).toBe("blocked");
   expect(adopt).not.toHaveBeenCalled();
   expect(await queue.flush()).toBe(true);
+});
+
+it("closing the roll in the project queue drops the unsent step and leaves both queues clean", async () => {
+  const { queue, adapter, adopt } = historyLane();
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: vi.fn() });
+  const close = setRollHistory(roll);
+  let release!: () => void;
+  const prior = queue.enqueue(() => new Promise<void>(resolve => { release = resolve; }));
+  const send = vi.fn(async (): Promise<HistoryResult> => ({ status: "applied", generation: 7, revision: 12, effect: { kind: "empty" } }));
+  try {
+    const waiting = orderHistoryStep(still => runHistoryLane({ generation: 7, replacements: 0 }, send,
+      { ...adapter, canStart: still }), () => true);
+    await Promise.resolve();
+    close();
+    release();
+    await prior;
+    const result = await waiting;
+    expect(send).not.toHaveBeenCalled();
+    expect(adopt).not.toHaveBeenCalled();
+    expect(await Promise.all([queue.flush(), roll.flush()])).toEqual([true, true]);
+    expect(result).toEqual({ status: "blocked" });
+    expect(await runHistoryLane({ generation: 7, replacements: 0 }, send, adapter)).toMatchObject({ status: "applied" });
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally { close(); release(); await roll.flush(); }
+});
+
+it("only applied and unsent history leave the roll queue clean", () => {
+  expect(historySettled({ status: "applied", generation: 7, revision: 12, effect: { kind: "empty" } })).toBe(true);
+  expect(historySettled({ status: "blocked" })).toBe(true);
+  expect(historySettled({ status: "refused", generation: 7, revision: 12, message: "Busy", reload: true })).toBe(false);
+  expect(historySettled({ status: "stale" })).toBe(false);
+  expect(historySettled({ status: "unsettled" })).toBe(false);
 });
