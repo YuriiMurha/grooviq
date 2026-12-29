@@ -94,8 +94,11 @@ describe("Blocks selection and gestures", () => {
 
   it("submits a recut and a surviving One assignment as a single change", () => {
     for (const replacement of [undefined, second, "gone"]) {
-      expect(reduceBlocks(select(second), { type: "join", replacement })).toMatchObject({ blocked: "one", commands: [] });
+      expect(reduceBlocks(select(second), { type: "join", replacement })).toMatchObject({
+        blocked: "one", commands: [], assignment: { starts: [0, 30_000], choices: [{ id: first }, { id: last }] },
+      });
     }
+    expect(reduceBlocks(initial(), { type: "grid", division: 4 }).assignment?.choices.map(s => s.id)).toEqual([first]);
     const accepted = reduceBlocks(select(second), { type: "join", replacement: last });
     expect(accepted.commands).toEqual([{
       stamp: sound.stamp,

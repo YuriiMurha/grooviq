@@ -83,6 +83,7 @@ export interface BlockResult {
   commands: { stamp: string; change: BlockChange }[];
   handled: boolean;
   blocked?: "one" | "capacity" | "boundaries";
+  assignment?: { starts: readonly number[]; choices: SliceBlock[] };
 }
 
 const MAX_GAIN = Math.fround(10 ** Math.fround(6 / 20));
@@ -195,9 +196,11 @@ function recut(
   }
   if (starts.length === slices.length && starts.every((s, i) => s === slices[i].start)) return result(state);
   if (playback.mode === "one" && starts.length > 1) {
-    const survives = (id: string) => slices.some(s => s.id === id && starts.includes(s.start));
-    if (!survives(playback.id)) {
-      if (!replacement || !survives(replacement)) return { ...result(state), blocked: "one" };
+    const choices = slices.filter(s => starts.includes(s.start));
+    if (!choices.some(s => s.id === playback.id)) {
+      if (!replacement || !choices.some(s => s.id === replacement)) {
+        return { ...result(state), blocked: "one", assignment: { starts, choices } };
+      }
       return result(state, { type: "recut", starts: [...starts], playback: { mode: "one", id: replacement } });
     }
   }
