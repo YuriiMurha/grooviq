@@ -791,3 +791,45 @@ impl Session {
         Ok(())
     }
 }
+
+#[test]
+fn admission_uses_the_rendered_bank_itself() {
+    let (controller, _processor) = grooviq_engine::engine(grooviq_engine::EngineConfig {
+        sample_rate: 48000.,
+    });
+    let controller = Arc::new(Mutex::new(controller));
+    let mut s = Session::new(controller.clone());
+    let file = crate::SampleFile {
+        name: "blip.flac".into(),
+        bytes: Arc::new(include_bytes!("../../../engine/tests/data/blip.flac").to_vec()),
+    };
+    let pcm = grooviq_engine::decode_sample(&file.bytes, Some("flac"), 600.).unwrap();
+    let now = Instant::now();
+    let id = s
+        .add_channel(Path::new("blip.flac"), file, Arc::new(pcm), now)
+        .unwrap()
+        .channels[0]
+        .id;
+    let change = SamplerChange::Settings(vec![(
+        0,
+        SliceSettings {
+            reverse: true,
+            ..Default::default()
+        },
+    )]);
+    let plan = s
+        .plan_sampler_edit(&s.sampler_stamp(id).unwrap(), change)
+        .unwrap();
+    let rendered = s
+        .sampler_render(&plan)
+        .unwrap()
+        .unwrap()
+        .render(&|| false)
+        .unwrap();
+    let expected = Arc::downgrade(&rendered.bank);
+    s.apply_sampler_edit_with_bank(plan, SamplerDecision::Apply, now, Some(rendered))
+        .unwrap();
+    let c = lock(&controller);
+    let admitted = c.state().channels[0].instrument.sampler_revision().unwrap();
+    assert!(expected.ptr_eq(&Arc::downgrade(admitted)));
+}
