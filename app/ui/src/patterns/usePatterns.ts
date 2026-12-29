@@ -107,7 +107,11 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
     const at = { generation, replacements: projectGeneration() }; let disposed = false;
     void enqueue(arrangementView).then((reply) => {
       if (!disposed && still(at) && reply.generation === generation) setMode(reply.playMode);
-    }, (error: unknown) => { if (!disposed && still(at)) setMessage(errorText(error)); });
+    }, (error: unknown) => {
+      if (disposed || !still(at)) return;
+      setMode("unknown");
+      setMessage(errorText(error));
+    });
     return () => { disposed = true; };
   }, [generation, revision, enqueue, still, failedReplacements]);
 

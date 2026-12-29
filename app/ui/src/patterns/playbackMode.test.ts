@@ -1,11 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { expect, test, vi } from "vitest";
 import { ProjectCommandQueue } from "../project/pending";
-import { applyPlaybackMode, playbackSelection, type ModeRead } from "./playbackMode";
+import { applyPlaybackMode, modeDisabled, playbackSelection, type ModeRead } from "./playbackMode";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 type Read = "arrangement_view" | "project_view";
+
+test("the chooser accepts an explicit choice after a failed read but waits for initial loading", () => {
+  const idle = { modePending: false, state: { pending: null } };
+  expect(modeDisabled({ ...idle, ...playbackSelection(null) })).toBeDefined();
+  expect(modeDisabled({ ...idle, ...playbackSelection("unknown") })).toBeUndefined();
+  expect(modeDisabled({ ...idle, ...playbackSelection("unknown"), modePending: true })).toBeDefined();
+});
 
 function session(...failures: Read[]) {
   const queue = new ProjectCommandQueue();
@@ -88,15 +95,32 @@ test("the recovery uses the latest engine mode, even when it differs from the or
   expect(s.reads).toEqual([]);
 });
 
-test("a second failed project read clears the mode without publishing a stale project", async () => {
+test("a second failed project read keeps the confirmed mode without publishing a stale project", async () => {
   const s = session("project_view", "project_view");
   await expect(s.change("song")).rejects.toThrow("project_view");
   expect(s.writes).toEqual(["song"]);
-  expect(playbackSelection(s.mode())).toEqual({ mode: null, modeLoading: false });
-  expect(await s.queue.flush()).toBe(false);
-  await s.change("song");
-  expect(s.writes).toEqual(["song", "song"]);
   expect(s.mode()).toBe("song");
+  expect(await s.queue.flush()).toBe(false);
+  await s.change("pattern");
+  expect(s.writes).toEqual(["song", "pattern"]);
+  expect(s.mode()).toBe("pattern");
+});
+
+test("a different project on the initial read prevents the switch", async () => {
+  const s = session();
+  vi.mocked(invoke).mockResolvedValueOnce({ generation: 8, revision: 1, playMode: "pattern" });
+  await expect(s.change("song")).rejects.toThrow("project changed");
+  expect(s.writes).toEqual([]);
+  expect(s.mode()).toBe("pattern");
+});
+
+test("a switch reply from a different project cannot start a readback", async () => {
+  const s = session();
+  vi.mocked(invoke).mockResolvedValueOnce({ generation: 7, revision: 1, playMode: "pattern" })
+    .mockResolvedValueOnce({ generation: 8, status: "applied" });
+  await expect(s.change("song")).rejects.toThrow("project changed");
+  expect(s.reads).toEqual([]);
+  expect(s.mode()).toBe("pattern");
 });
 
 test("a refused switch does not start recovery or change the selection", async () => {
