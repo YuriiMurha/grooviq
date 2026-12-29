@@ -95,6 +95,13 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
     return true;
   }
 
+  // Unlike Escape, Undo of a sent sound belongs to project history.
+  function cancelUnsent() {
+    if (!active || active.stage === "sent" || active.stopped) return false;
+    active.cancel();
+    return true;
+  }
+
   async function submit(input: Submission): Promise<void | RecoveredPlacement> {
     const origin = { ...input.project };
     const request = placementRequest(input);
@@ -195,7 +202,7 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
     }
   }
 
-  return { start, submit, cancelPlacement, active: () => waiting.size > 0 || !!active && !active.stopped && !active.retired };
+  return { start, submit, cancelPlacement, cancelUnsent, active: () => waiting.size > 0 || !!active && !active.stopped && !active.retired };
 }
 
 export const folderNotice = "Couldn’t update sound folders. Try again.";

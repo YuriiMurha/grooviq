@@ -5,7 +5,8 @@ import { arrangementView } from "../api/arrangement";
 import { projectView } from "../api/project";
 import { readArrangement } from "../playlist/store";
 import type { PlaylistModel } from "../playlist/usePlaylist";
-import { invalidateRollHistory } from "../project/noteHistory";
+import { rollEditsUnsettled } from "../roll/commitQueue";
+import { invalidateRollHistory, withRollHistoryBarrier } from "../project/noteHistory";
 import { registerSettlement, settleProjectEdits, TransitionWork } from "../project/pending";
 import { isProjectReplacing, onProjectReplacing, onProjectReplaced, onProjectReplaceFailed } from "../project/replacement";
 import { modalIsOpen } from "../project/shortcuts";
@@ -49,7 +50,10 @@ function bind(
       job.expires = performance.now() + 30_000;
       return job.ticket;
     },
-    commit: ticket => invokeCommand("library_commit_placement", { ticket }),
+    commit(ticket) {
+      model.sentPlacement();
+      return invokeCommand("library_commit_placement", { ticket });
+    },
   }, {
     // Only admission needs an open editor. Once accepted, a temporary
     // dialog does not mean the underlying project has been replaced.
@@ -108,6 +112,7 @@ function bind(
         // The clip receipt already proves success. Do not invite a second drop.
         void latest.playlist.reload();
       }
+      model.acceptedPlacement(reply.undo?.token);
       const destination = pending?.destination;
       let message: string;
       if (reply.kind === "sampler") {
@@ -136,7 +141,18 @@ function bind(
     report: notices.show,
     progress: notices.progress,
   });
-  const model = new BrowserModel({ ...host, current });
+  const model: BrowserModel = new BrowserModel({
+    ...host, current, cancelUnsent: flow.cancelUnsent,
+    async undoHead() {
+      const origin = stamp();
+      const read = () => latest.session.enqueue(async () => (await invokeCommand("history_head", { undo: true }))?.token ?? null);
+      // A note sent before the drop can still be in the roll's separate queue.
+      if (!rollEditsUnsettled()) return read();
+      const result = await withRollHistoryBarrier(read, () => sameProject(stamp(), origin));
+      if (result.status !== "completed") throw "unsettled";
+      return result.value;
+    },
+  });
   const preview = soundSlot<DragPreview & { text: string }>();
   const drag = soundDrag(model, () => latest.session.latest.current.view, target => {
     if (!target) return preview.show(null);

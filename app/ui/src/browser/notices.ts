@@ -1,5 +1,5 @@
 export type NoticeSound = { root: number; id: string; name: string };
-export type SoundResult = { kind: "added" | "refused"; text: string; sound?: NoticeSound; token?: string };
+export type SoundResult = { kind: "added" | "refused" | "cancelled"; text: string; sound?: NoticeSound; token?: string };
 type Notice = SoundResult | { kind: "hint"; text: string; token?: never };
 
 export function soundSlot<T>() {

@@ -1,4 +1,6 @@
-import type { NoticeSound, SoundResult } from "./notices";
+import { finishAdjustments } from "../project/pending";
+import { isSoundUndo, pendingSound, soundIsNext, type PendingSound } from "./placementUndo";
+import { soundSlot, type NoticeSound, type SoundResult } from "./notices";
 import { Details } from "./details";
 import { completionNotice, folderNotice, placementProblem, sameProject, unreadableNotice, type RecoveredPlacement } from "./placementFlow";
 import { copyDestination, type Placement } from "./placement";
@@ -59,15 +61,20 @@ export interface BrowserHost {
   progress?: (message: string) => () => void;
   active?: () => boolean;
   cancelPlacement?: (teardown?: boolean) => boolean;
+  cancelUnsent?: () => boolean;
+  undoHead?: () => Promise<string | null>;
   place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void | RecoveredPlacement>;
 }
 
 type PendingPlacement = {
   request: Placement;
   source: NoticeSound;
+  undo?: PendingSound;
+  reading?: Promise<void>;
   started: number;
   pick?: number;
   done: () => void;
+  finished: Promise<void>;
 };
 const maxWaiting = 8;
 export const pageSize = 128;
@@ -153,6 +160,8 @@ export class BrowserModel {
   get playing() { return !!this.voice; }
   get card() { return this.selected ?? this.voice; }
   private placements: PendingPlacement[] = [];
+  readonly pendingUndo = soundSlot<PendingSound>();
+  private receipt?: { id: string; token: string };
   get placingSound() { return this.placements[0]?.source; }
   private finishProgress?: () => void;
   notice = "";
@@ -259,6 +268,8 @@ export class BrowserModel {
   retirePlacements() {
     const retired = this.placements;
     this.placements = [];
+    this.pendingUndo.show(null);
+    this.receipt = undefined;
     this.host.cancelPlacement?.(true);
     this.finishProgress?.();
     for (const item of retired) item.done();
@@ -511,10 +522,23 @@ export class BrowserModel {
       this.message = "";
       this.changed();
     }
-    return new Promise<void>(done => {
-      this.placements.push({ request: item, source, started: performance.now(), pick: picked ? this.pick : undefined, done });
-      if (this.placements.length === 1) void this.drain(this.placements);
-    });
+    // Capture at the gesture, even if another sound still owns preparation.
+    let done!: () => void;
+    const finished = new Promise<void>(resolve => { done = resolve; });
+    const entry: PendingPlacement = { request: item, source, started: performance.now(), pick: picked ? this.pick : undefined, done, finished };
+    this.placements.push(entry);
+    if (this.host.undoHead) {
+      finishAdjustments();
+      const undo = pendingSound(name);
+      entry.undo = undo;
+      entry.reading = this.host.undoHead().then(token => {
+        // An earlier placement may already have supplied a fresher head.
+        if (entry.undo === undo) this.updateUndo(entry, { token });
+      }, () => undefined);
+      this.pendingUndo.show(undo);
+    }
+    if (this.placements.length === 1) void this.drain(this.placements);
+    return finished;
   }
 
   addClick(detail: number) {
@@ -527,6 +551,63 @@ export class BrowserModel {
     if (!this.host.cancelPlacement?.()) return false;
     this.finishProgress?.();
     return true;
+  }
+
+  private updateUndo(item: PendingPlacement, change: Pick<PendingSound, "token" | "sent">) {
+    if (!item.undo) return;
+    const previous = item.undo;
+    item.undo = { ...previous, ...change };
+    item.reading = undefined;
+    if (this.pendingUndo.snapshot() === previous) this.pendingUndo.show(item.undo);
+  }
+
+  sentPlacement() {
+    const item = this.placements[0];
+    if (item) this.updateUndo(item, { sent: true });
+  }
+
+  acceptedPlacement(token?: string) {
+    const id = this.placements[0]?.undo?.id;
+    this.receipt = id && token ? { id, token } : undefined;
+    // Even an intervening step is now below this placement in native history (#1520).
+    for (const item of this.placements.slice(1)) this.updateUndo(item, { token });
+  }
+
+  // null consumes the press. Otherwise continue through normal history,
+  // with an exact native token for a press that straddled publication.
+  async undoPending(token?: string): Promise<string | null | undefined> {
+    const item = this.placements.at(-1);
+    const target = item?.undo;
+    const fromButton = isSoundUndo(token);
+    if (fromButton && token !== target?.id) return this.receipt?.id === token ? this.receipt?.token ?? null : null;
+    if (!item || !target || !this.host.undoHead) return token;
+    const origin = item.request.project;
+    const now = await this.host.undoHead().catch(() => undefined);
+    // An earlier placement can publish a new baseline during the queued read.
+    await item.reading;
+    if (!sameProject(this.host.current(), origin)) return null;
+    if (this.receipt?.id === target.id) return this.receipt.token;
+    if (!item.undo || this.pendingUndo.snapshot() !== item.undo) return null;
+    if (now === undefined) {
+      this.host.report({ kind: "refused", text: "Couldn’t check the last edit. Try Undo again." });
+      return null;
+    }
+    if (!soundIsNext(item.undo, now)) return fromButton ? null : token;
+    const at = this.placements.length - 1;
+    if (at === 0) {
+      if (!this.host.cancelUnsent?.()) {
+        await item.finished;
+        return sameProject(this.host.current(), origin) && this.receipt?.id === target.id ? this.receipt.token : null;
+      }
+      this.finishProgress?.();
+      item.undo = undefined;
+    } else {
+      this.placements.splice(at, 1);
+      item.done();
+    }
+    this.pendingUndo.show(this.placements.at(-1)?.undo ?? null);
+    this.host.report({ kind: "cancelled", text: (item.source.name || "The sound") + " wasn’t added." });
+    return null;
   }
 
   private showProgress(item: PendingPlacement) {
@@ -559,8 +640,11 @@ export class BrowserModel {
         this.showProgress(queue[0]);
         const result = await this.host.place(sound, { project, destination });
         if (queue !== this.placements) return;
-        if (result) this.host.report({ kind: "added", sound: source,
-          text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend) });
+        if (result) {
+          this.acceptedPlacement();
+          this.host.report({ kind: "added", sound: source,
+            text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend) });
+        }
         if (pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
         if (queue !== this.placements) return;
@@ -571,6 +655,7 @@ export class BrowserModel {
       } finally {
         if (queue === this.placements) this.finishProgress?.();
         queue.shift();
+        if (queue === this.placements && !queue.length) this.pendingUndo.show(null);
         done();
       }
     }

@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { PlacementRequest, ProjectView } from "../src/api/generated/contract";
-import { expect, generatedWav, grid, gridCells, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
+import { clickCell, expect, generatedWav, grid, gridCells, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
+import { at, openRoll, sessionNotes } from "./rollHelpers";
 
 const nextProject = "/qa/next.grooviq";
 const bell = "/qa/sounds/Bell.wav";
@@ -12,7 +13,7 @@ test.use({ seed: {
     [nextProject]: { kind: "project", project: project(["Hat"]) } },
 } });
 
-type Probe = { preparing: boolean; ready: boolean; release?: () => void };
+type Probe = { searched?: number; preparing: boolean; ready: boolean; release?: () => void };
 type Shell = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
 type Host = Window & { __TAURI_INTERNALS__: Shell; probe: Probe };
 
@@ -34,7 +35,10 @@ async function openLibrary(app: Page, hold = false) {
       if (cmd === "library_folders") return { ticket: "0", restoring: false, notice: null, folders: [
         { id: 1, revision: String(revision), status: "ready", sounds: hits.length, name: "Kit", limits: [], unreadable: 0 },
       ] };
-      if (cmd === "library_search") return { revision: String(revision), next: null, hits };
+      if (cmd === "library_search") {
+        probe.searched = revision;
+        return { revision: String(revision), next: null, hits };
+      }
       if (cmd === "library_describe") return { kind: "audio", seconds: 1, peaks: [1] };
       if (cmd === "library_preview") return;
       if (cmd === "library_prepare_placement") {
@@ -122,7 +126,7 @@ test("drop a named sound on a Playlist track without adding a channel", async ({
   expect(await mock.calls("channel_add")).toHaveLength(0);
   const playlist = app.getByRole("region", { name: "Playlist", exact: true });
   await expect(playlist.getByRole("status")).toHaveText("1 clips");
-  await app.locator(".sound-action").getByRole("button", { name: "Undo" }).click();
+  await app.getByRole("button", { name: /^Undo:/ }).click();
   await expect(playlist.getByRole("status")).toHaveText("0 clips");
 });
 
@@ -168,7 +172,7 @@ test.describe("a scrolling rack", () => {
     await expect(app.getByRole("dialog")).toBeVisible();
     await app.clock.runFor(5500);
     await app.getByRole("button", { name: "Cancel", exact: true }).click();
-    await line.getByRole("button", { name: "Undo" }).click();
+    await line.getByRole("button", { name: /^Undo:/ }).click();
     await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(names);
   });
 });
@@ -196,20 +200,34 @@ test("the Open picker holds a ready sound until Cancel or a different project", 
 });
 
 test("a held drag owns placement until release or a rescan", async ({ app, mock }) => {
+  await app.clock.install();
   await openLibrary(app);
   await app.getByRole("option", { name: /Bell/ }).click();
   const waiting = app.getByRole("button", { name: "Add Bell at step 2", exact: true });
   await expect(waiting).toBeVisible();
 
   await dragToStep(app);
-  await app.getByRole("button", { name: "Refresh folder" }).evaluate(button => (button as HTMLElement).click());
+  const refresh = app.getByRole("button", { name: "Refresh folder" });
+  await refresh.evaluate(button => (button as HTMLElement).click());
   await expect(app.locator(".sound-action")).toContainText(/folder.*again/i);
   await app.mouse.up();
   expect(await mock.calls("channel_add")).toHaveLength(0);
   expect(await mock.calls("audio_import")).toHaveLength(0);
   expect(await mock.eval("m => m.view().projectCanUndo")).toBe(false);
 
+  await app.clock.runFor(5500);
+  const message = app.locator(".sound-message");
+  await expect(message).toBeHidden();
+  await refresh.click();
+  await app.waitForFunction(() => (window as unknown as Host).probe.searched === 3);
+  await expect(message).toBeHidden();
+
   await dragToStep(app);
+  await app.getByRole("button", { name: "Play", exact: true }).focus();
+  await app.keyboard.press("Space");
+  await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(true);
+  await app.keyboard.press("Space");
+  await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(false);
   const focused = app.getByRole("button", { name: "Add Rim at step 2", exact: true });
   await focused.focus();
   await app.keyboard.press("Enter");
@@ -222,4 +240,193 @@ test("a held drag owns placement until release or a rescan", async ({ app, mock 
   ]);
   await waiting.press("Enter");
   await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Rim", "Bell"]);
+});
+
+test.describe("Undo during a slow sound drop", () => {
+  const button = (app: Page) => app.getByRole("button", { name: /^Undo:/ });
+  test.beforeEach(async ({ app, mock }) => {
+    await app.clock.install();
+    await openLibrary(app, true);
+    await clickCell(app, 0, 0);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][0]).not.toBeNull();
+    await expect(button(app)).toBeEnabled();
+  });
+
+  for (const action of ["button", "shortcut"]) test(action + " cancels only the sound", async ({ app, mock }) => {
+    await mock.eval("m => m.holdCommand('history_head')");
+    await startBell(app);
+    await expect(button(app)).toHaveAccessibleName(/Bell/);
+    await mock.eval("m => m.releaseCommand('history_head')");
+    if (action === "button") await button(app).click();
+    else await app.keyboard.press("ControlOrMeta+z");
+    const message = app.locator(".sound-message");
+    await expect(message).toContainText(/Bell.*wasn’t added/);
+    await ready(app);
+    expect(await mock.calls("channel_add")).toHaveLength(0);
+    expect(await mock.calls("step_history_head")).toHaveLength(0);
+    expect(await mock.calls("arrangement_history")).toHaveLength(0);
+    expect((await mock.view()).canRedo).toBe(false);
+    expect((await mock.view()).pattern.cells["1"][0]).not.toBeNull();
+    if (action === "button") {
+      await button(app).focus();
+      await app.clock.runFor(5500);
+      await expect(message).toBeHidden();
+    }
+  });
+
+  for (const release of ["before", "after"]) test("placement replies " + release + " the click finishes", async ({ app, mock }) => {
+    await startBell(app);
+    await mock.eval("m => m.holdCommand('channel_add')");
+    await ready(app);
+    await expect.poll(() => mock.calls("channel_add")).toHaveLength(1);
+    const box = (await button(app).boundingBox())!;
+    await app.mouse.move(box.x + 10, box.y + 10);
+    await app.mouse.down();
+    if (release === "after") await app.mouse.up();
+    await mock.eval("m => m.releaseCommand('channel_add')");
+    if (release === "before") {
+      await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
+      await app.mouse.up();
+    }
+    await expect.poll(() => mock.calls("step_history_head")).toHaveLength(1);
+    await expect.poll(async () => (await mock.view()).channels.length).toBe(1);
+    expect((await mock.view()).pattern.cells["1"][0]).not.toBeNull();
+  });
+
+  test("Undo takes back a newer step and lets the sound arrive", async ({ app, mock }) => {
+    await startBell(app);
+    await clickCell(app, 0, 2);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][2]).not.toBeNull();
+    await expect(button(app)).not.toHaveAccessibleName(/Bell/);
+    await button(app).click();
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][2]).toBeNull();
+    await expect(button(app)).toHaveAccessibleName(/Bell/);
+    await ready(app);
+    await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
+    expect((await mock.view()).pattern.cells["1"][0]).not.toBeNull();
+  });
+
+  test("the first edit after a drop hides the sound during a held and refused history read", async ({ app, mock }) => {
+    await startBell(app);
+    const undo = app.getByRole("button", { name: /^Undo/ });
+    await expect(undo).toHaveAccessibleName(/Bell/);
+    const reads = async () => (await mock.calls("history_head")).length;
+    const before = await reads();
+    await mock.eval("m => m.holdCommand('history_head')");
+    await clickCell(app, 0, 2);
+    await expect.poll(reads).toBeGreaterThan(before);
+    await expect(undo).not.toHaveAccessibleName(/Bell/);
+    await expect(undo).toBeDisabled();
+    await mock.eval("m => { m.refuseNext('history_head', 'offline'); m.releaseCommand('history_head'); }");
+    await app.clock.runFor(160);
+    await expect(undo).not.toHaveAccessibleName(/Bell/);
+    await expect(undo).toBeDisabled();
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][2]).toBeNull();
+    await ready(app);
+    await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
+  });
+
+  test("a newer native edit keeps the sound out of Undo through a slow or failed refresh", async ({ app, mock }) => {
+    await startBell(app);
+    await clickCell(app, 0, 2);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][2]).not.toBeNull();
+    await expect(button(app)).not.toHaveAccessibleName(/Bell/);
+    const undo = app.getByRole("button", { name: /^Undo/ });
+    await mock.eval("m => m.holdCommand('history_head')");
+    await clickCell(app, 0, 3);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][3]).not.toBeNull();
+    await expect(undo).toBeDisabled();
+    await mock.eval("m => m.releaseCommand('history_head')");
+    await expect(button(app)).toBeEnabled();
+    await mock.eval("m => m.refuseNext('history_head', 'offline')");
+    await clickCell(app, 0, 4);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][4]).not.toBeNull();
+    await expect(undo).toBeDisabled();
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][4]).toBeNull();
+    await ready(app);
+    await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
+  });
+
+  test("two shortcut presses cancel two waiting sounds newest first", async ({ app, mock }) => {
+    await startBell(app);
+    await app.getByRole("option", { name: /Rim/ }).click();
+    await app.getByRole("listbox").press("Enter");
+    await expect(button(app)).toHaveAccessibleName(/Rim/);
+    const reads = async () => (await mock.calls("history_head")).length;
+    const before = await reads();
+    await mock.eval("m => m.holdCommand('history_head')");
+    await app.keyboard.press("ControlOrMeta+z");
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(reads).toBe(before + 1);
+    await mock.eval("m => m.releaseCommand('history_head')");
+    await expect(app.locator(".sound-message")).toContainText(/Bell.*wasn’t added/);
+    await ready(app);
+    expect(await mock.calls("channel_add")).toHaveLength(0);
+    expect((await mock.view()).pattern.cells["1"][0]).not.toBeNull();
+  });
+
+  test("redo restores the newer edit and undo exposes the same drop again", async ({ app, mock }) => {
+    await startBell(app);
+    await clickCell(app, 0, 2);
+    const step = async () => (await mock.view()).pattern.cells["1"][2];
+    await expect.poll(step).not.toBeNull();
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(step).toBeNull();
+    await app.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(step).not.toBeNull();
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(step).toBeNull();
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect(app.locator(".sound-message")).toContainText(/Bell.*wasn’t added/);
+    expect((await mock.view()).pattern.cells["1"][0]).not.toBeNull();
+  });
+
+  test("a dialog opened during the Undo read protects the pending drop", async ({ app, mock }) => {
+    await startBell(app);
+    const reads = async () => (await mock.calls("history_head")).length;
+    const before = await reads();
+    await mock.eval("m => m.holdCommand('history_head')");
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(reads).toBe(before + 1);
+    await app.keyboard.press("ControlOrMeta+o");
+    await expect(app.getByRole("dialog")).toBeVisible();
+    await mock.eval("m => m.releaseCommand('history_head')");
+    await ready(app);
+    await app.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.poll(async () => (await mock.view()).channels.length).toBe(2);
+    expect((await mock.view()).pattern.cells["1"][0]).not.toBeNull();
+  });
+
+  test("two quick presses undo a newer step then cancel the drop", async ({ app, mock }) => {
+    await startBell(app);
+    await clickCell(app, 0, 2);
+    await expect.poll(async () => (await mock.view()).pattern.cells["1"][2]).not.toBeNull();
+    await mock.eval("m => m.holdCommand('arrangement_history')");
+    await app.keyboard.press("ControlOrMeta+z");
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => mock.calls("arrangement_history")).toHaveLength(1);
+    await mock.eval("m => m.releaseCommand('arrangement_history')");
+    await expect(app.locator(".sound-message")).toContainText(/Bell.*wasn’t added/);
+    await ready(app);
+    expect(await mock.calls("channel_add")).toHaveLength(0);
+    expect((await mock.view()).pattern.cells["1"][0]).not.toBeNull();
+    expect((await mock.view()).pattern.cells["1"][2]).toBeNull();
+  });
+});
+
+test("a piano-roll note still in flight at the drop belongs before the sound", async ({ app, mock }) => {
+  await openLibrary(app, true);
+  await openRoll(app);
+  await mock.eval("m => m.holdCommand('notes_edit')");
+  const point = await at(app, 800, 60);
+  await app.mouse.click(point.x, point.y);
+  await expect.poll(() => mock.calls("notes_edit")).toHaveLength(1);
+  await startBell(app);
+  await mock.eval("m => m.releaseCommand('notes_edit')");
+  await expect.poll(() => sessionNotes(mock)).toHaveLength(1);
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect(app.locator(".sound-message")).toContainText(/Bell.*wasn’t added/);
+  expect(await sessionNotes(mock)).toHaveLength(1);
 });

@@ -1,3 +1,4 @@
+import { isSoundUndo } from "./browser/placementUndo";
 import { useSoundPlacement } from "./browser/useSoundPlacement";
 import { arrangementHistory, stepHistoryHead } from "./api/arrangement";
 import { dispatchGlobalHistory } from "./project/globalHistory";
@@ -13,7 +14,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listenEvent } from "./api/ipc";
 import { installMenuHistory } from "./project/menuHistory";
 import { isProjectReplacing, isProjectReplacementPending } from "./project/replacement";
-import { settleProjectEdits } from "./project/pending";
+import { finishAdjustments, settleProjectEdits } from "./project/pending";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -260,33 +261,57 @@ export function App() {
     };
   }, [runCommand, toast]);
   // Text/menu routing stays outside this shared project-history command.
+  const soundHistory = useRef<Promise<void> | null>(null);
   const stepHistory = useCallback((redo: boolean, token?: string) => {
     if (isProjectReplacing() || historyDragActive()) return;
     const origin = session.context.stamp();
     const current = () => !isProjectReplacementPending() && projectGeneration() === origin.replacements &&
       session.latest.current.view?.generation === origin.generation;
-    void dispatchGlobalHistory(origin, redo, {
-      isCurrent: current,
-      blocked: historyDragActive,
-      settle: settleProjectEdits,
-      ordered: async (command) => {
-        const result = await withRollHistoryBarrier(
-          (still) => session.history(origin, command, still, invalidateRollHistory, publishHistory), current,
-          (reply) => reply.status === "applied",
-        );
-        if (result.status === "completed") return result.value;
-        if (result.error) throw result.error;
-        return { status: result.reason === "blocked" ? "blocked" : "stale" };
-      },
-      stamp: historyStamp,
-      invoke: arrangementHistory, invokeHead: stepHistoryHead,
-      recordingInterrupted: () => toast(redo ? "Redo didn't run. Try again." : "Undo didn't run. Try again.", true),
-    }, token).then((reply) => {
-      if (!current()) return;
-      if (reply.status === "refused") toast(reply.message, true);
-      else if (reply.status === "unsettled") toast("Pending edits were refused. History was not changed.", true);
-    }, (error: unknown) => { if (current()) toast(errorText(error), true); });
-  }, [session, toast, historyStamp, publishHistory]);
+    const previous = soundHistory.current;
+    const involvesSound = previous || sounds.model.pendingUndo.snapshot() || isSoundUndo(token);
+    const blocked = involvesSound ? () => historyDragActive() || modalIsOpen() : historyDragActive;
+    const available = () => current() && !isProjectReplacing() && !blocked();
+    const run = async () => {
+      if (!available()) return;
+      if (!redo && (sounds.model.pendingUndo.snapshot() || isSoundUndo(token))) {
+        finishAdjustments();
+        const resolved = await sounds.model.undoPending(token);
+        if (resolved === null || !available()) return;
+        token = resolved;
+      }
+      const notice = sounds.notices.snapshot();
+      await dispatchGlobalHistory(origin, redo, {
+        isCurrent: current,
+        blocked,
+        settle: settleProjectEdits,
+        ordered: async (command) => {
+          const result = await withRollHistoryBarrier(
+            (still) => session.history(origin, command, still, invalidateRollHistory, publishHistory), current,
+            (reply) => reply.status === "applied",
+          );
+          if (result.status === "completed") return result.value;
+          if (result.error) throw result.error;
+          return { status: result.reason === "blocked" ? "blocked" : "stale" };
+        },
+        stamp: historyStamp,
+        invoke: arrangementHistory, invokeHead: stepHistoryHead,
+        recordingInterrupted: () => toast(redo ? "Redo didn't run. Try again." : "Undo didn't run. Try again.", true),
+      }, token).then((reply) => {
+        if (!current()) return;
+        if (!redo && reply.status === "applied" && notice?.kind === "added") sounds.notices.hide(notice);
+        if (reply.status === "refused") toast(reply.message, true);
+        else if (reply.status === "unsettled") toast("Pending edits were refused. History was not changed.", true);
+      }, (error: unknown) => { if (current()) toast(errorText(error), true); });
+    };
+    // A second press must see both the remaining sounds and the native
+    // head left by the first press. Keep ordinary history on its usual path.
+    if (!involvesSound) return run();
+    const turn = previous ? previous.then(run) : run();
+    soundHistory.current = turn;
+    return turn.finally(() => {
+      if (soundHistory.current === turn) soundHistory.current = null;
+    });
+  }, [session, toast, historyStamp, publishHistory, sounds.model, sounds.notices]);
   useEffect(() => trackDrags(window), []);
   const menuHistoryAction = useRef(stepHistory);
   useLayoutEffect(() => { menuHistoryAction.current = stepHistory; }, [stepHistory]);
@@ -294,20 +319,22 @@ export function App() {
     const sync = () => {
       const text = isTypingTarget(document.activeElement, "project");
       void invoke("edit_history_enabled", {
-        undo: text ? (document.queryCommandEnabled?.("undo") ?? false) : Boolean(view?.projectCanUndo),
+        undo: text ? (document.queryCommandEnabled?.("undo") ?? false) : Boolean(view?.projectCanUndo || sounds.model.pendingUndo.snapshot()),
         redo: text ? (document.queryCommandEnabled?.("redo") ?? false) : Boolean(view?.projectCanRedo),
       }).catch(() => {});
     };
+    const off = sounds.model.pendingUndo.subscribe(sync);
     sync();
     document.addEventListener("focusin", sync);
     document.addEventListener("input", sync);
     document.addEventListener("selectionchange", sync);
     return () => {
+      off();
       document.removeEventListener("focusin", sync);
       document.removeEventListener("input", sync);
       document.removeEventListener("selectionchange", sync);
     };
-  }, [view?.projectCanUndo, view?.projectCanRedo]);
+  }, [view?.projectCanUndo, view?.projectCanRedo, sounds.model]);
   useEffect(() => {
     const router = installMenuHistory(document, (redo) => menuHistoryAction.current(redo), () => modalIsOpen());
     let disposed = false;
@@ -556,7 +583,7 @@ export function App() {
           )}
           {view && <Workspace sounds={sounds} panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
-        <SoundAction notices={sounds.notices} preview={sounds.preview}
+        <SoundAction model={sounds.model} notices={sounds.notices} preview={sounds.preview}
           history={{ line: session.undoLine, undo: token => stepHistory(false, token),
             patterns: patterns.state.canonical, view }} />
         <Toasts toasts={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
