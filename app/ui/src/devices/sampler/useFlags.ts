@@ -1,5 +1,5 @@
 import type { ButtonHTMLAttributes, PointerEvent } from "react";
-import { blockState, reduceBlocks, type BlockResult, type BlockSound, type BlockState, type SliceBlock } from "./blocks";
+import { blockState, reduceBlocks, type BlockGesture, type BlockSound, type BlockState, type SliceBlock } from "./blocks";
 import type { FrameRange } from "./blockView";
 import { useBlockDrag } from "./useBlockDrag";
 
@@ -14,7 +14,7 @@ function move(press: Press, event: PointerEvent): Press {
 }
 
 export function useFlags(sound: BlockSound, view: FrameRange, width: number, busy: boolean,
-  send: (result: BlockResult) => void) {
+  act: (gesture: BlockGesture, selected: string) => void) {
   const drag = useBlockDrag<Press>(JSON.stringify([sound.stamp, sound.bpm, view, width, busy]));
   const preview = drag.draft?.state.drag?.preview;
   const picture = preview?.type === "triggers"
@@ -22,7 +22,7 @@ export function useFlags(sound: BlockSound, view: FrameRange, width: number, bus
 
   function handlers(slice: SliceBlock): ButtonHTMLAttributes<HTMLButtonElement> {
     const state = { ...blockState(sound), selected: slice.id };
-    const join = () => send(reduceBlocks(state, { type: "join" }));
+    const join = () => act({ type: "join" }, slice.id);
     return {
       onPointerDown(e) {
         if (busy || e.button !== 0 || !e.isPrimary || drag.current()) return;
@@ -42,20 +42,24 @@ export function useFlags(sound: BlockSound, view: FrameRange, width: number, bus
         const press = drag.finish(e.pointerId);
         if (!press || press.state.selected !== slice.id) return;
         const last = move(press, e);
-        if (last.moved) send(reduceBlocks(last.state, { type: "end", pointer: e.pointerId }));
-        else join();
+        if (!last.moved) return join();
+        const change = reduceBlocks(last.state, { type: "end", pointer: e.pointerId }).commands[0]?.change;
+        if (change?.type === "triggers") {
+          const index = press.state.sound.slices.findIndex(s => s.id === slice.id);
+          act({ type: "timing", frame: change.frames[index] }, slice.id);
+        }
       },
       onPointerCancel: e => drag.finish(e.pointerId),
       onLostPointerCapture: e => drag.finish(e.pointerId),
       // Physical clicks were settled at pointerup. Only keyboard or assistive activation remains.
       onClick: e => { if (!e.detail && !drag.current()) join(); },
       onKeyDown(e) {
-        const result = reduceBlocks(state, { type: "key", focus: "flag", key: e.key,
-          shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, repeat: e.repeat });
-        if (!result.handled) return;
+        const key: BlockGesture = { type: "key", focus: "flag", key: e.key,
+          shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, repeat: e.repeat };
+        if (!reduceBlocks(state, key).handled) return;
         e.preventDefault();
         e.stopPropagation();
-        if (!drag.current()) send(result);
+        if (!drag.current()) act(key, slice.id);
       },
     };
   }

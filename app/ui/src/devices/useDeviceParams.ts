@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { channelParamLive } from "../api/notes";
-import { analyseSampler, decideSampler, requestSampler, type SamplerAction, type SamplerReply, type SamplerRequest, type SamplerTarget } from "../api/sampler";
+import { analyseSampler, decideSampler, requestSampler, samplerTarget, type SamplerAction, type SamplerReply,
+  type SamplerRequest, type SamplerTarget, type SamplerView } from "../api/sampler";
 import type { Edit } from "../api/project";
 import { registerGestureCancellation } from "../project/pending";
 import { useProject } from "../project/context";
@@ -10,7 +11,9 @@ import { editorSink, trimSink, type GuardedEdit, type GuardedTrim } from "./para
 
 type SamplerCommand = Extract<SamplerRequest, { kind: "view" | "peaks" | "apply" }>
   | { kind: "analyse"; target: SamplerTarget; signal: AbortSignal }
-  | { kind: "edit"; target: SamplerTarget; action: SamplerAction };
+  | { kind: "edit"; target: SamplerTarget; action: SamplerAction | ((view: SamplerView) => SamplerAction | null);
+      current?: () => boolean;
+      ask?: (target: SamplerTarget, action: SamplerAction, ticket: string, affected: number) => void };
 
 export function useSamplerTiming() {
   const { view } = useProject();
@@ -49,10 +52,27 @@ export function useSamplerCommands(channel: number) {
       if (!current()) return view;
       let decision: Extract<SamplerRequest, { kind: "apply" }>;
       if (request.kind === "edit") {
-        const { target, action } = request;
+        if (request.current?.() === false) return view;
+        let { target, action } = request;
+        if (typeof action === "function") {
+          // A preceding edit or Undo can already be accepted before React
+          // sees its map. Build relative gestures only in their queue turn.
+          const latest = await requestSampler({ kind: "view", generation, channel });
+          if (!current() || request.current?.() === false) return view;
+          reply = latest;
+          if (!latest.state || latest.result.kind === "refused") return view;
+          const next = action(latest.state);
+          if (!next) return view;
+          target = samplerTarget(latest.state);
+          action = next;
+        }
         reply = await requestSampler({ kind: "plan", target, action });
         const { result } = reply;
-        if (!current() || result.kind !== "planned" || result.affectedNotes) return view;
+        if (!current() || request.current?.() === false || result.kind !== "planned") return view;
+        if (result.affectedNotes) {
+          request.ask?.(target, action, result.ticket, result.affectedNotes);
+          return view;
+        }
         decision = { kind: "apply", target, ticket: result.ticket, decision: "apply" };
       } else decision = request;
       reply = await decideSampler(decision, {

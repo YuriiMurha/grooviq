@@ -38,6 +38,16 @@ function settings(state: BlockState, gesture: BlockGesture) {
 }
 
 describe("Blocks selection and gestures", () => {
+  it("a refresh of the same sound keeps the chosen slice and a held drag", () => {
+    const down = next(select(last), { type: "begin", field: "trigger", pointer: 7 });
+    const held = next(down, { type: "move", pointer: 7, delta: 300 });
+    const synced = next(held, { type: "sync", sound: { ...sound } });
+    expect(synced.selected).toBe(last);
+    expect(synced.drag).toBe(held.drag);
+    expect(reduceBlocks(synced, { type: "end", pointer: 7 }).commands[0].change)
+      .toEqual({ type: "triggers", frames: [0, 12500, 31300] });
+  });
+
   it("drag_emits_one_commit_and_escape_none", () => {
     const start = next(select(first), { type: "begin", pointer: 7, field: "cents" });
     const moved = reduceBlocks(start, { type: "move", pointer: 7, delta: 300 });
@@ -147,6 +157,17 @@ describe("Slice settings", () => {
 });
 
 describe("Chop timing", () => {
+  it("existing starts and Whole on an uncut sound are quiet no-ops, including at the snap threshold", () => {
+    const uncut = blockState({ ...sound, slices: sound.slices.slice(0, 1), playback: { mode: "whole" } });
+    expect(reduceBlocks(uncut, { type: "whole" })).toEqual({ state: uncut, handled: true, commands: [] });
+    const before = initial();
+    expect(reduceBlocks(before, { type: "cut", frame: 10000 })).toEqual({ state: before, handled: true, commands: [] });
+    expect(reduceBlocks(before, { type: "cut", frame: 23900, snapFrames: 100 }).commands[0].change)
+      .toMatchObject({ starts: [0, 10000, 24000, 30000] });
+    expect(reduceBlocks(before, { type: "cut", frame: 23899, snapFrames: 100 }).commands[0].change)
+      .toMatchObject({ starts: [0, 10000, 23899, 30000] });
+  });
+
   it("moves timing by a sixteenth or a millisecond and never crosses another trigger", () => {
     const state = select(second);
     expect(key(state, "ArrowRight", "flag").commands[0].change).toEqual({ type: "triggers", frames: [0, 18_500, 31_000] });

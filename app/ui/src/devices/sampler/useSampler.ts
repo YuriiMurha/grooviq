@@ -5,7 +5,7 @@ import type { SamplerReply } from "../../api/sampler";
 import { onProjectReplaced, onProjectReplaceFailed, onProjectReplacing } from "../../project/replacement";
 import { useSamplerCommands, useSamplerTiming } from "../useDeviceParams";
 import { useLatest } from "../controls/gesture";
-import { blockSound, initialFace, type Face } from "./blockView";
+import { blockSound, initialFace, sourceIdentity, type Face } from "./blockView";
 import { nextSamplerState, type SamplerState } from "./samplerState";
 
 const choices = new Map<number, Face>();
@@ -55,7 +55,7 @@ export function useSampler(channel: ChannelView, generation: number, revision: n
   const view = accepted?.identity === identity ? accepted.view : undefined;
   const sound = useMemo(() => view ? blockSound(view) : null, [view]);
   const latest = useLatest(sound);
-  const input = sound ? JSON.stringify([identity, timing, retry]) : null;
+  const input = sound ? JSON.stringify([identity, sourceIdentity(sound.stamp), timing, retry]) : null;
   const [analysis, save] = useState<{ input: string; suggestions: SamplerSuggestions | null }>();
   useLayoutEffect(() => {
     if (!input) return;
