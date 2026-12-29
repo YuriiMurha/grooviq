@@ -1016,3 +1016,42 @@ fn stops_and_repeat_edits_fade_real_noise_without_a_low_thump() {
         assert_eq!(release[240..], [0.; 16]);
     }
 }
+
+#[test]
+fn preview_parameters_require_the_same_instance_and_a_live_token() {
+    let other = ChannelId(2);
+    let render = |send_changes| {
+        let mut setup = state(level(0.25));
+        setup
+            .channels
+            .push(ChannelSetup::synth(other, vec![], Default::default()));
+        let r = Rig::new(setup);
+        let token = r.play(Edited, true);
+        assert_eq!(r.left(BLOCK), vec![0.25; BLOCK]);
+        if send_changes {
+            // One index is synth-only. The other is also valid sampler gain,
+            // so the pass's own bounds check cannot hide a routing error.
+            r.c.lock()
+                .unwrap()
+                .set_channel_params(other, &[(SPEC.len() as u32, 1.), (12, 1.)])
+                .unwrap();
+        }
+        let live = r.left(BLOCK);
+        assert!(r.position(token).is_some());
+        r.c.lock().unwrap().stop_sampler_preview(token);
+        if send_changes {
+            r.c.lock()
+                .unwrap()
+                .set_channel_params(ID, &[(12, -24.)])
+                .unwrap();
+        }
+        let release = r.left(256);
+        (live, release)
+    };
+    let (live, release) = render(false);
+    assert_eq!(live, vec![0.25; BLOCK]);
+    smooth(0.25, &release, 0.);
+    let (other_live, after_stop) = render(true);
+    assert_eq!(live, other_live, "another instance changed the preview");
+    assert_eq!(release, after_stop, "a finished token accepted a gain edit");
+}
