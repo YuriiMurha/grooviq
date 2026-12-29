@@ -327,11 +327,7 @@ impl AudioProcessor {
             .graph
             .transition_ticket()
             .or_else(|| self.unsent.as_ref().and_then(Trash::transition_ticket));
-        graph.preview = self
-            .graph
-            .preview
-            .take()
-            .filter(|p| p.ticket.position().is_some());
+        graph.inherit_preview(&mut self.graph);
         self.graph = graph;
         self.unsent = None;
         self.successful_blocks = 0;
@@ -1060,6 +1056,16 @@ impl AudioProcessor {
             let Some(node) = self.graph.take_departed() else {
                 break;
             };
+            // No later block can render this instance to finish its release.
+            // Retire through the normal trash path, even if the ID was reused.
+            for player in [&mut self.graph.preview, &mut self.graph.outgoing]
+                .into_iter()
+                .flatten()
+            {
+                if player.ticket.instance == node.instance {
+                    player.abort();
+                }
+            }
             self.discard(Trash::Channel(node));
         }
         if self.unsent.is_none() && self.graph.outgoing.as_ref().is_some_and(|p| p.silent()) {
@@ -1305,7 +1311,7 @@ impl AudioProcessor {
                     graph.keep_audio(&self.graph);
                 }
                 self.faulted = false;
-                graph.preview = self.graph.preview.take();
+                graph.inherit_preview(&mut self.graph);
                 let leaving = std::mem::replace(&mut self.graph, graph);
                 // A pattern swap a faulted graph refused arrives with the fresh graph.
                 if self.graph.playback_mode == crate::PlaybackMode::Pattern {
@@ -1423,6 +1429,43 @@ mod tests {
         let clock = LiveClock::prepare(&mut Default::default()).unwrap();
         let p = AudioProcessor::new(SR, (140.0, (4, 4)), graph, queues, live, clock);
         (p, commands, trash)
+    }
+
+    #[test]
+    fn faulted_load_does_not_carry_a_preview_to_a_reused_channel_number() {
+        use crate::{EngineConfig, EngineState, SamplerPreview, engine_with};
+
+        let id = ChannelId(1);
+        let state = EngineState {
+            channels: vec![ChannelSetup::sampler(
+                id,
+                Some(Arc::new(SampleBuf {
+                    rate: SR,
+                    l: vec![0.25; 1024],
+                    r: vec![0.25; 1024],
+                })),
+                vec![],
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let (mut c, mut p) = engine_with(EngineConfig { sample_rate: SR }, state.clone());
+        let instance = c.channel_instance(id).unwrap();
+        c.begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+            .unwrap();
+        let mut block = [0.; BLOCK * 2];
+        p.process(&mut block, 2);
+        assert!(block.iter().any(|&v| v != 0.));
+        p.faulted = true;
+        c.load_state(state).unwrap();
+        assert_ne!(c.channel_instance(id), Some(instance));
+        p.process(&mut block, 2);
+        assert!(!p.faulted);
+        c.load_state(EngineState::default()).unwrap();
+        c.send(Command::Play).unwrap();
+        p.process(&mut [0.; 12 * BLOCK * 2], 2);
+        assert!(c.commands_drained());
+        assert!(c.live().playing);
     }
 
     #[test]

@@ -925,3 +925,39 @@ fn rapid_replacements_keep_the_outgoing_bank_until_its_fade_finishes() {
     r.c.lock().unwrap().check_health();
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn refused_removals_leave_the_running_preview_intact() {
+    let r = Rig::new(state(level(0.25)));
+    let token = r.play(Edited, true);
+    assert_eq!(r.left(BLOCK), vec![0.25; BLOCK]);
+    let mut c = r.c.lock().unwrap();
+    while c.send(Command::SetTempo { bpm: 120. }).is_ok() {}
+    let full = Err(ControlError::Full);
+    assert_eq!(c.remove_channel(ID), full);
+    assert_eq!(
+        c.set_timeline(TimelineUpdate {
+            remove_channel: Some(ID),
+            pattern: Box::default(),
+            song: Box::default(),
+            bpm: 120.,
+            mode: PlaybackMode::Pattern,
+            region: None,
+        }),
+        full
+    );
+    assert_eq!(
+        c.set_sources_and_mix(SourceEdit {
+            remove: vec![ID],
+            add: vec![],
+            timeline: None,
+            mix: MixSetup::LegacyDirect,
+        }),
+        Err(ControlError::Full)
+    );
+    assert_eq!(c.load_state(EngineState::default()), full);
+    assert_eq!(c.channel_instance(ID), Some(r.instance));
+    assert!(c.sampler_preview_position(token).is_some());
+    drop(c);
+    assert_eq!(r.left(BLOCK), vec![0.25; BLOCK]);
+}

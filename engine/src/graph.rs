@@ -511,6 +511,12 @@ impl Graph {
         };
         self.sequencer.forget_channel(id);
         self.song_sequencer.forget_channel(id);
+        let instance = self.channels[index].instance;
+        for player in [&self.preview, &self.outgoing].into_iter().flatten() {
+            if player.ticket.instance == instance {
+                player.ticket.finish();
+            }
+        }
         self.channels[index].leave();
         self.retarget();
     }
@@ -543,15 +549,27 @@ impl Graph {
                 .is_some_and(|p| p.ticket.position().is_none() && !p.silent())
     }
 
+    fn has_preview_route(&self, player: &crate::sampler_preview::Player) -> bool {
+        self.present()
+            .any(|c| c.instance == player.ticket.instance && c.id() == player.ticket.channel)
+    }
+
+    pub(crate) fn inherit_preview(&mut self, old: &mut Graph) {
+        if let Some(player) = &old.preview {
+            if player.ticket.position().is_some() && self.has_preview_route(player) {
+                self.preview = old.preview.take();
+            } else {
+                // Leave ownership with the old graph for off-thread disposal.
+                player.ticket.finish();
+            }
+        }
+    }
+
     pub(crate) fn start_preview(
         &mut self,
         mut player: Box<crate::sampler_preview::Player>,
     ) -> Option<Box<crate::sampler_preview::Player>> {
-        if player.ticket.position().is_none()
-            || !self
-                .present()
-                .any(|c| c.instance == player.ticket.instance && c.id() == player.ticket.channel)
-        {
+        if player.ticket.position().is_none() || !self.has_preview_route(&player) {
             player.ticket.finish();
             return Some(player);
         }
