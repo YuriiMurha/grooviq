@@ -47,7 +47,7 @@ fn open(session: &Mutex<Session>, count: u32) {
     open_with_channels(session, count, 0)
 }
 
-fn open_with_channels(session: &Mutex<Session>, count: u32, channels: u32) {
+fn paging_project(count: u32, channels: u32) -> Project {
     let mut project = Project::new();
     project.arrangement.tracks.push(PlaylistTrack {
         id: 1,
@@ -78,8 +78,12 @@ fn open_with_channels(session: &Mutex<Session>, count: u32, channels: u32) {
         );
     }
     project.next_id = 20_000 + channels;
+    project
+}
+
+fn open_with_channels(session: &Mutex<Session>, count: u32, channels: u32) {
     let loaded = Loaded {
-        project,
+        project: paging_project(count, channels),
         samples: Default::default(),
         warnings: vec![],
     };
@@ -271,4 +275,354 @@ fn patch_size_only_grows_by_the_extra_count_digits() {
         // previousTotal and total each grow by two decimal digits.
         assert_eq!(dense, small + 4);
     }
+}
+
+fn open_mixed_song(session: &Mutex<Session>) {
+    use grooviq_project::{AudioAsset, LoopRegion, SampleRef};
+    let mut project = paging_project(257, 1);
+    let mut second = project.patterns[0].clone();
+    second.id = 800;
+    second.name = "Other".into();
+    project.patterns.push(second);
+    let song = &mut project.arrangement;
+    song.tracks.push(PlaylistTrack {
+        id: 801,
+        name: "Muted".into(),
+        color: 2,
+        mute: true,
+    });
+    song.clips[2].track = 801;
+    song.loop_region = Some(LoopRegion {
+        start_tick: 0,
+        end_tick: 3840,
+        enabled: true,
+    });
+    song.audio_assets.push(AudioAsset {
+        id: 802,
+        sample: SampleRef {
+            path: "original.wav".into(),
+            file: Some("samples/802-original.wav".into()),
+        },
+        source_rate: 32_000,
+        source_frames: 8,
+        original_tempo: None,
+        original_key: None,
+    });
+    song.clips[0].content = ClipContent::Audio {
+        asset: 802,
+        source_start: 0,
+        source_end: 8,
+        gain: 0.75,
+        reverse: false,
+        fade_in: 0,
+        fade_out: 0,
+    };
+    song.clips[256].content = serde_json::from_value(json!({
+        "type":"automation", "target":{"type":"channelVolume","channel":20000},
+        "priority":803,"offsetTick":0,"lengthTicks":960,
+        "points":[{"tick":0,"value":0.5,"mode":"linear"},{"tick":480,"value":0.8,"mode":"hold"}]
+    }))
+    .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/arrangement-media-replay.json"
+    ))
+    .unwrap();
+    let file = grooviq_project::SampleFile {
+        name: "original.wav".into(),
+        bytes: Arc::new(
+            serde_json::from_value(fixture["files"]["/qa/generated.wav"].clone()).unwrap(),
+        ),
+    };
+    let loaded = Loaded {
+        project,
+        samples: [(802, file)].into_iter().collect(),
+        warnings: vec![],
+    };
+    let decoded = decode_samples(&loaded);
+    let report = session
+        .lock()
+        .unwrap()
+        .open(Path::new("mixed.grooviq"), loaded, decoded)
+        .unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions() {
+    use grooviq_project::{
+        mixer::{Level, MASTER, SourceKey},
+        mixer_edit::{IdRef, MixerEdit},
+        notes::{NewNote, NotesEdit},
+        session::Edit,
+    };
+    use std::time::Instant;
+
+    // Include a second page. Only the guard may differ in the serialized replies.
+    fn pages(session: &Mutex<Session>, revision: u64) -> Vec<u8> {
+        let mut bytes = vec![];
+        for offset in [0, 256] {
+            let mut page = json!(arrangement_view(session, offset, 256).unwrap());
+            assert_eq!(page["revision"], revision);
+            assert_eq!(page["total"], 257);
+            page["revision"] = json!(0);
+            serde_json::to_writer(&mut bytes, &page).unwrap();
+        }
+        bytes
+    }
+
+    let (controller, mut processor) = engine(EngineConfig {
+        sample_rate: 48_000.0,
+    });
+    let session = Mutex::new(Session::new(Arc::new(Mutex::new(controller))));
+    open_mixed_song(&session);
+    let sampler = session
+        .lock()
+        .unwrap()
+        .add_channel(
+            Path::new("hit.wav"),
+            grooviq_project::SampleFile {
+                name: "hit.wav".into(),
+                bytes: Arc::new(Vec::new()),
+            },
+            Arc::new(grooviq_engine::SampleBuf {
+                rate: 48_000.,
+                l: vec![0.25; 8],
+                r: vec![0.25; 8],
+            }),
+            Instant::now(),
+        )
+        .unwrap()
+        .channels[1]
+        .id;
+    let strip = {
+        let mut s = session.lock().unwrap();
+        s.apply(
+            Edit::ToggleStep {
+                channel: sampler,
+                step: 0,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        let mixer = &s.project().mixer;
+        let strip = mixer.destination(SourceKey::Channel(sampler));
+        assert_ne!(strip, MASTER);
+        assert_eq!(mixer.destination(SourceKey::AudioTrack(1)), MASTER);
+        IdRef::Id(strip)
+    };
+    let initial = session.lock().unwrap().patterns();
+    let generation = initial.generation;
+    let channel = initial.view.channels[0].id;
+    let mut revision = initial.arrangement_revision;
+    let original = pages(&session, revision);
+    let marker = initial.playlist_changed_at.unwrap();
+
+    let mut check = |edit: &dyn Fn(&mut Session, u64)| {
+        edit(&mut session.lock().unwrap(), revision);
+        for undo in [None, Some(true), Some(false)] {
+            if let Some(undo) = undo {
+                let reply = arrangement_history(&session, generation, revision, undo);
+                assert_eq!(json!(reply)["status"], "applied");
+            }
+            processor.process(&mut [0.0; 128], 2);
+            revision += 1;
+            let bank = session.lock().unwrap().patterns();
+            assert_eq!(bank.arrangement_revision, revision);
+            assert_eq!(bank.playlist_changed_at, Some(marker));
+            assert_eq!(pages(&session, revision), original);
+        }
+    };
+    for edit in [
+        Edit::SetChannelMix {
+            channel,
+            volume: 0.7,
+            pan: 0.25,
+            mute: true,
+            solo: false,
+        },
+        Edit::SetTempo { bpm: 121.0 },
+        Edit::LoadSynthPreset {
+            channel,
+            preset: "808 Glide".into(),
+        },
+        Edit::SetChoke {
+            channel: sampler,
+            group: 1,
+        },
+        Edit::SetProjectKey {
+            key: Some(grooviq_project::ProjectKey {
+                root: 1,
+                scale: "minor".into(),
+            }),
+        },
+        Edit::SetSamplerParam {
+            channel: sampler,
+            param: "tune".into(),
+            value: 2.0,
+        },
+        Edit::SetInstrumentParam {
+            channel,
+            param: "filter_cutoff".into(),
+            value: 1234.0,
+        },
+        Edit::SetInstrumentParams {
+            channel,
+            values: vec![grooviq_project::session::InstrumentParam {
+                param: "filter_cutoff".into(),
+                value: 500.0,
+            }],
+        },
+        Edit::ToggleStep { channel, step: 0 },
+        Edit::SetStepVelocity {
+            channel,
+            step: 0,
+            velocity: 0.4,
+        },
+        Edit::ClearStep { channel, step: 0 },
+        Edit::SetPatternLength { steps: 32 },
+    ] {
+        check(&|s, _| {
+            s.apply(edit.clone(), Instant::now()).unwrap();
+        });
+    }
+    check(&|s, _| {
+        s.edit_notes(
+            NotesEdit {
+                generation,
+                pattern_id: initial.selected,
+                base_revision: s.notes_revision(),
+                add: vec![NewNote {
+                    channel,
+                    tick: 480,
+                    length: 240,
+                    key: 62,
+                    velocity: 0.7,
+                    slide: false,
+                }],
+                update: vec![],
+                delete: vec![],
+            },
+            Instant::now(),
+        )
+        .unwrap();
+    });
+    for edit in [
+        MixerEdit::SetFader {
+            track: IdRef::Id(MASTER),
+            level: Level::Db(-3.0),
+            pan: 0.0,
+        },
+        // Solo silences the direct audio clip, then mute silences the pattern's sampler.
+        MixerEdit::SetTrackSolo {
+            track: strip,
+            solo: true,
+        },
+        MixerEdit::SetTrackMute {
+            track: strip,
+            mute: true,
+        },
+    ] {
+        check(&|s, at| {
+            s.edit_mixer(generation, at, vec![edit.clone()], Instant::now())
+                .unwrap();
+        });
+    }
+
+    // Selection moves the guard and the marker. Undo still targets the previous pattern.
+    {
+        let mut s = session.lock().unwrap();
+        s.apply(
+            Edit::ToggleStep {
+                channel: sampler,
+                step: 4,
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        let bank = s.patterns();
+        s.edit_patterns(
+            generation,
+            bank.revision,
+            grooviq_project::pattern_edit::PatternEdit::Select { pattern: 800 },
+            Instant::now(),
+        )
+        .unwrap();
+    }
+    revision += 2;
+    let selected_at = revision;
+    assert_eq!(
+        session.lock().unwrap().patterns().playlist_changed_at,
+        Some(selected_at)
+    );
+    for undo in [true, false] {
+        let reply = json!(arrangement_history(&session, generation, revision, undo));
+        assert_eq!(
+            reply["effect"],
+            json!({"kind":"notes","pattern":initial.selected})
+        );
+        revision += 1;
+        let bank = session.lock().unwrap().patterns();
+        assert_eq!(bank.selected, 800);
+        assert_eq!(bank.playlist_changed_at, Some(selected_at));
+        assert_eq!(pages(&session, revision), original);
+        processor.process(&mut [0.0; 128], 2);
+    }
+
+    // Creating a strip still invalidates the pages on submission. A mixer-only history delta
+    // also proves that the pages stayed intact for other mixer operations.
+    session
+        .lock()
+        .unwrap()
+        .edit_mixer(
+            generation,
+            revision,
+            vec![MixerEdit::CreateTrack {
+                name: "Bus".into(),
+                output: IdRef::Id(MASTER),
+            }],
+            Instant::now(),
+        )
+        .unwrap();
+    revision += 1;
+    let created_at = revision;
+    assert_eq!(pages(&session, revision), original);
+    assert_eq!(
+        session.lock().unwrap().patterns().playlist_changed_at,
+        Some(created_at)
+    );
+    for undo in [true, false] {
+        let reply = json!(arrangement_history(&session, generation, revision, undo));
+        assert_eq!(reply["effect"]["kind"], "arrangement");
+        revision += 1;
+        assert_eq!(
+            session.lock().unwrap().patterns().playlist_changed_at,
+            Some(created_at)
+        );
+        assert_eq!(pages(&session, revision), original);
+        processor.process(&mut [0.0; 128], 2);
+    }
+
+    let rename = r#"[{"kind":"setClip","clip":3,"name":"Renamed","muted":true}]"#;
+    let stale = arrangement_edit(&session, generation, revision - 1, rename);
+    assert_eq!(json!(stale)["status"], "refused");
+    let applied = arrangement_edit(&session, generation, revision, rename);
+    assert_eq!(json!(applied)["status"], "applied");
+    for undo in [None, Some(true), Some(false)] {
+        if let Some(undo) = undo {
+            let reply = arrangement_history(&session, generation, revision, undo);
+            assert_eq!(json!(reply)["status"], "applied");
+        }
+        revision += 1;
+        assert_eq!(
+            session.lock().unwrap().patterns().playlist_changed_at,
+            Some(revision)
+        );
+    }
+
+    let mut s = session.lock().unwrap();
+    s.new_project().unwrap();
+    let fresh = s.patterns();
+    assert_ne!(fresh.generation, generation);
+    assert_eq!(fresh.arrangement_revision, 0);
+    assert_eq!(fresh.playlist_changed_at, Some(0));
 }

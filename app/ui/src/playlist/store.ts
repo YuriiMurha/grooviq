@@ -9,7 +9,7 @@ import { settleProjectEdits, TransitionWork } from "../project/pending";
 import { nextMediaTicket } from "./audio/mediaTicket";
 
 type MediaKind = "import" | "relink";
-export type PlaylistSnapshot = ArrangementPage & Readonly<{ complete: true; sourcePeriods: Readonly<Record<number, number>> }>;
+export type PlaylistSnapshot = ArrangementPage & Readonly<{ complete: true; playlistChangedAt?: number | null; sourcePeriods: Readonly<Record<number, number>> }>;
 export type PlaylistState = Readonly<{
   snapshot: PlaylistSnapshot | null;
   busy: boolean;
@@ -105,6 +105,29 @@ export async function readArrangement(read: PlaylistAdapter["readPage"], current
   return { ...first, clips, complete: true };
 }
 
+function periods(sources: PatternsView) {
+  const sourcePeriods: Record<number, number> = {};
+  for (const source of sources.patterns) {
+    if (!integer(source.id, 0xffffffff) || !integer(source.revision, 0xffffffff) || !integer(source.steps, IPC_LIMITS.maxSteps) || source.steps === 0 || Object.hasOwn(sourcePeriods, source.id)) throw new Error("Invalid native pattern source metadata");
+    sourcePeriods[source.id] = source.steps * 240;
+  }
+  return sourcePeriods;
+}
+
+// Only a certified marker refresh keeps both arrays. A full read or patch
+// replaces them, so an input made against the old pages must not follow it.
+function stampForPages(admitted: PlaylistSnapshot, current: PlaylistSnapshot | null): ArrangementStamp | null {
+  if (!current || admitted.generation !== current.generation ||
+      admitted.clips !== current.clips || admitted.tracks !== current.tracks) return null;
+  // A resize can wrap its offset at the original pattern length.
+  if (admitted.sourcePeriods !== current.sourcePeriods) {
+    const ids = Object.keys(admitted.sourcePeriods);
+    if (ids.length !== Object.keys(current.sourcePeriods).length ||
+        ids.some(id => admitted.sourcePeriods[Number(id)] !== current.sourcePeriods[Number(id)])) return null;
+  }
+  return { generation: current.generation, revision: current.revision };
+}
+
 /** Rejection travels through the real mutation lane so its flush also sees a refusal. */
 class PlaylistOutcome extends Error {
   constructor(readonly result: PlaylistResult) { super("Playlist command did not publish"); }
@@ -188,9 +211,9 @@ export class PlaylistController {
     }
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return Promise.resolve({ status: "stale" });
     requireStamp(expected);
-    const stamp = { generation: expected.generation, revision: expected.revision };
+    const admitted = this.value.snapshot;
     const origin = { ...this.adapter.origin() };
-    if (stamp.generation !== origin.generation || !this.adapter.current(origin)) return Promise.resolve({ status: "stale" });
+    if (admitted.generation !== origin.generation || !this.adapter.current(origin)) return Promise.resolve({ status: "stale" });
 
     const current = () => this.mediaFlight === flight && this.adapter.current(origin);
     const run = async (): Promise<PlaylistResult> => {
@@ -199,16 +222,19 @@ export class PlaylistController {
       try {
         const finish = this.adapter.beginTransition();
         let decoding: Promise<ArrangementReply>;
+        let stamp: ArrangementStamp;
         try {
           const settled = await settleProjectEdits(this.settleMedia);
           const isCurrent = current();
-          if (!settled || !isCurrent || !this.value.snapshot || !stampEquals(stamp, this.value.snapshot)) {
+          const next = stampForPages(admitted, this.value.snapshot);
+          if (!settled || !isCurrent || !next) {
             if (flight.cancelRequested) {
               if (isCurrent) this.set({ ...this.value, cancelledMedia: kind });
               return { status: "cancelled" };
             }
             return { status: settled ? "stale" : "unsettled" };
           }
+          stamp = next;
           invoked = true;
           decoding = invoke(stamp, flight.ticket);
         } finally {
@@ -264,18 +290,51 @@ export class PlaylistController {
     return flight.result;
   }
 
-  private async observe(current: () => boolean): Promise<{ snapshot: PlaylistSnapshot; patterns: PatternsView }> {
+  private async observe(current: () => boolean, bank?: PatternsView): Promise<{ snapshot: PlaylistSnapshot; patterns: PatternsView }> {
     const snapshot = await readArrangement(this.adapter.readPage, current);
-    const sources = await this.adapter.readPatterns();
+    // A rename can invalidate the pages while the marker read still describes their sources.
+    const sources = bank?.generation === snapshot.generation && bank.arrangementRevision === snapshot.revision
+      ? bank : await this.adapter.readPatterns();
     requireProject(current);
     if (sources.generation !== snapshot.generation || sources.arrangementRevision !== snapshot.revision || !Array.isArray(sources.patterns)) throw new Error("Pattern sources changed while reading the playlist; refresh it");
-    const sourcePeriods: Record<number, number> = {};
-    for (const source of sources.patterns) {
-      if (!integer(source.id, 0xffffffff) || !integer(source.revision, 0xffffffff) || !integer(source.steps, IPC_LIMITS.maxSteps) || source.steps === 0 || Object.hasOwn(sourcePeriods, source.id)) throw new Error("Invalid native pattern source metadata");
-      sourcePeriods[source.id] = source.steps * 240;
-    }
+    const sourcePeriods = periods(sources);
     if (snapshot.clips.some(clip => clip.content.type === "pattern" && !Object.hasOwn(sourcePeriods, clip.content.pattern))) throw new Error("A playlist pattern source is unavailable; refresh it");
-    return { snapshot: { ...snapshot, sourcePeriods }, patterns: sources };
+    return { snapshot: { ...snapshot, sourcePeriods, playlistChangedAt: sources.playlistChangedAt }, patterns: sources };
+  }
+
+  private reusable() {
+    const { busy, requiresRefresh, message } = this.value;
+    return busy || requiresRefresh || message || this.mediaFlight ? null : this.reusablePages();
+  }
+
+  private reusablePages() {
+    const { snapshot } = this.value;
+    if (!snapshot?.complete ||
+        snapshot.clips.length !== snapshot.total || snapshot.songError !== null ||
+        snapshot.pendingRequests.length || snapshot.warnings.length ||
+        snapshot.playlistChangedAt == null || !integer(snapshot.playlistChangedAt) ||
+        snapshot.playlistChangedAt > snapshot.revision) return null;
+    return snapshot;
+  }
+
+  // The write guard advances even for a fader. Only native can certify the intervening edits.
+  private async probePages(base: PlaylistSnapshot) {
+    try {
+      const bank = await this.adapter.readPatterns();
+      const { playlistChangedAt, arrangementRevision: revision } = bank;
+      if (bank.generation !== base.generation || bank.view.generation !== base.generation || bank.view.pattern.id !== bank.selected ||
+          !integer(revision) || revision < base.revision || !Array.isArray(bank.patterns)) return null;
+      if (playlistChangedAt != null && (!integer(playlistChangedAt) || playlistChangedAt > revision ||
+          base.playlistChangedAt == null || playlistChangedAt < base.playlistChangedAt)) return null;
+      if (playlistChangedAt == null || playlistChangedAt > base.revision) return { bank, reused: null };
+      const sourcePeriods = periods(bank);
+      // The full read validated all clip sources. Check the pattern identities, not every clip.
+      const ids = Object.keys(base.sourcePeriods);
+      if (ids.length !== bank.patterns.length || ids.some(id => !Object.hasOwn(sourcePeriods, id))) return null;
+      return { bank, reused: { snapshot: { ...base, revision, playlistChangedAt, sourcePeriods }, view: bank.view } };
+    } catch {
+      return null;
+    }
   }
 
   private async selectUniqueSource(clipId: number, reply: ArrangementReply, current: () => boolean) {
@@ -306,19 +365,40 @@ export class PlaylistController {
     const published = this.publishedView;
     this.publishedView = null;
     if (view === null || (view === published && !this.value.requiresRefresh && this.value.snapshot)) return;
-    await this.reload();
+    const base = this.reusable();
+    await this.refresh(base !== null && base.generation === view.generation);
   };
 
-  reload = async (): Promise<boolean> => {
+  reload = () => this.refresh(false);
+
+  private async refresh(checkMarker: boolean): Promise<boolean> {
     this.publishedView = null;
     if (this.value.busy || this.adapter.blocked()) return false;
     const origin = { ...this.adapter.origin() }, epoch = this.epoch;
     const recoverPublication = this.value.requiresRefresh;
-    this.set({ ...this.value, busy: true });
+    let ownsBusy = !checkMarker;
+    if (ownsBusy) this.set({ ...this.value, busy: true });
     try {
       return await this.adapter.enqueueRead(async () => {
         const current = () => this.current(origin, epoch);
-        const { snapshot } = await this.observe(current);
+        let bank: PatternsView | undefined;
+        if (checkMarker) {
+          if (!current() || this.value.requiresRefresh) return false;
+          // Input admitted since enqueue owns busy or media and awaits this check.
+          const cached = this.reusablePages();
+          if (cached?.generation === origin.generation) {
+            const result = await this.probePages(cached);
+            if (!current() || this.value.snapshot !== cached || this.value.requiresRefresh) return false;
+            if (result?.reused) {
+              this.set({ ...this.value, snapshot: result.reused.snapshot });
+              return true;
+            }
+            bank = result?.bank;
+          }
+          ownsBusy = !this.value.busy;
+          if (ownsBusy) this.set({ ...this.value, busy: true });
+        }
+        const { snapshot } = await this.observe(current, bank);
         if (snapshot.generation !== origin.generation) throw new Error("The project changed before the playlist loaded");
         if (recoverPublication) {
           const view = await this.adapter.readProject();
@@ -335,9 +415,9 @@ export class PlaylistController {
       if (this.current(origin, epoch)) this.set({ ...this.value, snapshot: null, message: messageOf(error) });
       return false;
     } finally {
-      if (this.current(origin, epoch)) this.set({ ...this.value, busy: false });
+      if (ownsBusy && this.current(origin, epoch)) this.set({ ...this.value, busy: false });
     }
-  };
+  }
 
   seek = async (expected: ArrangementStamp, tick: number): Promise<bigint | undefined> => {
     const blocked = () => this.adapter.blocked() || this.adapter.seekBlocked();
@@ -345,21 +425,24 @@ export class PlaylistController {
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return;
     requireStamp(expected);
     if (!integer(tick, 38_400_000)) return;
-    const captured = { ...expected }, origin = { ...this.adapter.origin() }, epoch = this.epoch;
-    const current = () => this.current(origin, epoch) && captured.generation === origin.generation &&
-      !!this.value.snapshot && stampEquals(captured, this.value.snapshot);
+    const admitted = this.value.snapshot, origin = { ...this.adapter.origin() }, epoch = this.epoch;
+    let sent: ArrangementStamp | null = null;
+    const current = () => this.current(origin, epoch) && admitted.generation === origin.generation &&
+      !!this.value.snapshot && !this.value.requiresRefresh && (!sent || stampEquals(sent, this.value.snapshot));
     if (!current()) return;
     try {
       return await this.adapter.enqueueRead(async () => {
         if (!current() || blocked()) return;
-        const reply = await this.adapter.seek(captured, tick);
+        sent = stampForPages(admitted, this.value.snapshot);
+        if (!sent) return;
+        const reply = await this.adapter.seek(sent, tick);
         if (!current()) return;
         if (reply.status === "refused") {
           this.set({ ...this.value, message: reply.message ?? "Seek refused" });
           return;
         }
         requireStamp(reply);
-        if (reply.status !== "admitted" || !stampEquals(reply, captured) ||
+        if (reply.status !== "admitted" || !stampEquals(reply, sent) ||
           typeof reply.seekId !== "string" || !/^[1-9][0-9]{0,19}$/.test(reply.seekId)) {
           throw new Error("Invalid native seek acknowledgement");
         }
@@ -379,19 +462,26 @@ export class PlaylistController {
     const epoch = this.epoch;
     const current = () => this.current(origin, epoch) && still();
     if (!current()) return false;
-    const wasBusy = this.value.busy;
+    let wasBusy: boolean | undefined;
     try {
       const patch = this.value.requiresRefresh ? null : applyClipPatch(this.value.snapshot, request, reply);
-      if (!patch) {
+      const base = !patch && !reply.patch && reply.effect.kind === "arrangement" ? this.reusable() : null;
+      const probe = base && await this.probePages(base);
+      const candidate = probe?.reused;
+      if (!current()) return false;
+      wasBusy = this.value.busy;
+      const reused = candidate && !this.value.requiresRefresh && this.reusablePages() === base &&
+        candidate.snapshot.revision >= reply.revision ? candidate : null;
+      if (!patch && !reused) {
         this.invalidateWaveforms();
         this.set({ ...this.value, busy: true });
       }
-      const { snapshot } = patch ?? await this.observe(current);
+      const { snapshot } = patch ?? reused ?? await this.observe(current, probe?.bank);
       if (snapshot.generation !== origin.generation ||
           snapshot.revision < Math.max(request.revision, reply.revision, this.value.snapshot?.revision ?? 0)) {
         throw new Error("History is not yet observable");
       }
-      const view = patch ? patch.view : await this.adapter.readProject();
+      const view = patch?.view ?? reused?.view ?? await this.adapter.readProject();
       requireProject(current);
       if (view.generation !== origin.generation || !this.adapter.publishProject(view, origin)) {
         throw new Error("History could not be published");
@@ -402,7 +492,7 @@ export class PlaylistController {
       return true;
     } catch (error) {
       if (!this.current(origin, epoch)) return false;
-      this.set({ ...this.value, busy: wasBusy, requiresRefresh: true, message: messageOf(error) });
+      this.set({ ...this.value, busy: wasBusy ?? this.value.busy, requiresRefresh: true, message: messageOf(error) });
       throw error;
     }
   };
@@ -412,8 +502,8 @@ export class PlaylistController {
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return Promise.resolve({ status: "stale" });
     requireStamp(expected);
     if (operations.length === 0) return Promise.resolve({ status: "blocked" });
-    const captured = { ...expected }, origin = { ...this.adapter.origin() }, epoch = this.epoch;
-    if (captured.generation !== origin.generation || !this.current(origin, epoch)) return Promise.resolve({ status: "stale" });
+    const admitted = this.value.snapshot, origin = { ...this.adapter.origin() }, epoch = this.epoch;
+    if (admitted.generation !== origin.generation || !this.current(origin, epoch)) return Promise.resolve({ status: "stale" });
     const batch = structuredClone(operations);
     const unique = batch.length === 1 && batch[0].kind === "makeUnique" ? batch[0] : null;
     const patternUnique = unique !== null &&
@@ -430,7 +520,9 @@ export class PlaylistController {
         if (!await settleProjectEdits(this.settle)) return { status: "unsettled" };
         return await this.adapter.enqueueMutation<PlaylistResult>(async () => {
           const current = () => this.current(origin, epoch);
-          if (!current() || !this.value.snapshot || !stampEquals(captured, this.value.snapshot)) throw new PlaylistOutcome({ status: "stale" });
+          if (!current()) throw new PlaylistOutcome({ status: "stale" });
+          const captured = stampForPages(admitted, this.value.snapshot);
+          if (!captured) return { status: "blocked" };
           if (still && !still()) {
             // An automatic reload can miss a Session publication while preflight is busy.
             try {
@@ -489,7 +581,7 @@ export class PlaylistController {
         finish?.();
         if (this.current(origin, epoch)) this.set({ ...this.value, busy: false });
       }
-    }, result => result.status === "applied" || result.status === "cancelled" ||
+    }, result => result.status === "applied" || result.status === "cancelled" || result.status === "blocked" ||
       (patternUnique !== null && result.status === "unpublished" && result.native === "applied"));
   };
 }

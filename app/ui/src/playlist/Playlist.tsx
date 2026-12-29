@@ -51,6 +51,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const visible = useContext(PlaylistVisible);
   const { state, mutate, reload, seek } = model;
   const snapshot = state.snapshot;
+  // A guard-only change preserves all three arrays. Keep the projection and waveform inputs stable.
+  const summaries = snapshot?.clips, tracks = snapshot?.tracks, assets = snapshot?.audioAssets, generation = snapshot?.generation;
+  const page = useMemo(() => summaries && tracks && assets && generation !== undefined
+    ? { clips: summaries, tracks, audioAssets: assets, generation } : null, [summaries, tracks, assets, generation]);
   const barTicks = Math.max(1, Math.floor(3840 / Math.max(1, unit))) * Math.max(1, beats);
   const quantum = Math.max(1, Math.round(barTicks / 4));
   const [pixelsPerBar, setPixelsPerBar] = useState(192);
@@ -67,11 +71,11 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   // Keep the original inspector mounted until release. Closing it during capture can
   // clamp the panel scroll and move the canvas under a stationary pointer.
   const [heldInspector, setHeldInspector] = useState<{ generation: number; id: number | null } | null>(null);
-  const liveIds = useMemo(() => new Set(snapshot?.clips.map(clip => clip.id)), [snapshot]);
+  const liveIds = useMemo(() => new Set(summaries?.map(clip => clip.id)), [summaries]);
   // Only live IDs the user selected (or the copies a duplicate just made) are ever selected.
   // Never fall back to other clips: Delete acts on this selection.
   const selectedIds = useMemo(() => selectedState && selectedState.generation === snapshot?.generation
-    ? selectedState.ids.filter(id => liveIds.has(id)) : [], [selectedState, snapshot, liveIds]);
+    ? selectedState.ids.filter(id => liveIds.has(id)) : [], [selectedState, snapshot?.generation, liveIds]);
   const selection = useMemo(() => new Set(selectedIds), [selectedIds]);
   const actionClips = useMemo(() => selectedClips(snapshot?.clips ?? [], selection), [snapshot, selection]);
   const automation = useAutomationCreation();
@@ -121,10 +125,10 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const renderer = useRef<PlaylistRenderer | null>(null), active = useRef<Active | null>(null);
   const draw = useRef<() => void>(() => {});
   const projection = useMemo<ReturnType<typeof projectClips> & { error: string | null }>(() => {
-    if (!snapshot) return { clips: [], lanes: [], error: null };
-    try { return { ...projectClips(snapshot, bpm), error: null }; }
+    if (!page) return { clips: [], lanes: [], error: null };
+    try { return { ...projectClips(page, bpm), error: null }; }
     catch (error) { return { clips: [], lanes: [], error: String(error) }; }
-  }, [snapshot, bpm]);
+  }, [page, bpm]);
   const { clips, lanes } = projection;
   const trackCount = snapshot?.tracks.length ?? 0;
   const trackName = (index: number) => snapshot?.tracks[index]?.name || `Track ${index + 1}`;
@@ -132,7 +136,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const drawCell = useMemo(() => tool === "draw" && storedCell
     ? moveDrawCell(storedCell, null, trackCount, quantum) : null, [tool, storedCell, trackCount, quantum]);
   const cursorClip = useMemo(() => drawCell && clipAtDrawCell(lanes[drawCell.trackIndex] ?? [], drawCell), [lanes, drawCell]);
-  const clipSummaries = useMemo(() => new Map(snapshot?.clips.map(clip => [clip.id, clip])), [snapshot]);
+  const clipSummaries = useMemo(() => new Map(summaries?.map(clip => [clip.id, clip])), [summaries]);
   const audioAssets = useMemo(() => new Map(snapshot?.audioAssets.map(asset => [asset.id, asset])), [snapshot]);
   const selectedClip = selected === null ? null : clipSummaries.get(selected);
   const inspectorId = heldInspector && heldInspector.generation === snapshot?.generation ? heldInspector.id : selected;
@@ -295,11 +299,11 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const movingClips = groupPreview?.kind === "move" && (groupPreview.deltaTicks !== 0 || groupPreview.deltaTracks !== 0)
     ? capturedMembers : null;
   useEffect(() => {
-    const visible = snapshot ? visibleWaveforms(snapshot, clips, view, missingAssets) : [];
+    const visible = page ? visibleWaveforms(page, clips, view, missingAssets) : [];
     const targets = trimmedAudio === null && movingClips === null ? visible : visible.filter(({ clip }) =>
       clip.id !== null && clip.id !== trimmedAudio && !movingClips?.has(clip.id));
-    waveforms.current?.update(snapshot?.generation ?? -1, state.waveformVersions, snapshot?.audioAssets ?? [], targets);
-  }, [snapshot, state.waveformVersions, clips, view, missingAssets, trimmedAudio, movingClips, displayAttempt]);
+    waveforms.current?.update(snapshot?.generation ?? -1, state.waveformVersions, assets ?? [], targets);
+  }, [page, assets, snapshot?.generation, state.waveformVersions, clips, view, missingAssets, trimmedAudio, movingClips, displayAttempt]);
   const dimensions = useMemo(() => extent(clips, trackCount, view, barTicks, drawCell?.tick), [clips, trackCount, view, barTicks, drawCell?.tick]);
   const busy = !visible || state.busy || state.media !== null || state.requiresRefresh || !snapshot || view.width <= 1 || view.height <= 1 || rendererKind === "Loading display" || Boolean(displayError || projection.error);
   const inspectorDisabled = busy || inspectorId !== selected;

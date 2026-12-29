@@ -115,8 +115,9 @@ export class SongReader {
     const a = old?.loopRegion, b = snapshot?.loopRegion;
     if (old?.generation !== snapshot?.generation || a?.enabled !== b?.enabled ||
         a?.startTick !== b?.startTick || a?.endTick !== b?.endTick) this.reset();
-    if (old?.generation !== snapshot?.generation || old?.revision !== snapshot?.revision ||
-        this.pattern !== pattern || this.steps !== steps) this.index = null;
+    if (this.index && (old?.generation !== snapshot?.generation || old?.tracks !== snapshot?.tracks ||
+        old?.clips !== snapshot?.clips || old?.total !== snapshot?.total ||
+        this.pattern !== pattern || this.steps !== steps)) this.index = null;
     this.snapshot = snapshot;
     this.pattern = pattern;
     this.steps = steps;

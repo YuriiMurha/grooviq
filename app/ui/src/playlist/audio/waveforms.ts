@@ -13,7 +13,7 @@ type Request = WaveformCacheKey & { request: number };
 type Entry = { key: WaveformCacheKey; packet?: Packet; retried?: boolean; failed?: boolean };
 const MAX_IN_FLIGHT = 8;
 
-export function visibleWaveforms(page: ArrangementPage, clips: readonly RenderClip[], view: PlaylistView, missing: ReadonlySet<number>): Target[] {
+export function visibleWaveforms(page: Pick<ArrangementPage, "clips" | "audioAssets" | "generation">, clips: readonly RenderClip[], view: PlaylistView, missing: ReadonlySet<number>): Target[] {
   const assets = new Map(page.audioAssets.map(asset => [asset.id, asset]));
   return clips.flatMap((clip, index) => {
     const content = page.clips[index]?.content;

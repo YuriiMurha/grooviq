@@ -105,6 +105,38 @@ describe("shared Song reader", () => {
     positionTicks: BigInt(tick), playing: true, appliedSeekId: id, outputLatencyFrames: delay * 25,
   });
 
+  it("keeps a built index on guard changes but reindexes changed clips or track mutes", () => {
+    const reader = new SongReader();
+    let scans = 0;
+    const clips = new Proxy(song.clips, {
+      get(rows, key, receiver) {
+        if (key === Symbol.iterator) scans++;
+        return Reflect.get(rows, key, receiver);
+      },
+    });
+    reader.update({ ...song, clips }, 0, 16);
+    expect(reader.read(frame(10), 120, 48000)?.tick).toBe(10);
+    expect(scans).toBe(1);
+    reader.update({ ...song, clips, revision: 2 }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)?.tick).toBe(20);
+    expect(scans).toBe(1);
+    reader.update({ ...song, revision: 3, clips: [clip(1, 50, 90)] }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)).toBeNull();
+    reader.update({ ...song, clips }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)?.tick).toBe(20);
+    reader.update({ ...song, clips, tracks: tracks.map(t => ({ ...t, mute: true })) }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)).toBeNull();
+    expect(scans).toBe(3);
+    reader.update({ ...song, clips }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)?.tick).toBe(20);
+    const before = scans;
+    reader.update({ ...song, clips, generation: 2 }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)?.tick).toBe(20);
+    expect(scans).toBe(before + 1);
+    reader.update({ ...song, clips, generation: 2, total: clips.length + 1 }, 0, 16);
+    expect(reader.read(frame(20), 120, 48000)).toBeNull();
+  });
+
   it("indexes only when playing and only once for both consumers per revision", () => {
     let reads = 0;
     const watched = { ...song, get clips() { reads++; return song.clips; } };

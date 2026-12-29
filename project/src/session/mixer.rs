@@ -87,6 +87,14 @@ impl Session {
     ) -> Result<MixerAck, SessionError> {
         self.arrangement_stamp(generation, revision)
             .map_err(SessionError::InvalidValue)?;
+        let playlist_pages_unchanged = ops.iter().all(|op| {
+            matches!(
+                op,
+                MixerEdit::SetFader { .. }
+                    | MixerEdit::SetTrackMute { .. }
+                    | MixerEdit::SetTrackSolo { .. }
+            )
+        });
         let mut candidate = self.project.clone();
         let created_ids =
             crate::mixer_edit::apply(&mut candidate, ops).map_err(SessionError::InvalidValue)?;
@@ -107,7 +115,11 @@ impl Session {
         self.publish_candidate(&candidate)?;
         self.project = candidate;
         self.install_histories(histories);
-        self.changed(true, now);
+        if playlist_pages_unchanged {
+            self.changed_without_playlist_pages(true, now);
+        } else {
+            self.changed(true, now);
+        }
         Ok(MixerAck {
             state: self.mixer_view(),
             created_ids,

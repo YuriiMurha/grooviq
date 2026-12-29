@@ -18,7 +18,7 @@ export function splitTick(tick: number): [number, number] {
   const high = Math.floor(tick / 4096);
   return [high, tick - high * 4096];
 }
-export function projectClips(page: ArrangementPage, bpm: number) {
+export function projectClips(page: Pick<ArrangementPage, "tracks" | "clips" | "audioAssets">, bpm: number) {
   // Share each projected clip with its lane in paint order. Hit tests and drops
   // can then skip unrelated tracks without a second pass over the project.
   const lanes = Array.from({ length: page.tracks.length }, () => [] as RenderClip[]);

@@ -479,7 +479,12 @@ revision: number,
  * Binds source lengths to the same observation as arrangement_view.
  * JSON range: 0 through 2^53 - 1 arrangement changes in the current project.
  */
-arrangementRevision: number, selected: number, patterns: Array<PatternSummary>, view: ProjectView, };
+arrangementRevision: number,
+/**
+ * Last revision that may have changed Playlist pages, within this generation.
+ * JSON range: 0 through 2^53 - 1. Omitted when reuse cannot be certified.
+ */
+playlistChangedAt?: number | null, selected: number, patterns: Array<PatternSummary>, view: ProjectView, };
 
 export type PlayMode = "pattern" | "song";
 
