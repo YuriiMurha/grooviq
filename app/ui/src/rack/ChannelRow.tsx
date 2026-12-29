@@ -1,5 +1,6 @@
 import { Icon } from "../kit/icons";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { flushSync } from "react-dom";
 import { soundName } from "../browser/browser";
 import { channelNoteOff, channelNoteOn, TYPING_VELOCITY } from "../api/notes";
 import { channelPreviewOff, channelPreviewOn, errorText, type ChannelView } from "../api/project";
@@ -53,7 +54,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onError,
   const menuTrigger = useRef<HTMLElement | null>(null);
   const { id, name } = channel;
   const synth = channel.kind === "synth";
-  const [start, end] = useMemo(() => channelNameParts(name), [name]);
+  const [start, middle, end] = useMemo(() => channelNameParts(name), [name]);
   const [mute, submitMute] = useSubmittedValue(channel.mute, mute => onMix({ mute }));
   const [solo, submitSolo] = useSubmittedValue(channel.solo, solo => onMix({ solo }));
   const route = channel.mixerNumber === undefined ? "Master" : `Mixer track ${channel.mixerNumber}`;
@@ -61,12 +62,14 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onError,
   const draw = emptySynth && !after;
   const showDetail = channel.missing || (!draw && detail !== name && (synth || soundName(detail) !== name));
   const notesLabel = `${draw ? "Draw notes" : "Notes"} for ${name}`;
+  const soundLabel = `Edit the ${name} ${synth ? "synth" : "sampler"}`;
   const notesHint = after ? "Close these notes. F6 returns to the rack." : `Open the notes for ${name}. F7 opens the selected channel.`;
   const soundHint = synth
     ? `Opens the synth editor for ${name} with its presets and envelopes.`
     : `Opens the sampler editor for ${name} with its region, loop, pitch, envelopes and filter.`;
   const showSound = (opener: HTMLElement | null) => {
-    onSelect();
+    // Selecting another row can move Notes. Place the window against the new row bounds.
+    flushSync(onSelect);
     openDevice(id, opener);
   };
 
@@ -162,7 +165,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onError,
   };
 
   const onPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
-    if (e.button !== 0 || !e.isPrimary || pointer.current !== null) return;
+    if (e.button !== 0 || e.ctrlKey || !e.isPrimary || pointer.current !== null) return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -204,12 +207,12 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onError,
       } as CSSProperties}
       onPointerDownCapture={(e) => {
         // These buttons select on activation. Moving Notes on press would move the target before release.
-        if (e.button === 0 && !(e.target as Element).closest(".instrument-button, .mixer-route")) onSelect();
+        if (e.button === 0 && !e.ctrlKey && !(e.target as Element).closest(".instrument-button, .mixer-route")) onSelect();
       }}
       onMouseDownCapture={(e) => {
         // Chromium can focus the name and move Notes under the pointer before
         // contextmenu. Let the menu select the row once it has its target.
-        if (e.button === 2) e.preventDefault();
+        if (e.button === 2 || (e.button === 0 && e.ctrlKey)) e.preventDefault();
       }}
       onFocus={(event) => { if (!event.target.closest(".instrument-button, .mixer-route")) onSelect(); }}
       onKeyDown={onRowKeyDown}
@@ -227,7 +230,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onError,
         <button
           type="button"
           className="channel-name"
-          title={showDetail ? `${name} · ${detail}` : name}
+          title={showDetail || (draw && detail !== name) ? `${name} · ${detail}` : name}
           aria-label={`${name} ${detail}`}
           onDoubleClick={onExpand}
           aria-current={selected ? "true" : undefined}
@@ -251,7 +254,8 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onError,
           }}
         >
           <span className="channel-title" dir="auto">
-            {start && <span>{start}</span>}{end && <span className="channel-ending"><bdi>{end}</bdi></span>}
+            {start && <span className="channel-prefix"><span>{start}</span>{middle}</span>}
+            {end && <span className="channel-ending">{end}</span>}
           </span>
           {channel.missing
             ? <span className="channel-sample channel-missing"><Icon name="triangle-alert" /><span>{detail}</span></span>
@@ -266,7 +270,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onError,
           </button>
         )}
         <button type="button" className="instrument-button" aria-haspopup="dialog"
-          aria-label={`Edit the ${name} ${synth ? "synth" : "sampler"}`} title={`Open sound for ${name}`}
+          aria-label={soundLabel} title={soundLabel}
           data-hint={soundHint} onClick={(e) => showSound(e.currentTarget)}>
           <svg viewBox="0 0 16 12" aria-hidden="true">
             <path d={synth ? "M1 6C3 0.5 5 0.5 7 6S11 11.5 13 6L15 3" : "M2 4.5V7.5M5 2V10M8 3.5V8.5M11 1V11M14 4.5V7.5"} />

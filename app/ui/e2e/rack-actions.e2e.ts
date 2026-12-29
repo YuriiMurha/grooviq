@@ -15,6 +15,7 @@ test("Draw notes opens the empty synth without taking the first step away", asyn
   await expect(draw).toBeFocused();
   await app.keyboard.press("Enter");
   await expect(canvas(app)).toBeVisible();
+  await expect(draw).toHaveCount(0);
   await expect(lead).toHaveAttribute("aria-current", "true");
   expect(await sessionNotes(mock)).toEqual([]);
   await app.keyboard.press("F6");
@@ -51,6 +52,30 @@ test("a slim row opens its own sound on release without moving the target on pre
   await expect(sound).toBeFocused();
   await expect(app.getByRole("button", { name: /^Lead Init/ })).toHaveAttribute("aria-current", "true");
   expect(await mock.calls("channel_note")).toEqual([]);
+});
+
+test("opening sound as Notes moves places the window at the same spot as reopening it", async ({ app }) => {
+  await app.setViewportSize({ width: 1280, height: 960 });
+  await app.getByRole("button", { name: /^Bass Init/ }).press("F7");
+  await settled(app);
+  const sound = app.getByRole("button", { name: "Edit the Lead synth" });
+  const dialog = app.getByRole("dialog", { name: "Lead synth" });
+  await sound.click();
+  await expect(dialog).toBeVisible();
+  const first = await dialog.boundingBox();
+  await app.keyboard.press("Escape");
+  await expect(sound).toBeFocused();
+  await sound.click();
+  await expect(dialog).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual(first);
+});
+
+test("a control-click on a name never auditions the instrument", async ({ app, mock }) => {
+  await app.getByRole("button", { name: /^Lead Init/ }).click({ modifiers: ["Control"] });
+  await app.keyboard.press("Escape");
+  await app.getByRole("button", { name: /^Hat Hat/ }).click({ modifiers: ["Control"] });
+  expect(await mock.calls("channel_note")).toEqual([]);
+  expect(await mock.calls("channel_preview")).toEqual([]);
 });
 
 test("the keyboard menu opens the sampler and returns to the row before opening its notes", async ({ app, mock }) => {
@@ -97,7 +122,7 @@ test.describe("thin rows below open notes", () => {
 });
 
 test.describe("a missing sample routed directly to Master", () => {
-  const missing = project(["Rimshot"]);
+  const missing = project(["Rimshot", "Dusty Hat Closed Take 07", "Hi Hat 1"]);
   missing.channels[0].embedded = false;
   test.use({ seed: { project: missing, audioLog: [] } });
 
@@ -106,6 +131,11 @@ test.describe("a missing sample routed directly to Master", () => {
     const name = app.getByRole("button", { name: /^Rimshot Missing/ });
     await app.evaluate(() => document.fonts.ready.then(() => true));
     await expect(name.getByText("Rimshot", { exact: true })).toBeInViewport({ ratio: 0.95 });
+    for (const short of ["Rimshot", "Hi Hat 1"]) {
+      const title = app.getByRole("group", { name: short, exact: true }).locator(".channel-title");
+      expect(await title.evaluate(element => [element, ...element.querySelectorAll("span")]
+        .every(part => part.clientWidth > 0 && part.scrollWidth <= part.clientWidth && part.scrollHeight <= part.clientHeight))).toBe(true);
+    }
     await expect(name.getByText("Missing", { exact: true })).toBeInViewport({ ratio: 0.95 });
     const sound = app.getByRole("button", { name: "Edit the Rimshot sampler" });
     await sound.click();

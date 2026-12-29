@@ -1,11 +1,18 @@
 import { nameParts } from "../browser/browser";
 
-/** Keep the browser's ending, but leave the rack more of the start when
- * the split lands in the middle of a word just before a take or key. */
+const characters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** The wide plate keeps both parts of the ending. In less space the middle
+ * joins the shrinking prefix, leaving the take or key after one ellipsis. */
 export function channelNameParts(name: string) {
-  const parts = nameParts(name);
-  const [start, end] = parts;
-  if (!start || /\s$/u.test(start)) return parts;
-  const tail = /^(\S+\s+)(\S.*)$/u.exec(end);
-  return tail ? [start + tail[1], tail[2]] as const : parts;
+  const [start, end] = nameParts(name);
+  if (!start || !end) return [start, "", end] as const;
+  // Avoid starting the fixed ending halfway through a word.
+  const split = /\s$/u.test(start) ? 0 : /^(\S+\s+)\S/u.exec(end)?.[1].length ?? 0;
+  const prefix = start + end.slice(0, split);
+  const ending = end.slice(split);
+  const word = /\S+$/u.exec(ending)?.[0] ?? ending;
+  const offsets = Array.from(characters.segment(word), part => part.index);
+  const take = offsets.length <= 3 ? word : word.slice(offsets.at(-2));
+  return [prefix, ending.slice(0, -take.length), take] as const;
 }

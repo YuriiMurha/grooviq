@@ -1,34 +1,6 @@
 /* Device windows and the controls built-in devices share. Sizes are design px: a window is laid
    out at its design size and scaled to fit. */
 
-/* ---------------- the rack's instrument button ---------------- */
-.instrument-button {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-s);
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.instrument-button:hover {
-  color: var(--text);
-  border-color: var(--ink);
-}
-
-.instrument-button svg {
-  width: 12px;
-  height: 10px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-}
-
 /* ---------------- windows ---------------- */
 .device-layer {
   position: fixed;

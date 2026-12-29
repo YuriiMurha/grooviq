@@ -10,11 +10,21 @@
   flex: none;
   width: 24px;
   height: min(24px, var(--cell));
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
   color: var(--muted);
-  border-color: transparent;
   background: transparent;
+  cursor: pointer;
 }
-.channel-plate .instrument-button svg { width: 15px; height: 15px; }
+.channel-plate .instrument-button svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
 .channel-plate .instrument-button:has(span) {
   width: auto;
   padding-inline: 3px;
@@ -338,9 +348,9 @@
 
 @media (max-width: 720px) {
   .rack[data-density] .rack-head h2 { display: none; }
-  .channel-plate { width: 156px; }
+  .channel-plate { width: 156px; gap: 0; padding-right: 1px; }
   .channel-row:has(.mixer-route) .channel-plate { width: calc(168px - var(--route-width)); }
-  .channel-name { padding-inline: 7px 1px; }
+  .channel-name { padding-inline: 6px 0; font-size: 11px; }
   .channel-row .channel-sample:not(.channel-missing) { display: none; }
   /* At 112 px the Master column leaves room for either line, but not both side by side. */
   .channel-row:not([data-short]) .channel-name:has(.channel-missing) {

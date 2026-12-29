@@ -787,6 +787,7 @@ input[type="checkbox"] {
 }
 
 .channel-name {
+  container-type: inline-size;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -818,18 +819,35 @@ input[type="checkbox"] {
   font-weight: 700;
 }
 
-.channel-title > span {
+.channel-prefix {
+  display: flex;
   min-width: 0;
   white-space: pre;
+}
+
+.channel-prefix > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* Keep the take or key. In the narrowest rows ellipsize the end from the left. */
 .channel-ending {
   flex: none;
-  max-width: 100%;
-  direction: rtl;
+  white-space: pre;
+}
+
+@container (max-width: 92px) {
+  .channel-prefix {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .channel-ending:only-child {
+    flex: initial;
+    min-width: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 }
 
 .channel-sample {
