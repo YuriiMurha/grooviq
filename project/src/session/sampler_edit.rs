@@ -26,6 +26,16 @@ pub struct SamplerStamp {
     identity: sampler_trim::TrimIdentity,
 }
 
+impl SamplerStamp {
+    /// Analysis reads the original audio. An edit or its Undo only advances the edit epoch.
+    pub fn same_source(&self, other: &Self) -> bool {
+        self.channel == other.channel
+            && self.identity.generation == other.identity.generation
+            && self.identity.instance == other.identity.instance
+            && self.identity.sample == other.identity.sample
+    }
+}
+
 /// One completed gesture. An unaccepted suggestion is private to the caller.
 #[derive(Clone, Debug)]
 pub enum SamplerChange {

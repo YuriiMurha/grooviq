@@ -274,7 +274,7 @@ impl Session {
                         params.remove(key);
                     }
                     if *kind == InstrumentKind::Sampler && matches!(key, "start" | "end") {
-                        trim = Some(*id);
+                        trim = Some((*id, false));
                     }
                     batch.push((change.at as u32, value.unwrap_or(kind.spec()[change.at].2)));
                 }
@@ -304,8 +304,9 @@ impl Session {
                 lock(&self.controller).set_channel_params(ChannelId(*id), &values)?;
             }
             Control::Sample(id, versions) => {
-                self.publish_sample(&mut candidate, *id, &versions[side])?;
-                trim = Some(*id);
+                let version = &versions[side];
+                self.publish_sample(&mut candidate, *id, version)?;
+                trim = Some((*id, !matches!(version.action, SampleAction::Edit(_))));
             }
             Control::Swing(id, values) => {
                 let pattern = candidate
@@ -355,8 +356,8 @@ impl Session {
         }
         self.project = candidate;
         self.install_histories(histories);
-        if let Some(id) = trim {
-            self.invalidate_trim(id, matches!(control, Control::Sample(..)));
+        if let Some((id, sample_changed)) = trim {
+            self.invalidate_trim(id, sample_changed);
         }
         Ok(())
     }

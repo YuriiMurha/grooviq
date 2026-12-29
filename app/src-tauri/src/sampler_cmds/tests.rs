@@ -34,11 +34,13 @@ const NAME: &str = "drums 120bpm C minor.wav";
 
 fn sample(amplitude: i16) -> (SampleFile, Arc<SampleBuf>) {
     let mut wav = b"RIFF".to_vec();
-    wav.extend(48036u32.to_le_bytes());
-    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\x00\x77\x01\0\x02\0\x10\0data");
-    wav.extend(48000u32.to_le_bytes());
+    wav.extend(96036u32.to_le_bytes());
+    wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\x00\xee\x02\0\x04\0\x10\0data");
+    wav.extend(96000u32.to_le_bytes());
     for i in 0..24000 {
-        wav.extend((if i % 6000 < 1800 { amplitude } else { 0 }).to_le_bytes());
+        let left = if i % 6000 < 1800 { amplitude } else { 0 };
+        wav.extend(left.to_le_bytes());
+        wav.extend((left / 2).to_le_bytes());
     }
     let audio = grooviq_engine::decode_sample(&wav, Some("wav"), 600.).unwrap();
     (
@@ -171,7 +173,7 @@ fn same_name_replacement_refuses_late_analysis_and_keeps_new_edits() {
     let edit = r.plan(SamplerAction::Level { gain: 0.5 });
     assert!(matches!(
         r.apply(edit, SamplerChoice::Apply),
-        SamplerResult::Applied
+        SamplerResult::Applied { .. }
     ));
     let before = r.snapshot();
     assert!(r.finish(&target, id.clone(), &snapshot).is_err());
@@ -204,7 +206,7 @@ fn only_an_explicit_acceptance_can_commit_a_native_proposal() {
     assert_eq!(r.snapshot(), before);
     assert!(matches!(
         r.apply(plan.clone(), SamplerChoice::Apply),
-        SamplerResult::Applied
+        SamplerResult::Applied { .. }
     ));
     assert!(matches!(
         r.apply(plan, SamplerChoice::Confirm),
@@ -282,7 +284,7 @@ fn a_plan_cannot_be_substituted_and_refusing_confirmation_keeps_the_pattern() {
     }
     assert!(matches!(
         r.apply(cut, SamplerChoice::Confirm),
-        SamplerResult::Applied
+        SamplerResult::Applied { .. }
     ));
     let view = r
         .request(SamplerRequest::View {
@@ -327,7 +329,7 @@ fn a_plan_cannot_be_substituted_and_refusing_confirmation_keeps_the_pattern() {
     assert_eq!(r.snapshot(), before);
     assert!(matches!(
         write(SamplerChoice::Confirm),
-        SamplerResult::Applied
+        SamplerResult::Applied { .. }
     ));
     let s = lock(&r.api.session);
     assert_eq!(s.history_usage().0, steps + 1);
@@ -351,7 +353,7 @@ fn note_write_matches_the_browser_fixture() {
     });
     assert!(matches!(
         r.apply(cut, SamplerChoice::Apply),
-        SamplerResult::Applied
+        SamplerResult::Applied { .. }
     ));
     let revision = lock(&r.api.session)
         .arrangement_version()
@@ -382,7 +384,10 @@ fn note_write_matches_the_browser_fixture() {
         ticket,
         decision: SamplerChoice::Apply,
     });
-    assert!(matches!(written.result, SamplerResult::Applied));
+    let SamplerResult::Applied { view } = written.result else {
+        panic!()
+    };
+    assert_eq!(*view, lock(&r.api.session).view());
     let pattern = lock(&r.api.session).current_pattern();
     let notes: Vec<_> = pattern
         .notes
@@ -409,7 +414,7 @@ fn fresh_steps_need_no_confirmation_but_a_second_set_requires_a_decision() {
     });
     assert!(matches!(
         r.apply(cut, SamplerChoice::Apply),
-        SamplerResult::Applied
+        SamplerResult::Applied { .. }
     ));
     let plan = || {
         let revision = lock(&r.api.session)
@@ -443,7 +448,7 @@ fn fresh_steps_need_no_confirmation_but_a_second_set_requires_a_decision() {
     };
     assert!(matches!(
         write(ticket, SamplerChoice::Apply),
-        SamplerResult::Applied
+        SamplerResult::Applied { .. }
     ));
     let before = r.snapshot();
     let SamplerResult::WritePlanned {
@@ -546,7 +551,7 @@ fn same_name_relink_preserves_an_accepted_edit_and_expires_the_old_snapshot() {
     let plan = r.plan(SamplerAction::Level { gain: 0.5 });
     assert!(matches!(
         r.apply(plan, SamplerChoice::Apply),
-        SamplerResult::Applied
+        SamplerResult::Applied { .. }
     ));
     let (target, id, snapshot) = r.analyse();
     let (file, pcm) = sample(8000);
@@ -594,7 +599,7 @@ fn view_is_scoped_and_peaks_are_bounded() {
     let SamplerResult::Peaks { pairs } = peaks(1799, 1802, 3) else {
         panic!()
     };
-    assert!(pairs[0][0] > 0.);
+    assert_eq!(pairs[0], [4000. / 32768., 8000. / 32768.]);
     assert_eq!(&pairs[1..], &[[0., 0.]; 2]);
     for (start, end, bins) in [
         (0, 24000, 4097),
@@ -672,6 +677,7 @@ fn cancellation_and_retry_leave_the_accepted_edit_alone() {
     assert!(matches!(run().result, SamplerResult::Refused { .. }));
     drop(analysis);
     assert!(matches!(run().result, SamplerResult::Analysed { .. }));
+    assert!(matches!(run().result, SamplerResult::Refused { .. }));
     drop(wave);
     r.request(SamplerRequest::CancelAnalysis {
         target: target.clone(),
@@ -754,4 +760,339 @@ fn a_token_release_does_not_wait_for_session_access() {
             SamplerResult::Preview { position: None, .. }
         ));
     });
+}
+
+fn accepted(ticket: &str, proposal: SamplerProposal) -> SamplerAction {
+    SamplerAction::Accept {
+        ticket: ticket.into(),
+        proposal,
+    }
+}
+
+#[test]
+fn one_analysis_accepts_tempo_cuts_and_key_across_an_undo_but_not_a_stale_edit() {
+    let r = Rig::new();
+    let (original, ticket, snapshot) = r.analyse();
+    r.finish(&original, ticket.clone(), &snapshot).unwrap();
+    let accept = |proposal| {
+        let plan = r.plan(accepted(&ticket, proposal));
+        assert!(matches!(
+            r.apply(plan, SamplerChoice::Apply),
+            SamplerResult::Applied { .. }
+        ));
+    };
+    accept(SamplerProposal::Tempo);
+    assert!(matches!(
+        r.request(SamplerRequest::Plan {
+            target: original,
+            action: accepted(&ticket, SamplerProposal::Cuts),
+        })
+        .result,
+        SamplerResult::Refused { .. }
+    ));
+    accept(SamplerProposal::Cuts);
+    {
+        let mut s = lock(&r.api.session);
+        let version = s.arrangement_version();
+        s.step_project_history(version.generation, version.revision, true, Instant::now())
+            .unwrap();
+        assert_eq!(
+            s.project().channels[0].recipe().unwrap().map.slices().len(),
+            1
+        );
+    }
+    accept(SamplerProposal::Cuts);
+    accept(SamplerProposal::Key);
+    let s = lock(&r.api.session);
+    let recipe = s.project().channels[0].recipe().unwrap();
+    assert!(recipe.tempo.is_some() && recipe.key.is_some() && recipe.map.slices().len() > 1);
+}
+
+#[test]
+fn a_level_change_during_analysis_keeps_the_scan_and_returns_the_new_view() {
+    let r = Rig::new();
+    let (target, ticket, snapshot) = r.analyse();
+    let edit = r.plan(SamplerAction::Level { gain: 0.5 });
+    assert!(matches!(
+        r.apply(edit, SamplerChoice::Apply),
+        SamplerResult::Applied { .. }
+    ));
+    let suggestions = r.api.scan(&snapshot, &target, &ticket).unwrap();
+    let result = {
+        let s = lock(&r.api.session);
+        lock(&r.api.editor).finish(&s, &target, ticket, &snapshot, suggestions)
+    };
+    let reply = r.api.publish(&target, result);
+    assert!(matches!(reply.result, SamplerResult::Analysed { .. }));
+    assert_eq!(to_value(reply.state).unwrap()["recipe"]["level"], 0.5);
+}
+
+#[test]
+fn cuts_outside_a_new_trim_are_refused_without_losing_the_tempo() {
+    let r = Rig::new();
+    let (target, ticket, snapshot) = r.analyse();
+    r.finish(&target, ticket.clone(), &snapshot).unwrap();
+    let edit = r.plan(SamplerAction::Trim {
+        start: 0,
+        end: 1000,
+    });
+    assert!(matches!(
+        r.apply(edit, SamplerChoice::Apply),
+        SamplerResult::Applied { .. }
+    ));
+    let before = r.snapshot();
+    let cuts = r.request(SamplerRequest::Plan {
+        target: r.target(),
+        action: accepted(&ticket, SamplerProposal::Cuts),
+    });
+    assert!(matches!(cuts.result, SamplerResult::Refused { .. }));
+    assert_eq!(before, r.snapshot());
+    r.plan(accepted(&ticket, SamplerProposal::Tempo));
+}
+
+#[test]
+fn finished_suggestions_expire_on_relink_retiming_or_open_even_with_fresh_targets() {
+    for action in 0..3 {
+        let r = Rig::new();
+        let (target, ticket, snapshot) = r.analyse();
+        r.finish(&target, ticket.clone(), &snapshot).unwrap();
+        {
+            let mut s = lock(&r.api.session);
+            let (file, pcm) = sample(8000);
+            match action {
+                0 => {
+                    s.set_channel_sample(r.channel, Path::new(NAME), file, pcm, Instant::now())
+                        .unwrap();
+                }
+                1 => {
+                    s.apply(Edit::SetTempo { bpm: 91. }, Instant::now())
+                        .unwrap();
+                }
+                _ => {
+                    let loaded = grooviq_project::Loaded {
+                        project: s.project().clone(),
+                        samples: [(r.channel, file)].into(),
+                        warnings: vec![],
+                    };
+                    let decoded = grooviq_project::decode_samples(&loaded);
+                    s.open(Path::new("/generated/again.grooviq"), loaded, decoded)
+                        .unwrap();
+                }
+            }
+        }
+        let before = r.snapshot();
+        assert!(matches!(
+            r.request(SamplerRequest::Plan {
+                target: r.target(),
+                action: accepted(&ticket, SamplerProposal::Tempo),
+            })
+            .result,
+            SamplerResult::Refused { .. }
+        ));
+        assert_eq!(before, r.snapshot());
+    }
+}
+
+#[test]
+fn busy_session_does_not_cancel_a_scan() {
+    let r = Rig::new();
+    let (target, ticket, snapshot) = r.analyse();
+    let _saving = lock(&r.api.session);
+    assert!(r.api.scan(&snapshot, &target, &ticket).is_ok());
+}
+
+#[test]
+fn a_queued_edit_cannot_prepare_analysis_on_the_next_page() {
+    let r = Rig::new();
+    let page = r.api.page.load(Ordering::Acquire);
+    r.api.close();
+    let (target, ticket, snapshot) = r.analyse();
+    let stale = r.api.command(
+        page,
+        SamplerRequest::PrepareAnalysis {
+            target: target.clone(),
+            one_shot: false,
+        },
+        |_, _| {},
+    );
+    assert!(matches!(stale.result, SamplerResult::Refused { .. }));
+    r.finish(&target, ticket, &snapshot).unwrap();
+}
+
+// Run the competing operation at a precise point, without scheduler timing.
+#[derive(Default)]
+pub(super) struct Gate(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl Gate {
+    fn set(&self, action: impl FnOnce() + Send + 'static) {
+        *lock(&self.0) = Some(Box::new(action));
+    }
+    pub(super) fn run(&self) {
+        let action = lock(&self.0).take();
+        if let Some(action) = action {
+            action();
+        }
+    }
+}
+
+#[test]
+fn preview_waiting_for_audition_rechecks_page_under_the_lock() {
+    let r = Rig::new();
+    let api = r.api.clone();
+    r.api.jobs.before_audition.set(move || {
+        // Close can revoke this page before it can take the busy editor lock.
+        let _current = lock(&api.audition);
+        api.page.fetch_add(1, Ordering::Release);
+    });
+    let reply = r.request(SamplerRequest::Preview {
+        target: r.target(),
+        sound: SamplerAudition::Original,
+        repeat: true,
+    });
+    assert!(matches!(reply.result, SamplerResult::Refused { .. }));
+    assert!(lock(&r.api.audition).is_none());
+}
+
+#[test]
+fn publication_rejects_stale_peaks_plans_and_relinked_analysis() {
+    let r = Rig::new();
+    let (target, ticket, snapshot) = r.analyse();
+    let analysis = r.finish(&target, ticket, &snapshot);
+    let peaks = r.api.peaks(&target, 0, 24000, 1);
+    let plan = r
+        .api
+        .plan(0, target.clone(), SamplerAction::Level { gain: 0.75 });
+    let (file, pcm) = sample(8000);
+    lock(&r.api.session)
+        .set_channel_sample(r.channel, Path::new(NAME), file, pcm, Instant::now())
+        .unwrap();
+    for result in [peaks, plan, analysis] {
+        assert!(result.is_ok());
+        let reply = r.api.publish(&target, result);
+        assert!(matches!(reply.result, SamplerResult::Refused { .. }));
+        assert_eq!(reply.state.unwrap().trim.stamp, r.target().stamp);
+    }
+}
+
+#[test]
+fn repeated_discard_leaves_the_next_plan_alone_and_no_op_has_no_undo() {
+    let r = Rig::new();
+    let before = r.snapshot();
+    let absent = r.request(SamplerRequest::Write {
+        target: SamplerTarget {
+            channel: 99,
+            stamp: "expired".into(),
+        },
+        ticket: "unknown".into(),
+        decision: SamplerChoice::Discard,
+    });
+    assert!(matches!(absent.result, SamplerResult::Current));
+    assert!(absent.state.is_none());
+    let unchanged = r.plan(SamplerAction::Original);
+    assert!(matches!(
+        r.apply(unchanged.clone(), SamplerChoice::Apply),
+        SamplerResult::Current
+    ));
+    let next = r.plan(SamplerAction::Level { gain: 0.25 });
+    assert!(matches!(
+        r.apply(unchanged, SamplerChoice::Discard),
+        SamplerResult::Current
+    ));
+    assert_eq!(before, r.snapshot());
+    let reply = r.apply(next, SamplerChoice::Apply);
+    assert_eq!(
+        to_value(reply).unwrap()["view"],
+        to_value(lock(&r.api.session).view()).unwrap()
+    );
+}
+
+#[test]
+fn navigation_finish_stops_a_late_preview_but_preserves_new_page_work() {
+    let r = Rig::new();
+    r.api.page_load(PageLoadEvent::Started);
+    let page = r.api.page.load(Ordering::Acquire);
+    let (target, ticket, snapshot) = r.analyse();
+    let plan = r.plan(SamplerAction::Level { gain: 0.75 });
+    let SamplerResult::Preview { token, .. } = r
+        .request(SamplerRequest::Preview {
+            target: target.clone(),
+            sound: SamplerAudition::Original,
+            repeat: true,
+        })
+        .result
+    else {
+        panic!()
+    };
+    r.slot.process(&mut [0.; 128], 2);
+    r.api.page_load(PageLoadEvent::Finished);
+    assert_eq!(page, r.api.page.load(Ordering::Acquire));
+    assert!(matches!(
+        r.request(SamplerRequest::Progress { token }).result,
+        SamplerResult::Preview { position: None, .. }
+    ));
+    r.finish(&target, ticket, &snapshot).unwrap();
+    assert!(matches!(
+        r.apply(plan, SamplerChoice::Apply),
+        SamplerResult::Applied { .. }
+    ));
+}
+
+#[test]
+fn a_new_plan_drops_the_old_confirmation_even_if_planning_fails() {
+    let r = Rig::new();
+    let old = r.plan(SamplerAction::Level { gain: 0.25 });
+    let failed = r.request(SamplerRequest::Plan {
+        target: r.target(),
+        action: SamplerAction::Level { gain: 0. },
+    });
+    assert!(matches!(failed.result, SamplerResult::Refused { .. }));
+    assert!(matches!(
+        r.apply(old, SamplerChoice::Confirm),
+        SamplerResult::Refused { .. }
+    ));
+}
+
+#[test]
+fn a_write_plan_supersedes_an_edit_in_flight() {
+    let r = Rig::new();
+    let cut = r.plan(SamplerAction::Recut {
+        starts: vec![0, 12000],
+    });
+    assert!(matches!(
+        r.apply(cut, SamplerChoice::Apply),
+        SamplerResult::Applied { .. }
+    ));
+    let api = r.api.clone();
+    let target = r.target();
+    let revision = lock(&api.session)
+        .arrangement_version()
+        .revision
+        .to_string();
+    let (send, receive) = std::sync::mpsc::channel();
+    r.api.jobs.after_plan_snapshot.set(move || {
+        let reply = api.command(
+            0,
+            SamplerRequest::PlanWrite {
+                target,
+                revision,
+                mode: SamplerWriteMode::Notes,
+            },
+            |_, _| {},
+        );
+        let SamplerResult::WritePlanned { ticket, .. } = reply.result else {
+            panic!()
+        };
+        send.send(ticket).unwrap();
+    });
+    let edit = r.request(SamplerRequest::Plan {
+        target: r.target(),
+        action: SamplerAction::Level { gain: 0.25 },
+    });
+    assert!(matches!(edit.result, SamplerResult::Refused { .. }));
+    let write = r.request(SamplerRequest::Write {
+        target: r.target(),
+        ticket: receive.try_recv().unwrap(),
+        decision: SamplerChoice::Apply,
+    });
+    assert!(matches!(write.result, SamplerResult::Applied { .. }));
 }

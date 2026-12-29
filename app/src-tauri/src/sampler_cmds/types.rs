@@ -545,7 +545,9 @@ pub enum SamplerResult {
         existing_channels: u32,
         confirmation: Option<String>,
     },
-    Applied,
+    Applied {
+        view: Box<grooviq_project::session::ProjectView>,
+    },
     Preview {
         token: String,
         position: Option<f32>,

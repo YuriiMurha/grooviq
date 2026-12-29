@@ -555,7 +555,7 @@ pub fn run() {
                 }
             }
             if main && let Some(sampler) = webview.try_state::<sampler_cmds::SamplerState>() {
-                sampler.close();
+                sampler.page_load(load.event());
             }
         })
         .plugin(tauri_plugin_dialog::init())
@@ -710,9 +710,6 @@ pub fn run() {
             event: WindowEvent::CloseRequested { api, .. },
             ..
         } => {
-            if let Some(sampler) = app.try_state::<sampler_cmds::SamplerState>() {
-                sampler.close();
-            }
             if hold_close(app).unwrap_or(true) {
                 api.prevent_close();
             }

@@ -17,7 +17,6 @@ fn wire(value: impl serde::Serialize) -> Value {
 
 #[test]
 fn session_matches_shared_semantic_replay() {
-    stale_analysis_after_relink();
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../tests/fixtures/session-replay.json"
@@ -109,7 +108,8 @@ fn session_matches_shared_semantic_replay() {
     );
 }
 
-fn stale_analysis_after_relink() {
+#[test]
+fn same_name_relink_refuses_a_plan_from_an_old_session_snapshot() {
     use grooviq_project::{
         SampleFile,
         sampler_edit::{Accepted, SourceView, suggest},

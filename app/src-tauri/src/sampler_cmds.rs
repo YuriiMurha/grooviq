@@ -2,12 +2,12 @@
 //! Analysis and waveform scans borrow an immutable PCM snapshot off-lock.
 #[path = "sampler_cmds/types.rs"]
 mod types;
-use grooviq_engine::{AudioOutput, ChannelId, Controller, SampleBuf, SamplerPreview};
+use grooviq_engine::{AudioOutput, ChannelId, ControlError, Controller, SampleBuf, SamplerPreview};
 use grooviq_project::{
     ProjectKey, TimeSignature,
     notes::sampler_write::WriteMode,
     sampler_edit::{SourceView, Suggestions, suggest_cancellable},
-    session::{SamplerDecision, SamplerPlan, SamplerStamp, Session, SliceWritePlan},
+    session::{SamplerDecision, SamplerPlan, SamplerStamp, Session, SessionError, SliceWritePlan},
 };
 use std::{
     num::NonZeroU64,
@@ -17,15 +17,20 @@ use std::{
     },
     time::Instant,
 };
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, webview::PageLoadEvent};
 pub use types::*;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
-const STALE: &str = "The sampler changed. Reload the sound and try again.";
-fn text(e: impl ToString) -> String {
-    e.to_string()
+const STALE: &str = "This sound has changed in the meantime. Nothing was applied. Try again.";
+fn text(e: SessionError) -> String {
+    match e {
+        SessionError::Engine(ControlError::Full) => {
+            "The sound engine is busy. Try again in a moment.".into()
+        }
+        other => other.to_string(),
+    }
 }
 
 fn view(s: &Session, channel: u32) -> Result<SamplerView, String> {
@@ -52,17 +57,9 @@ fn view(s: &Session, channel: u32) -> Result<SamplerView, String> {
 }
 
 fn reply(s: &Session, channel: u32, result: Result<SamplerResult, String>) -> SamplerReply {
-    let current = view(s, channel);
-    let result = match result {
-        Err(message) => SamplerResult::Refused { message },
-        Ok(SamplerResult::Current) if current.is_err() => SamplerResult::Refused {
-            message: STALE.into(),
-        },
-        Ok(result) => result,
-    };
     SamplerReply {
-        state: current.ok(),
-        result,
+        state: view(s, channel).ok(),
+        result: result.unwrap_or_else(|message| SamplerResult::Refused { message }),
     }
 }
 
@@ -96,7 +93,7 @@ impl Timing {
 }
 struct Analysis {
     stamp: SamplerStamp,
-    target: SamplerTarget,
+    channel: u32,
     id: String,
     timing: Timing,
     one_shot: bool,
@@ -105,10 +102,12 @@ struct Analysis {
 }
 impl Analysis {
     fn check(&self, s: &Session, target: &SamplerTarget, id: &str) -> Result<(), String> {
-        if self.target != *target
+        if self.channel != target.channel
             || self.id != id
             || self.timing != Timing::read(s)
-            || s.sampler_stamp(target.channel).as_ref().ok() != Some(&self.stamp)
+            || !s
+                .sampler_stamp(target.channel)
+                .is_ok_and(|stamp| self.stamp.same_source(&stamp))
         {
             return Err(STALE.into());
         }
@@ -138,7 +137,9 @@ impl Snapshot {
             self.timing.meter,
             cancelled,
         )
-        .map_err(|_| "Could not analyse this sound.".into())
+        .map_err(|_| {
+            "Couldn't find hits or a tempo in this sound. You can still cut it by hand.".into()
+        })
     }
 }
 
@@ -180,7 +181,7 @@ impl Editor {
         let ticket = self.ticket()?;
         self.analysis = Some(Analysis {
             stamp: s.sampler_stamp(target.channel).map_err(text)?,
-            target,
+            channel: target.channel,
             id: ticket.clone(),
             one_shot,
             timing: Timing::read(s),
@@ -196,6 +197,7 @@ impl Editor {
         id: &str,
     ) -> Result<Snapshot, String> {
         let a = self.analysis.as_mut().ok_or(STALE)?;
+        target.check(s)?;
         a.check(s, target, id)?;
         if a.started {
             return Err(STALE.into());
@@ -333,23 +335,21 @@ impl Editor {
         decision: SamplerChoice,
         write: bool,
     ) -> Result<SamplerResult, String> {
-        let pending = self
-            .pending
-            .as_ref()
-            .filter(|p| {
-                p.target == target && p.id == id && matches!(p.plan, Plan::Write(_)) == write
-            })
-            .ok_or(STALE)?;
+        let pending = self.pending.as_ref().filter(|p| {
+            p.target == target && p.id == id && matches!(p.plan, Plan::Write(_)) == write
+        });
         let decision = match decision {
             SamplerChoice::Discard => {
-                self.pending = None;
+                if pending.is_some() {
+                    self.pending = None;
+                }
                 return Ok(SamplerResult::Current);
             }
             SamplerChoice::Apply => SamplerDecision::Apply,
             SamplerChoice::Confirm => SamplerDecision::Confirm,
         };
         target.check(s)?;
-        let needs = match &pending.plan {
+        let needs = match &pending.ok_or(STALE)?.plan {
             Plan::Edit(plan, origin) => {
                 if let Some(ticket) = origin {
                     self.analysis
@@ -365,12 +365,18 @@ impl Editor {
             return Err("Confirm the changes first.".into());
         }
         let now = Instant::now();
-        match self.pending.take().ok_or(STALE)?.plan {
+        let before = s.arrangement_version();
+        let view = match self.pending.take().ok_or(STALE)?.plan {
             Plan::Edit(plan, _) => s.apply_sampler_edit(*plan, decision, now),
             Plan::Write(plan) => s.write_slices(plan, decision, now),
         }
         .map_err(text)?;
-        Ok(SamplerResult::Applied)
+        if s.arrangement_version() == before {
+            return Ok(SamplerResult::Current);
+        }
+        Ok(SamplerResult::Applied {
+            view: Box::new(view),
+        })
     }
 }
 
@@ -392,6 +398,10 @@ struct Jobs {
     analysis: Mutex<()>,
     waveform: Mutex<()>,
     plan: Mutex<()>,
+    #[cfg(test)]
+    after_plan_snapshot: tests::Gate,
+    #[cfg(test)]
+    before_audition: tests::Gate,
 }
 
 impl SamplerState {
@@ -410,13 +420,25 @@ impl SamplerState {
             page: Default::default(),
         }
     }
+    pub fn page_load(&self, event: PageLoadEvent) {
+        match event {
+            PageLoadEvent::Started => self.close(),
+            // Stop a late audition from the old document without revoking new tickets.
+            PageLoadEvent::Finished => self.stop_audition(&mut lock(&self.audition)),
+        }
+    }
+
+    fn stop_audition(&self, current: &mut Option<NonZeroU64>) {
+        if let Some(token) = current.take() {
+            lock(&self.controller).stop_sampler_preview(token);
+        }
+    }
+
     pub fn close(&self) {
         {
             let mut current = lock(&self.audition);
             self.page.fetch_add(1, Ordering::Release);
-            if let Some(token) = current.take() {
-                lock(&self.controller).stop_sampler_preview(token);
-            }
+            self.stop_audition(&mut current);
         }
         let mut editor = lock(&self.editor);
         editor.analysis = None;
@@ -462,19 +484,32 @@ impl SamplerState {
             editor.planning = Some(ticket.clone());
             (ticket, input, origin, change)
         };
+        #[cfg(test)]
+        self.jobs.after_plan_snapshot.run();
+        let suggested_cuts = origin.is_some()
+            && matches!(
+                change,
+                grooviq_project::session::SamplerChange::Recut { .. }
+            );
         let plan = input.plan(change).map_err(text)?;
-        let s = lock(&self.session);
+        if suggested_cuts && let Some(edit) = plan.recipe() {
+            let trim = edit.map.trim_range();
+            // The first slice always starts at frame zero, even on a trimmed sound.
+            if edit
+                .map
+                .slices()
+                .iter()
+                .skip(1)
+                .any(|cut| !trim.contains(&cut.start))
+            {
+                return Err(
+                    "Some hits are outside the trim. Adjust the trim and try again.".into(),
+                );
+            }
+        }
         let mut editor = lock(&self.editor);
-        target.check(&s)?;
         if editor.planning.as_ref() != Some(&ticket) {
             return Err(STALE.into());
-        }
-        if let Some(id) = &origin {
-            editor
-                .analysis
-                .as_ref()
-                .ok_or(STALE)?
-                .check(&s, &target, id)?;
         }
         let result = SamplerResult::Planned {
             ticket: ticket.clone(),
@@ -525,9 +560,8 @@ impl SamplerState {
         match suggestions {
             Ok(result) => editor.finish(&s, target, ticket, &snapshot, result),
             Err(error) => {
-                let a = editor.analysis.as_mut().ok_or(STALE)?;
+                let a = editor.analysis.as_ref().ok_or(STALE)?;
                 a.check(&s, target, &ticket)?;
-                a.started = false;
                 Err(error)
             }
         }
@@ -618,15 +652,19 @@ impl SamplerState {
                         channel,
                         generation,
                     } => {
-                        if *generation != s.generation() {
-                            return SamplerReply {
-                                state: None,
-                                result: SamplerResult::Refused {
+                        let state = (*generation == s.generation())
+                            .then(|| view(&s, *channel).ok())
+                            .flatten();
+                        return SamplerReply {
+                            result: if state.is_some() {
+                                SamplerResult::Current
+                            } else {
+                                SamplerResult::Refused {
                                     message: STALE.into(),
-                                },
-                            };
-                        }
-                        *channel
+                                }
+                            },
+                            state,
+                        };
                     }
                     PrepareAnalysis { target, .. }
                     | CancelAnalysis { target, .. }
@@ -637,7 +675,6 @@ impl SamplerState {
                     _ => unreachable!(),
                 };
                 let result = (|| match request {
-                    View { .. } => Ok(SamplerResult::Current),
                     PrepareAnalysis { target, one_shot } => {
                         editor.begin_analysis(&s, target, one_shot)
                     }
@@ -645,7 +682,7 @@ impl SamplerState {
                         if editor
                             .analysis
                             .as_ref()
-                            .is_some_and(|a| a.id == ticket && a.target == target)
+                            .is_some_and(|a| a.id == ticket && a.channel == target.channel)
                         {
                             editor.analysis = None;
                         }
@@ -681,6 +718,8 @@ impl SamplerState {
                                 SamplerPreview::OriginalKey(key)
                             }
                         };
+                        #[cfg(test)]
+                        self.jobs.before_audition.run();
                         let mut current = lock(&self.audition);
                         if self.page.load(Ordering::Acquire) != page {
                             return Err(STALE.into());
@@ -688,7 +727,7 @@ impl SamplerState {
                         let token = self
                             .output
                             .begin_sampler_preview(id, instance, mode, repeat)
-                            .map_err(text)?;
+                            .map_err(|error| text(SessionError::Engine(error)))?;
                         *current = Some(token);
                         Ok(SamplerResult::Preview {
                             token: token.to_string(),
@@ -707,8 +746,24 @@ impl SamplerState {
                 return response;
             }
         };
+        self.publish(&target, result)
+    }
+
+    fn publish(
+        &self,
+        target: &SamplerTarget,
+        result: Result<SamplerResult, String>,
+    ) -> SamplerReply {
         let s = lock(&self.session);
-        reply(&s, target.channel, target.check(&s).and(result))
+        let current = match &result {
+            Ok(SamplerResult::Analysed { ticket, .. }) => lock(&self.editor)
+                .analysis
+                .as_ref()
+                .ok_or_else(|| STALE.to_owned())
+                .and_then(|a| a.check(&s, target, ticket)),
+            _ => target.check(&s),
+        };
+        reply(&s, target.channel, current.and(result))
     }
 }
 
