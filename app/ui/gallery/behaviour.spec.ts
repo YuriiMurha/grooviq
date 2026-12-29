@@ -10,7 +10,23 @@ async function tabTo(page: Page, target: Locator) {
   throw new Error("Gallery control is unreachable through sequential keyboard navigation");
 }
 
-for (const [width, height] of viewports) {
+function focusPaint(control: Locator) {
+  return control.evaluate((element) => {
+    const style = getComputedStyle(element);
+    // Riso draws corner marks in ::after and reserves its transparent outline for forced colours.
+    const marks = getComputedStyle(element, "::after");
+    const outline = style.outlineStyle === "none" || style.outlineColor === "rgba(0, 0, 0, 0)"
+      ? null : style.outline;
+    return {
+      outline, shadow: style.boxShadow, border: style.borderColor, background: style.background,
+      marks: marks.content === "none" ? "none" : marks.backgroundImage,
+    };
+  });
+}
+
+// Keep all four sizes for manual captures.
+const sizes = process.env.GROOVIQ_GALLERY_CHECK ? [viewports[0], viewports[3]] : viewports;
+for (const [width, height] of sizes) {
   for (const state of ["keyboard-focus", "hover"] as const) {
     test(`actual controls ${state} at ${width}x${height}`, async ({ page, browser, galleryErrors }, info) => {
       await page.setViewportSize({ width, height });
@@ -18,9 +34,12 @@ for (const [width, height] of viewports) {
         const frame = page.locator(`[data-reference="${reference.id}"]`);
         const control = frame.getByRole(reference.role, { name: reference.name, exact: reference.exact ?? true });
         if (state === "keyboard-focus") {
+          const before = await focusPaint(control);
           await tabTo(page, control);
           await expect(control).toBeFocused();
           expect(await control.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+          await expect.poll(() => focusPaint(control), { message: reference.id + " changes paint on focus" })
+            .not.toEqual(before);
         }
         await capture(page, browser, info, reference, state, galleryErrors);
       }

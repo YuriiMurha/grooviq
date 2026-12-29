@@ -24,14 +24,16 @@ export default defineConfig<{ themeId: ThemeId }>({
   outputDir: `${root}/.runtime/results`,
   snapshotPathTemplate: `${root}/approved/{projectName}/{arg}{ext}`,
   reporter: [["list"], ["json", { outputFile: `${root}/.runtime/report.json` }]],
-  use: { baseURL, viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, reducedMotion: "reduce" },
+  use: {
+    baseURL, viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1, reducedMotion: "reduce",
+    trace: check ? "retain-on-failure" : "off", screenshot: check ? "only-on-failure" : "off",
+  },
   projects: engines.flatMap((browserName) => looks.map(({ id }) => ({
     name: `${browserName}-${id}`, use: { browserName, themeId: id },
   }))),
   webServer: check ? {
     cwd: fileURLToPath(new URL("..", import.meta.url)),
-    command: "node node_modules/vite/bin/vite.js build --config gallery/vite.config.mts && " +
-      `node node_modules/vite/bin/vite.js preview --config gallery/vite.config.mts --host 127.0.0.1 --port ${port} --strictPort`,
+    command: `node node_modules/vite/bin/vite.js preview --config gallery/vite.config.mts --host 127.0.0.1 --port ${port} --strictPort`,
     url: baseURL, reuseExistingServer: false,
   } : [],
 });

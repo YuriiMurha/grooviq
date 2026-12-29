@@ -11,13 +11,25 @@ export const viewports = [[1280, 800], [1440, 900], [1920, 1080], [900, 560]] as
 
 export const test = base.extend<{ themeId: ThemeId; galleryErrors: string[] }>({
   themeId: [DEFAULT_THEME, { option: true }],
-  galleryErrors: [async ({ page }, runTest) => {
+  galleryErrors: [async ({ page, themeId }, runTest, info) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => {
       if (message.type() === "error" || message.type() === "warning") errors.push(`${message.type()}: ${message.text()}`);
     });
-    await runTest(errors);
+    try {
+      await page.goto("/");
+      await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption(themeId);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", themeId);
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page.locator(".gallery-reference")).toHaveCount(references.length);
+      expect(await page.evaluate(() => document.fonts.check("13px 'Manrope Variable'"))).toBe(true);
+      const { tokens } = await readResolvedTheme(page);
+      expect(themeTokenProblems((name) => tokens[name] ?? ""), `${themeId} resolves the theme contract`).toEqual([]);
+      await runTest(errors);
+    } finally {
+      await info.attach("gallery-errors", { body: JSON.stringify(errors), contentType: "application/json" });
+    }
     expect(errors).toEqual([]);
   }, { auto: true }],
 });
@@ -33,21 +45,6 @@ export async function readResolvedTheme(page: Page) {
     };
   });
 }
-
-test.beforeEach(async ({ page, themeId }) => {
-  await page.goto("/");
-  await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption(themeId);
-  await expect(page.locator("html")).toHaveAttribute("data-theme", themeId);
-  await page.evaluate(() => document.fonts.ready);
-  await expect(page.locator(".gallery-reference")).toHaveCount(references.length);
-  expect(await page.evaluate(() => document.fonts.check("13px 'Manrope Variable'"))).toBe(true);
-  const { tokens } = await readResolvedTheme(page);
-  expect(themeTokenProblems((name) => tokens[name] ?? ""), `${themeId} resolves the theme contract`).toEqual([]);
-});
-
-test.afterEach(async ({ galleryErrors }, info) => {
-  await info.attach("gallery-errors", { body: JSON.stringify(galleryErrors), contentType: "application/json" });
-});
 
 export async function capture(page: Page, browser: Browser, info: TestInfo,
   reference: typeof references[number], state: string, errors: readonly string[]) {

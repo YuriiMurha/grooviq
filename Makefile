@@ -81,6 +81,8 @@ check: test-instruction-profiles test-verify-nextest-replays test-windows-python
 	npm --prefix $(UI) run lint
 	npm --prefix $(UI) run typecheck
 	npm --prefix $(UI) test -- --run
+	cd $(UI) && npx playwright install chromium webkit
+	$(MAKE) -j1 ui-gallery-behaviour ui-gallery-layout
 	npm --prefix $(UI) run build
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets --all-features -- -D warnings
@@ -157,14 +159,14 @@ ui-gallery-check: ## Typecheck and lint the control gallery against its real imp
 	cd $(UI) && node node_modules/typescript/bin/tsc --project gallery/tsconfig.json --noEmit
 	cd $(UI) && node node_modules/eslint/bin/eslint.js gallery --max-warnings 0
 
-ui-gallery-behaviour: ## Exercise the gallery controls in Chromium and WebKit with the default theme
+ui-gallery-behaviour: ui-gallery-build ## Exercise the gallery controls in Chromium and WebKit with the default theme
 	cd $(UI) && GROOVIQ_GALLERY_CHECK=behaviour node node_modules/@playwright/test/cli.js test --config gallery/playwright.config.mts
 
-ui-gallery-layout: ## Check all gallery themes and sizes in Chromium
+ui-gallery-layout: ui-gallery-build ## Check all gallery themes and sizes in Chromium
 	cd $(UI) && GROOVIQ_GALLERY_CHECK=layout node node_modules/@playwright/test/cli.js test --config gallery/playwright.config.mts
 
 ui-gallery-capture: ## Capture managed gallery URL (GROOVIQ_GALLERY_URL); no server or install implied
-	cd $(UI) && node node_modules/@playwright/test/cli.js test --config gallery/playwright.config.mts
+	cd $(UI) && node node_modules/@playwright/test/cli.js test --config gallery/playwright.config.mts $(ARGS)
 
 golden-update: ## Rewrite the golden reference WAVs on purpose; say why in the PR
 	GOLDEN_UPDATE=1 $(CARGO) test -p grooviq-golden

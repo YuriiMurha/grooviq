@@ -243,7 +243,9 @@ if (ui) step("ui lint", "npm", ["run", "lint"], uiDir);
 if (ui || ipcContract) step("ui typecheck", "npm", ["run", "typecheck"], uiDir);
 if (ui) {
   step("ui tests", "npm", ["test", "--", "--run"], uiDir);
-  step("semantic replay browser", "npx", ["playwright", "install", "chromium"], uiDir);
+  const gallery = changed.some((path) => under(path, "app/ui/gallery"));
+  step("semantic replay browser", "npx", ["playwright", "install", "chromium", ...(gallery ? ["webkit"] : [])], uiDir);
+  if (gallery) step("control gallery", "make", ["-j1", "ui-gallery-behaviour", "ui-gallery-layout"]);
   step("semantic replay", "npm", ["run", "e2e", "--", "--config", "playwright.replay.config.ts", "--project", "chromium"], uiDir);
 }
 if (ui || workspace || changed.includes("scripts/grid-budget.mjs"))
