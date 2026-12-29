@@ -17,7 +17,7 @@ type Props = {
   onEdit: (stamp: ArrangementStamp, operation: InspectorResize) => void;
 };
 
-type Drag = { stamp: ArrangementStamp; id: number; field: SliderField; listeners: AbortController };
+type Drag = { stamp: ArrangementStamp; id: number; field: SliderField; keyed: boolean; listeners: AbortController };
 
 const adjustmentKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 const sliders = [["gain", "Gain"], ["fadeIn", "Fade in"], ["fadeOut", "Fade out"]] as const;
@@ -80,11 +80,12 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
     // A release outside the window need not deliver pointerup or pointercancel.
     window.addEventListener("pointermove", event => {
       if (event.pointerId === id && event.buttons === 0) {
-        cancel();
+        listeners.abort();
+        if (!drag.current?.keyed) clear();
         drag.current = null;
       }
     }, options);
-    drag.current = { stamp: origin(), id, field, listeners };
+    drag.current = { stamp: origin(), id, field, keyed: false, listeners };
   };
 
   const info = audioInspectorInfo(clip.content, asset, bpm, beats, unit);
@@ -127,13 +128,18 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
             onBlur={() => {
               // WebKit blurs a focused range on press. Keep its keyboard draft
               // in the drag so committing it here cannot invalidate the drag.
-              if (drag.current?.field !== field) take(field);
-            }}
-            onKeyDown={event => {
-              // After a missed release, the next key continues from the visible draft.
-              if (drag.current && adjustmentKeys.has(event.key)) {
+              if (drag.current?.field === field) {
+                if (!drag.current.keyed) return;
                 drag.current.listeners.abort();
                 drag.current = null;
+              }
+              take(field);
+            }}
+            onKeyDown={event => {
+              // A key can follow a missed release or adjust a thumb that is still held.
+              if (drag.current && adjustmentKeys.has(event.key)) {
+                if (drag.current.listeners.signal.aborted) drag.current = null;
+                else drag.current.keyed = true;
               }
               if (event.key === "Escape") cancel();
               if (event.key === "Enter") { event.preventDefault(); take(field); }

@@ -401,6 +401,28 @@ test("dragging the same slider takes over an unsent arrow edit in one Undo step"
   expect(await mock.calls("arrangement_edit")).toHaveLength(1);
 });
 
+for (const target of ["focused slider", "page"] as const) {
+  test(`an arrow sent to the ${target} during a drag still saves the final gain on release`, async ({ app, mock }) => {
+    const { inspector } = await openInspector(app);
+    const gain = slider(inspector, "Gain");
+    const { right, y } = await dragTowardsEnd(app, gain);
+    let shown: number;
+    try {
+      const before = Number(await gain.inputValue());
+      if (target === "focused slider") await gain.press("ArrowRight");
+      else await app.keyboard.press("ArrowRight");
+      await app.mouse.move(right - 14, y, { steps: 4 });
+      shown = Number(await gain.inputValue());
+      expect(shown).toBeGreaterThan(before + 0.01);
+      expect(await mock.calls("arrangement_edit")).toEqual([]);
+    } finally {
+      await app.mouse.up();
+    }
+    await expect.poll(async () => (await arrangement(app)).clips[0].content).toMatchObject({ gain: Math.fround(shown) });
+    expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+  });
+}
+
 async function releaseUnobserved(app: Page) {
   // Simulate the OS taking the release.
   await app.evaluate(() => window.addEventListener("pointerup", event => event.stopImmediatePropagation(),
