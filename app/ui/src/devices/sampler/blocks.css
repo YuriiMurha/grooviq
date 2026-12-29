@@ -29,6 +29,9 @@
 }
 .block-tools { margin-left: auto; }
 .block-tools button { display: grid; place-items: center; height: 22px; }
+.block-cuts, .block-cuts .dbutton { display: flex; align-items: center; gap: 4px; }
+.block-cuts .dbutton { padding: 0 9px; }
+.block-cuts .dbutton:disabled { color: var(--faint); cursor: default; box-shadow: none; }
 .block-zoom { display: flex; gap: 1px; }
 .block-bar > span { white-space: nowrap; }
 .block-surface.knife { cursor: crosshair; }
@@ -197,7 +200,10 @@
   .sampler-r1 .sample-name { flex: 1; }
   .sample-toggles { flex-basis: 100%; }
   .sample-toggles .dtoggle { padding-inline: 5px; }
-  .block-bar strong { display: none; }
+  .block-bar { flex-wrap: wrap; padding-block: 4px; }
+  .block-bar strong, .block-duration { display: none; }
+  .block-tools { margin-left: 0; }
+  .block-zoom { margin-left: auto; }
   .block-detail { flex-wrap: wrap; gap: 2px 6px; padding-block: 4px; }
 }
 
