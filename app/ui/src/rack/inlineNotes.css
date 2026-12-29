@@ -1,12 +1,53 @@
-.channel-row:has(.notes-button) .channel-name {
-  width: 162px;
-}
-
-/* Six 8px gaps become seven 4px gaps, freeing 20px without moving the steps. */
+/* Keep the name and both actions in the space before the two knobs. */
 .rack-rows { --route-width: 28px; }
 .rack-rows[data-master] { --route-width: 56px; }
 .channel-row:has(.mixer-route) { gap: 4px; }
-.channel-row:has(.mixer-route) .channel-name { width: calc(182px - var(--route-width)); }
+.channel-row:has(.mixer-route) .channel-plate { width: calc(230px - var(--route-width)); }
+.channel-plate .instrument-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: min(24px, var(--cell));
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+.channel-plate .instrument-button svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+.channel-plate .instrument-button:has(span) {
+  width: auto;
+  padding-inline: 3px;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  color: var(--text);
+  white-space: nowrap;
+}
+.channel-plate .notes-button[aria-expanded="true"] {
+  background: var(--well);
+  border-color: var(--select);
+  color: var(--select);
+}
+.channel-plate :focus-visible { outline-offset: -2px; }
+@media (hover: hover) {
+  .channel-plate .instrument-button:hover {
+    background: var(--well);
+    border-color: var(--ink);
+    color: var(--text);
+  }
+}
 .mixer-route {
   width: var(--route-width);
   height: min(24px, var(--cell));
@@ -185,14 +226,14 @@
   visibility: hidden;
 }
 
-.channel-row[data-short] > :is(.knob, .solo, .instrument-button),
+.channel-row[data-short] :is(.knob, .solo, .instrument-button),
 .channel-row[data-short="hair"] > .mute-led {
   display: none;
 }
 
 .channel-row[data-short="thin"] .mute-led { height: 17px; }
 
-.channel-row[data-short] .channel-name {
+.channel-row[data-short] .channel-plate {
   flex: 1;
   min-width: 0;
   font-size: 11px;
@@ -307,7 +348,29 @@
 
 @media (max-width: 720px) {
   .rack[data-density] .rack-head h2 { display: none; }
-  .channel-row:has(.notes-button) .channel-name { width: 100px; }
-  .channel-row:has(.mixer-route) .channel-name { width: calc(120px - var(--route-width)); padding-inline: 8px 4px; }
-  .channel-row .channel-sample { display: none; }
+  .channel-plate { width: 156px; gap: 0; padding-right: 1px; }
+  .channel-row:has(.mixer-route) .channel-plate { width: calc(168px - var(--route-width)); }
+  .channel-name { padding-inline: 6px 0; font-size: 11px; }
+  .channel-row .channel-sample:not(.channel-missing) { display: none; }
+  /* At 112 px the Master column leaves room for either line, but not both side by side. */
+  .channel-row:not([data-short]) .channel-name:has(.channel-missing) {
+    flex-direction: column;
+    height: var(--cell);
+    align-items: flex-start;
+    justify-content: center;
+    gap: 0;
+    font-size: 11px;
+    line-height: 15px;
+  }
+  .channel-title { max-width: 100%; }
+  .channel-missing { font-size: 10px; line-height: 14px; }
+  .rack[data-density="slim"] .channel-row:not(.selected) .channel-name:has(.channel-missing) {
+    flex-direction: row;
+    align-items: center;
+    gap: 3px;
+  }
+  .rack[data-density="slim"] .channel-row:not(.selected) .channel-missing span { display: none; }
+  .rack[data-density="slim"] .channel-row:not(.selected) .channel-missing svg { display: block; }
+  .channel-plate .notes-button:has(span) { width: 38px; padding: 0; white-space: normal; font-size: 10px; }
+  .channel-plate .notes-button:has(span) svg { display: none; }
 }

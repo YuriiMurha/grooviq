@@ -15,6 +15,7 @@ import { pickSounds } from "./audioFiles";
 import { ChannelRow } from "./ChannelRow";
 import { useFileDrop } from "./fileDrop";
 import { EDGE, rackColumns, rackRows } from "./rackLayout";
+import { emptySynth } from "./rollPreview";
 import { PianoRoll } from "../roll/PianoRoll";
 import { EditorResize } from "../layout/EditorResize";
 import { InlineInstrument } from "./InlineInstrument";
@@ -276,6 +277,7 @@ export function ChannelRack({ latest, resizeRef, sampleRate, playMode, songReade
                 after={layout.open?.row === index ? layout.open.height : 0}
                 key={ch.id}
                 channel={ch}
+                emptySynth={emptySynth(ch, pattern.cells)}
                 onMix={(change) => apply({ kind: "changeChannelMix", channel: ch.id, change })}
                 onError={onError}
                 selected={ch.id === selected}
