@@ -10,75 +10,65 @@
 /* Leave the system range and focus indicator available in forced colours. */
 @media (forced-colors: none) {
   .kit-slider {
-    --rail: var(--faint);
-    --fill: var(--ink-3);
-    --thumb: 12px;
-    --thumb-height: var(--thumb);
-    --face: var(--text);
-    --edge: var(--well);
-    --radius: 50%;
-    --shadow: none;
-    --track-height: 4px;
-    --end: clamp(0%, var(--progress) * 100%, 100%);
-    --track: linear-gradient(to right, var(--fill) var(--end), var(--rail) var(--end));
-    --marks: none;
-    --texture: none;
-    --travel: calc(100% - var(--thumb));
+    --slider-rail: linear-gradient(var(--faint) 0 0);
+    --slider-rail-height: 2px;
+    --slider-fill: var(--ink-3);
+    --slider-thumb: 12px;
+    --slider-thumb-height: var(--slider-thumb);
+    --slider-face: var(--text);
+    --slider-edge: var(--well);
+    --slider-radius: 50%;
+    --slider-shadow: none;
+    --slider-track-height: 4px;
+    --slider-end: clamp(0%, var(--slider-progress) * 100%, 100%);
+    --slider-track: linear-gradient(to right, var(--slider-fill) var(--slider-end), transparent var(--slider-end));
+    --slider-marks: none;
+    --slider-travel: calc(100% - var(--slider-thumb));
     appearance: none;
     padding: 0;
     border: 0;
     background:
-      var(--track) center / var(--travel) var(--track-height) no-repeat,
-      var(--texture) center / var(--travel) 2px no-repeat,
-      var(--marks) center bottom 1px / var(--travel) 3px no-repeat;
+      var(--slider-track) center / var(--slider-travel) var(--slider-track-height) no-repeat,
+      var(--slider-rail) center / var(--slider-travel) var(--slider-rail-height) no-repeat,
+      var(--slider-marks) center bottom 1px / var(--slider-travel) 3px no-repeat;
   }
 
   :root[data-theme="riso"] .kit-slider {
-    --track-height: 6px;
-    --rail: transparent;
-    --texture: repeating-linear-gradient(to right, var(--ink-2) 0 2px, transparent 2px 4px);
-    --face: radial-gradient(circle, var(--well) 0 2px, var(--paper) 2.5px);
-    --shadow: 2px 2px 0 var(--accent);
+    --slider-track-height: 6px;
+    --slider-rail: repeating-linear-gradient(to right, var(--ink-2) 0 2px, transparent 2px 4px);
+    --slider-face: radial-gradient(circle, var(--well) 0 2px, var(--paper) 2.5px);
+    --slider-shadow: 2px 2px 0 var(--accent);
   }
 
   :root[data-theme="slate-system"] .kit-slider {
-    --fill: var(--select);
-    --track-height: 3px;
-    --thumb-height: 15px;
-    --radius: 2px;
-    --face: linear-gradient(to right, var(--text) 40%, var(--panel) 40% 60%, var(--text) 60%);
-    --marks: repeating-linear-gradient(to right, var(--faint) 0 1px, transparent 1px calc(10% - 0.1px));
+    --slider-fill: var(--select);
+    --slider-track-height: 3px;
+    --slider-rail-height: 1px;
+    --slider-thumb-height: 15px;
+    --slider-radius: 2px;
+    --slider-face: linear-gradient(to right, var(--text) 40%, var(--panel) 40% 60%, var(--text) 60%);
+    --slider-marks: repeating-linear-gradient(to right, var(--faint) 0 1px, transparent 1px calc(10% - 0.1px));
   }
 
   .kit-slider::-webkit-slider-thumb {
     appearance: none;
-    width: var(--thumb);
-    height: var(--thumb-height);
-    border: 1px solid var(--edge);
-    border-radius: var(--radius);
-    background: var(--face);
-    box-shadow: var(--shadow);
+    width: var(--slider-thumb);
+    height: var(--slider-thumb-height);
+    border: 1px solid var(--slider-edge);
+    border-radius: var(--slider-radius);
+    background: var(--slider-face);
+    box-shadow: var(--slider-shadow);
   }
 
-  .kit-slider::-moz-range-thumb {
-    box-sizing: border-box;
-    width: var(--thumb);
-    height: var(--thumb-height);
-    border: 1px solid var(--edge);
-    border-radius: var(--radius);
-    background: var(--face);
-    box-shadow: var(--shadow);
-  }
-
-  .kit-slider:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; border-radius: 3px; }
+  :root .kit-slider:focus-visible { outline: 2px solid var(--select); outline-offset: 1px; border-radius: 3px; }
 
   :root[data-theme] .kit-slider:disabled {
-    --face: var(--panel);
-    --edge: var(--faint);
-    --shadow: none;
-    --track: repeating-linear-gradient(to right, var(--faint) 0 4px, transparent 4px 7px);
-    --track-height: 2px;
-    --texture: none;
-    --marks: none;
+    --slider-face: var(--panel);
+    --slider-edge: var(--faint);
+    --slider-shadow: none;
+    --slider-track: repeating-linear-gradient(to right, var(--faint) 0 4px, transparent 4px 7px);
+    --slider-track-height: 2px;
+    --slider-rail: none;
+    --slider-marks: none;
   }
 }

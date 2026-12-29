@@ -12,5 +12,5 @@ type Props = Omit<ComponentPropsWithRef<"input">, "type" | "min" | "max" | "valu
 export function Slider({ min, max, value, style, className = "", ...props }: Props) {
   const progress = max > min ? (value - min) / (max - min) : 0;
   return <input {...props} type="range" min={min} max={max} value={value}
-    className={`kit-slider ${className}`} style={{ ...style, "--progress": progress } as CSSProperties} />;
+    className={`kit-slider ${className}`} style={{ ...style, "--slider-progress": progress } as CSSProperties} />;
 }

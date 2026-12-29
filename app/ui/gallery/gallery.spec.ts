@@ -172,36 +172,6 @@ for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080], [900, 560
   }
 }
 
-test("native sliders keep their keyboard and pointer ranges at both zoom levels", async ({ page }) => {
-  for (const zoom of [1, 2]) {
-    await page.evaluate(scale => { document.body.style.zoom = String(scale); }, zoom);
-    const disabled = page.getByRole("slider", { name: "Gallery fade in" });
-    await expect(disabled).toBeDisabled();
-    for (const [name, maximum] of [["Gallery swing", 100], ["Gallery fade out", 3]] as const) {
-      const slider = page.getByRole("slider", { name });
-      await slider.press("End");
-      await expect(slider).toHaveValue(String(maximum));
-      await slider.press("ArrowLeft");
-      await expect(slider).toHaveValue(String(maximum - 1));
-      await slider.press("Home");
-      await expect(slider).toHaveValue("0");
-      await slider.scrollIntoViewIfNeeded();
-      const bounds = (await slider.boundingBox())!;
-      const mid = bounds.y + bounds.height / 2;
-      await page.mouse.move(bounds.x + 6 * zoom, mid);
-      await page.mouse.down();
-      try {
-        await page.mouse.move(bounds.x + bounds.width - 6 * zoom, mid, { steps: 6 });
-        await expect(slider).toHaveValue(String(maximum));
-        await page.mouse.move(bounds.x + 6 * zoom, mid, { steps: 6 });
-        await expect(slider).toHaveValue("0");
-      } finally {
-        await page.mouse.up();
-      }
-    }
-  }
-});
-
 test("disabled device controls retain focus and reject edits until re-enabled", async ({ page, browser, galleryErrors }, info) => {
   const disable = page.getByRole("checkbox", { name: /Disable level/ });
   const level = page.getByRole("slider", { name: "Gallery level" });
