@@ -195,8 +195,8 @@ fn music_groups_equal_intervals_and_crossfades_speed_changes() {
     p.destination = vec![0, 24000, 60000];
     p.cents.push(0);
     let split = render(&l, &r, 48000, &p).unwrap();
-    assert_eq!(split.left(), whole.left());
-    assert_eq!(split.right(), whole.right());
+    assert!(split.left() == whole.left());
+    assert!(split.right() == whole.right());
     p.destination[1] = 17003;
     p.cents[1] = 700;
     p.trim = 19200..48000;
@@ -272,4 +272,82 @@ fn anchored_attacks_and_linked_level() {
         );
         assert!(worst <= 48 && change.abs() <= 0.5);
     }
+}
+
+#[test]
+fn tiny_and_silent_audio_remain_finite_and_exact() {
+    for mode in [WarpMode::Tape, WarpMode::Music, WarpMode::Drums] {
+        let single = render(&[0.2], &[-0.4], 48000, &plan(1, 1, mode)).unwrap();
+        assert_eq!(single.frames(), 1);
+        assert!(single.left()[0].is_finite() && single.right()[0].is_finite());
+        let silence = render(&[0.; 2048], &[0.; 2048], 32000, &plan(2048, 4096, mode)).unwrap();
+        assert_eq!(silence.frames(), 4096);
+        assert!(
+            silence
+                .left()
+                .iter()
+                .chain(silence.right())
+                .all(|&s| s == 0.)
+        );
+    }
+}
+
+#[test]
+fn repitched_drum_attack_is_audible_with_peak_headroom() {
+    let source: Vec<_> = tone(12000, 48000, 440.)
+        .into_iter()
+        .map(|s| s * 4.)
+        .collect();
+    let mut p = plan(12000, 15000, WarpMode::Drums);
+    p.cents[0] = 1200;
+    let a = render(&source, &source, 48000, &p).unwrap();
+    let peak = a
+        .left()
+        .iter()
+        .chain(a.right())
+        .fold(0f32, |peak, s| peak.max(s.abs()));
+    assert!((0.707..=0.707946).contains(&peak));
+    assert!((frequency(&a.left()[100..1900], 48000) - 880.).abs() < 0.1);
+    assert_eq!(a.frames(), 15000);
+}
+
+#[test]
+fn prepared_pcm_matches_fixed_stereo_digests() {
+    use sha2::{Digest, Sha256};
+    let left = tone(18000, 48000, 233.);
+    let right = tone(18000, 48000, 349.);
+    let mut actual = Vec::new();
+    for mode in [WarpMode::Tape, WarpMode::Music, WarpMode::Drums] {
+        let mut p = plan(18000, 20000, mode);
+        p.source = vec![0, 7001, 18000];
+        p.destination = vec![0, 9051, 20000];
+        p.cents = vec![300, -200];
+        p.hits = vec![7001];
+        let a = render(&left, &right, 48000, &p).unwrap();
+        let mut hash = Sha256::new();
+        for (l, r) in a.left().iter().zip(a.right()) {
+            hash.update(l.to_le_bytes());
+            hash.update(r.to_le_bytes());
+        }
+        let digest = format!("{:x}", hash.finalize());
+        eprintln!("{mode:?} {} {digest}", a.frames());
+        actual.push((a.frames(), digest));
+    }
+    assert_eq!(
+        actual,
+        vec![
+            (
+                19901,
+                "d52d4a5f83bb7f81c764dae01212a1b443edfccd25a4d90887197a1a3fcca5e9".into()
+            ),
+            (
+                20000,
+                "ab08616c11b949cef564592ff78d2c982317881ed5302236328a8e4e4762ea99".into()
+            ),
+            (
+                20000,
+                "c0fed2f4ed6a7f68dd01c62e9b5b03000ca41101910fdc5aa7ca535b85a1a50d".into()
+            )
+        ]
+    );
 }

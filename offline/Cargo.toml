@@ -14,3 +14,7 @@ timestretch = { path = "vendor/timestretch" }
 [dev-dependencies]
 rustfft = { path = "vendor/timestretch/rustfft" }
 sha2 = "0.10"
+
+[[bench]]
+name = "warp"
+harness = false
