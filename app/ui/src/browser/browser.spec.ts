@@ -38,6 +38,7 @@ test("walk a silent library, place the chosen sound and recover from unavailable
     await expect(list).toBeFocused();
     await expect(card).toContainText("Clap 00672");
     await expect(page.getByRole("button", { name: "Add to rack" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Stop preview" })).toBeVisible();
     await page.getByRole("button", { name: "New pack 1" }).press("Enter");
     await page.getByRole("menuitem", { name: "Remove from library" }).click();
     await expect(page.getByRole("button", { name: "Add folder" })).toBeFocused();

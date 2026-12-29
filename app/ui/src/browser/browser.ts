@@ -130,7 +130,10 @@ export class BrowserModel {
   count = 0;
   active = -1;
   selected?: Sound;
-  playing = false;
+  // The host can keep playing decoded bytes after the file leaves the list.
+  private voice?: Sound;
+  get playing() { return !!this.voice; }
+  get card() { return this.selected ?? this.voice; }
   placing = false;
   notice = "";
   private message = "";
@@ -146,7 +149,7 @@ export class BrowserModel {
 
   get selectedFolder() { return this.folders.find(f => f.id === this.selected?.root); }
   get unavailable() {
-    return this.selectedFolder?.status === "missing" || this.selectedFolder?.revision !== this.selected?.revision;
+    return !this.selected || this.selectedFolder?.status === "missing" || this.selectedFolder?.revision !== this.selected?.revision;
   }
 
   get selectedDetail() {
@@ -205,17 +208,18 @@ export class BrowserModel {
       const current = this.folder;
       this.folders = folders;
       this.notice = notice ?? "";
+      const voice = this.voice;
+      if (voice && !folders.some(f => f.id === voice.root)) this.stop();
       const source = this.selectedFolder;
       if (this.selected && !source) this.clearSelection();
       if (this.selected && source && this.unavailable) {
-        if (this.playing) this.stop();
         if (source.status === "missing") this.checking = undefined;
         else this.refreshSelection(this.selected, source.revision);
       }
       this.folder = folders.find(f => f.id === current?.id) ?? folders[0];
       if (current?.id !== this.folder?.id || current?.revision !== this.folder?.revision ||
           current?.status !== this.folder?.status && this.folder?.status === "missing") {
-        this.reset();
+        this.resetResults();
       } else {
         this.changed();
       }
@@ -223,6 +227,7 @@ export class BrowserModel {
     return () => {
       this.connected = false;
       unwatch();
+      this.stop();
       this.clearSelection();
       this.folder = undefined;
       this.generation++;
@@ -261,17 +266,25 @@ export class BrowserModel {
     const folder = this.folders.find(f => f.id === id);
     if (!folder || folder === this.folder) return;
     this.folder = folder;
-    this.reset();
+    this.stop();
+    this.resetResults();
   }
 
   filter(text: string, category = this.category) {
     this.text = limitQuery(text);
     this.category = category;
-    this.reset();
+    this.stop();
+    this.resetResults();
   }
 
-  private reset() {
-    this.stop();
+  private cancelMove() {
+    clearTimeout(this.repeatTimer);
+    this.repeatTimer = undefined;
+    this.pendingPlay = -1;
+  }
+
+  private resetResults() {
+    this.cancelMove();
     this.failedPage = undefined;
     this.generation++;
     this.active = -1;
@@ -393,7 +406,7 @@ export class BrowserModel {
     }
     this.details.retryOnline(sound);
     const ticket = ++this.ticket;
-    this.playing = true;
+    this.voice = sound;
     this.changed();
     void this.host.preview(reference(sound), ticket).then(
       () => this.finish(ticket),
@@ -403,7 +416,9 @@ export class BrowserModel {
 
   private finish(ticket: number, message: "gone" | "online" | "failed" | "" = "") {
     if (ticket !== this.ticket) return;
-    this.playing = false;
+    const voice = this.voice;
+    this.voice = undefined;
+    if (!voice || !this.isSelected(voice)) return this.changed();
     if (message === "gone") return this.clearSelection();
     if (message === "online") this.online = this.selected;
     this.message = message === "online" ? cloudNotice :
@@ -412,18 +427,15 @@ export class BrowserModel {
   }
 
   stop() {
-    clearTimeout(this.repeatTimer);
-    this.repeatTimer = undefined;
-    this.pendingPlay = -1;
+    this.cancelMove();
     if (this.playing) {
       this.host.stop(this.ticket++);
-      this.playing = false;
+      this.voice = undefined;
       this.changed();
     }
   }
 
   clearSelection() {
-    this.stop();
     if (this.selected) this.host.waiting(null);
     this.checking = undefined;
     this.online = undefined;
@@ -441,7 +453,7 @@ export class BrowserModel {
       }
       return;
     }
-    this.stop();
+    this.cancelMove();
     const pick = this.pick;
     this.placing = true;
     this.message = "";

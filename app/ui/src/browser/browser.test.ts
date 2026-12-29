@@ -85,22 +85,89 @@ test("filtered paging follows the source cursor and only the last arrow previews
   expect(f.plays.map(p => p.sound.id)).toEqual(["3484", "39998"]);
 });
 
-test("a folder revision retires pages and playback, then refreshes the waiting reference", async () => {
+test("a rescan retires pages and refreshes the waiting reference without interrupting playback", async () => {
   const f = fixture();
   f.searches[0].reply.resolve({ hits: f.first, next: 128 });
   await Promise.resolve();
   f.model.move(0);
   f.update([{ ...f.folder, revision: 2 }]);
-  expect(f.stops).toEqual([f.plays[0].ticket]);
+  expect(f.stops).toEqual([]);
+  expect(f.model.playing).toBe(true);
   expect(f.model.row(0)).toBeUndefined();
   expect(f.model.unavailable).toBe(true);
   await Promise.resolve();
   expect(f.model.selected).toEqual({ ...f.row(0), revision: 2 });
   expect(f.waiting.at(-1)).toEqual(f.model.selected);
+  expect(f.model.canPlace).toBe(true);
+  expect(f.model.playing).toBe(true);
+  expect(f.plays).toHaveLength(1);
+  expect(f.stops).toEqual([]);
+  f.plays[0].reply.resolve();
+  await Promise.resolve();
+  expect(f.model.playing).toBe(false);
+  expect(f.model.selected?.revision).toBe(2);
   f.close();
   f.searches[1].reply.resolve({ hits: f.first, next: 128 });
   await Promise.resolve();
   expect(f.model.row(0)).toBeUndefined();
+});
+
+test("a removed file leaves the rack but keeps its Stop control until natural completion", async () => {
+  const f = fixture();
+  f.model.listen(f.row(1));
+  f.model.host.contains = async () => false;
+  f.update([{ ...f.folder, revision: 2 }]);
+  await Promise.resolve();
+  expect(f.model.selected).toBeUndefined();
+  expect(f.waiting.at(-1)).toBeNull();
+  expect(f.model.canPlace).toBe(false);
+  expect(f.model.card).toEqual(f.row(1));
+  expect(f.model.playing).toBe(true);
+  expect(f.stops).toEqual([]);
+  f.plays[0].reply.resolve();
+  await Promise.resolve();
+  expect(f.model.playing).toBe(false);
+  expect(f.model.card).toBeUndefined();
+  expect(f.stops).toEqual([]);
+});
+
+test("removing the folder stops even a voice whose file already left the list", async () => {
+  const f = fixture();
+  f.model.listen(f.row(1));
+  f.model.host.contains = async () => false;
+  f.update([{ ...f.folder, revision: 2 }]);
+  await Promise.resolve();
+  f.update([]);
+  expect(f.stops).toEqual([f.plays[0].ticket]);
+  expect(f.model.playing).toBe(false);
+  expect(f.model.card).toBeUndefined();
+});
+
+test("an unplugged drive keeps playing until its folder is removed", () => {
+  const f = fixture();
+  f.model.listen(f.row(1));
+  f.update([{ ...f.folder, status: "missing" }]);
+  expect(f.model.playing).toBe(true);
+  expect(f.model.canPlace).toBe(false);
+  expect(f.stops).toEqual([]);
+  f.update([]);
+  expect(f.stops).toEqual([f.plays[0].ticket]);
+  expect(f.waiting.at(-1)).toBeNull();
+});
+
+test("placing clears the waiting sound but leaves the playing ticket available to Stop", async () => {
+  const f = fixture();
+  f.model.listen(f.row(1));
+  const placed = f.model.place();
+  f.place.resolve();
+  await placed;
+  expect(f.waiting.at(-1)).toBeNull();
+  expect(f.model.card).toEqual(f.row(1));
+  expect(f.model.canPlace).toBe(false);
+  expect(f.stops).toEqual([]);
+  f.model.stop();
+  expect(f.stops).toEqual([f.plays[0].ticket]);
+  expect(f.model.card).toBeUndefined();
 });
 
 test("one Enter at a time and an older placement cannot clear a later pick", async () => {
@@ -230,6 +297,7 @@ test("search, category, folder and offline changes preserve the pick until confi
   f.update([f.folder, other]);
   f.model.listen(f.row(0));
   f.model.filter("other");
+  expect(f.stops).toEqual([f.plays[0].ticket]);
   f.model.filter("", "Bass");
   f.model.selectFolder(other.id);
   f.update([{ ...f.folder, status: "missing" }, other]);
@@ -508,7 +576,7 @@ test("search Enter always returns to the first result from a later active row", 
   expect(f.model.enterAdds).toBe(false);
 });
 
-test("losing the card's drive stops its ticket even while browsing another folder", () => {
+test("switching folders stops the voice but losing the drive during a replay does not", () => {
   const f = fixture();
   const other = { ...f.folder, id: 9 };
   f.update([f.folder, other]);
@@ -517,9 +585,12 @@ test("losing the card's drive stops its ticket even while browsing another folde
   f.model.listen(f.model.selected!);
   expect(f.model.playing).toBe(true);
   f.update([{ ...f.folder, status: "missing" }, other]);
+  expect(f.stops).toEqual([f.plays[0].ticket]);
+  expect(f.model.playing).toBe(true);
+  expect(f.model.selected).toEqual(f.row(0));
+  f.update([other]);
   expect(f.stops).toEqual(f.plays.map(p => p.ticket));
   expect(f.model.playing).toBe(false);
-  expect(f.model.selected).toEqual(f.row(0));
 });
 
 test("a failed membership check leaves the waiting sound intact", async () => {

@@ -142,12 +142,12 @@ function Preview({ model, sound }: { model: BrowserModel; sound: Sound }) {
     <section className="sb-preview" aria-label="Preview">
       <div className="sb-controls">
         <button type="button" className="sb-icon sb-listen" aria-label={action} title={action}
-          disabled={!model.playing && unavailable} onClick={() => model.listen(sound)}>
+          disabled={!model.playing && unavailable} onClick={() => model.playing ? model.stop() : model.listen(sound)}>
           <Glyph name={model.playing ? "square" : "play"} />
         </button>
         <div className="sb-caption">
           <strong dir="auto" title={name}>{name}</strong>
-          <span dir="auto" title={sound.folder}>{sound.folder || model.selectedFolder?.name}</span>
+          <span dir="auto" title={sound.folder}>{sound.folder || model.folders.find(f => f.id === sound.root)?.name}</span>
         </div>
         <button type="button" className="sb-icon sb-add" title={model.enterAdds ? "Add to rack · Enter" : "Add to rack"}
           aria-label="Add to rack" disabled={!model.canPlace} onClick={() => void model.place()}>
@@ -337,7 +337,7 @@ export function SoundBrowser({ host, narrow, density = "compact" }: {
               </> : <span>{folder.status === "missing" ? "Waiting for drive" : "No audio files here"}</span>}
             </div>}
           </div>
-          {model.selected && <Preview model={model} sound={model.selected} />}
+          {model.card && <Preview model={model} sound={model.card} />}
         </> : <div className="sb-empty">
           <Glyph name="folder-open" />
           <p>Browse your own sounds</p>
