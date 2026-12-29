@@ -88,7 +88,6 @@ export function Knob({ label, value, min, max, step, defaultValue, format, hint,
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || isProjectReplacing()) return;
     keys.finish();
-    e.currentTarget.focus({ preventScroll: true });
     drag.current = { y: e.clientY, start: shown, moved: false };
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
