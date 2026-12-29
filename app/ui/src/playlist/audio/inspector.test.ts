@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AudioContent } from "../../api/arrangement";
-import { audioInspectorEdit, audioInspectorInfo, formatFade, sliderDraftAt, type SliderDraft } from "./inspector";
+import { advanceSliderStamp, audioInspectorEdit, audioInspectorInfo, formatFade, sliderDraftAt, type SliderDraft } from "./inspector";
 
 const content: AudioContent = {
   type: "audio", asset: 4, sourceStart: 22050, sourceEnd: 66150,
@@ -10,6 +10,15 @@ const clip = { id: 5, startTick: 960, content };
 const asset = { sourceRate: 44100, sourceFrames: 88200, originalTempo: 99.5, originalKey: { root: 1, scale: "minor" } };
 
 describe("audio inspector edits", () => {
+  it("carries a later adjustment only over its own accepted revision", () => {
+    const sent = { generation: 1, revision: 3 };
+    const accepted = { ...sent, revision: 4 };
+    expect(advanceSliderStamp(sent, sent, accepted)).toEqual(accepted);
+    expect(advanceSliderStamp(sent, sent, { ...accepted, generation: 2 })).toBe(sent);
+    expect(advanceSliderStamp(sent, accepted, { ...accepted, revision: 5 })).toBe(sent);
+    expect(advanceSliderStamp(accepted, accepted, sent)).toBe(accepted);
+  });
+
   it("only carries a draft forward for the same slider and arrangement revision", () => {
     const stamp = { generation: 1, revision: 3 };
     const draft: SliderDraft = { field: "fadeIn", value: 10, stamp };
