@@ -569,7 +569,7 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
     eventName: "push", cwd, ref, sha, push: { ref, after: sha, before: ref === main ? base : "b".repeat(40),
       forced: ref === batch, created: false, deleted: false, ...override },
   });
-  const skip = { ...all, mac: "false" };
+  const skip = { ...all, mac: "false", skip_budgets: "true" };
   for (const path of ["engine/src/lib.rs", "dsp/src/fx.rs", "engine/tests/no_alloc.rs", "engine/tests/realtime/rt.rs"]) {
     write(path, "portable");
     const audio = commit(base, message([1]));
@@ -604,14 +604,20 @@ test("push selection uses the exact Git chain, not the previous batch ref or a p
   assert.deepEqual(await select("c".repeat(40)), all);
   const first = commit(base, "Train squash of #1");
   write(native, "portable change");
-  assert.deepEqual(await select(commit(first, message([1, 2]))), skip);
-  assert.deepEqual(await select(commit(base, "mixed squash"), main), skip);
+  const skipMacOnly = { ...all, mac: "false" };
+  assert.deepEqual(await select(commit(first, message([1, 2]))), skipMacOnly);
+  assert.deepEqual(await select(commit(base, "mixed squash"), main), skipMacOnly);
   for (const shared of ["app/ui/package.json", "app/ui/e2e/mockTauri.ts"]) {
     write(shared, "shared");
     assert.deepEqual(await select(commit(first, message([1, 2]))), all, shared);
     assert.deepEqual(await select(commit(base, "shared input"), main), all, shared);
     git("update-index", "--force-remove", shared);
   }
+  const portable = commit(base, "Train squash of #1");
+  write(native, "portable");
+  write(ui, "second");
+  assert.deepEqual(await select(commit(portable, message([1, 2]))), skipMacOnly);
+  write(native, "portable change");
   const reordered = message([1, 2]).replace("\nTrain-PR: 2", suspect + "\nTrain-PR: 2");
   assert.deepEqual(await select(commit(first, reordered)), all);
   assert.deepEqual(await select(commit(first, message([1, 1]))), all);

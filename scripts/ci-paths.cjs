@@ -204,12 +204,24 @@ function pushCanSkipMac(ref, head, before, cwd = process.cwd(), report = () => {
   }
 }
 
+// A portable Rust change can skip the Mac but still needs both Linux budgets.
+// Accumulate across every member, including changes reverted by a later member.
+function pushPolicy(ref, sha, base, cwd) {
+  let file, rust = false;
+  const skipMac = pushCanSkipMac(ref, sha, base, cwd, path => {
+    file = path;
+    if (path && classifyPath(path) === "rust") rust = true;
+  });
+  return { skipMac, skipBudgets: skipMac && !rust, file };
+}
+
 async function selectJobs({ eventName, ref, sha, push, cwd, pullRequest, repo, rest, paginate, read = gitReader() }) {
   const full = { ...ALL_JOBS, mac: "true" };
   if (eventName === "push" && push && push.after === sha && push.ref === ref && push.deleted === false &&
-      (ref === BATCH_REF || (ref === MAIN_REF && push.forced === false && push.created === false)) &&
-      pushCanSkipMac(ref, sha, ref === MAIN_REF ? push.before : null, cwd)) {
-    return { ...full, mac: "false" };
+      (ref === BATCH_REF || (ref === MAIN_REF && push.forced === false && push.created === false))) {
+    const policy = pushPolicy(ref, sha, ref === MAIN_REF ? push.before : null, cwd);
+    if (policy.skipBudgets) return { ...full, mac: "false", skip_budgets: "true" };
+    if (policy.skipMac) return { ...full, mac: "false" };
   }
   if (eventName !== "pull_request") return full;
   try {
@@ -234,8 +246,8 @@ module.exports = { classifyFiles, selectJobs, gitReader, UI_TESTED_SCRIPTS, push
 
 // The train pipes this file from its trusted main commit into Node in a no-checkout worktree.
 if (module.id === "[stdin]" && process.argv[1] === "-") {
-  const [, , ref, head, base] = process.argv;
-  let file;
-  const skip = SHA.test(base) && pushCanSkipMac(ref, head, base, process.cwd(), path => { file = path; });
-  console.log(skip ? "skip-mac" : "run-mac " + JSON.stringify(file || "unproven inputs"));
+  const [, , ref, head, base, mode] = process.argv;
+  const { skipMac, skipBudgets, file } = SHA.test(base) ? pushPolicy(ref, head, base, process.cwd()) : {};
+  if (mode === "budgets" && skipBudgets) console.log("skip-budgets");
+  else console.log(skipMac ? "skip-mac" : "run-mac " + JSON.stringify(file || "unproven inputs"));
 }

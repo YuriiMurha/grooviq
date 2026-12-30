@@ -146,6 +146,40 @@ test("every checkout can retry stalled Git transfers", () => {
   }
 });
 
+test("the train identifies Linux failures by the actual workflow step names", () => {
+  const { steps } = readWorkflow().jobs["dsp-wasm32"];
+  const names = JSON.parse(execFileSync("python3", ["-B", "-c",
+    "import json, merge_train as t; print(json.dumps([t.WASM_BUILD, t.BUDGET_RUNNER, *t.BUDGETS]))",
+  ], { cwd: __dirname, encoding: "utf8", timeout: 5000 }));
+  const commands = ["cargo build ", "node --test scripts/notes-edit-budget.test.mjs",
+    "node scripts/notes-edit-budget.mjs", "node scripts/export-budget.mjs"];
+  assert.deepEqual(names, commands.map(command => {
+    const matches = steps.filter(step => step.run?.startsWith(command));
+    assert.equal(matches.length, 1, command);
+    return matches[0].name ?? `Run ${matches[0].run}`;
+  }));
+});
+
+test("Linux runs both release checks unless selection proves an exemption", () => {
+  const { jobs } = readWorkflow();
+  const linux = jobs["dsp-wasm32"];
+  for (const [result, wasm, skip, expected] of [
+    ["success", "true", undefined, true], ["success", "true", "true", false],
+    ["success", "false", undefined, false], ["failure", "false", "true", true],
+    ["success", undefined, "unknown", true],
+  ]) {
+    const changes = { result, outputs: { wasm, skip_budgets: skip } };
+    const context = { needs: { changes }, cancelled: () => false };
+    const run = evaluate(linux.if, context, true);
+    for (const file of ["notes-edit-budget", "export-budget"]) {
+      const active = linux.steps.filter(step => step.run === `node scripts/${file}.mjs` &&
+        run && (!step.if || evaluate(step.if, context)));
+      assert.equal(active.length, Number(expected), file);
+      if (expected) assert.ok(!active[0]["continue-on-error"]);
+    }
+  }
+});
+
 test("Windows batch evidence covers exactly the successful native body", () => {
   const { steps } = readWorkflow().jobs["rust-windows"];
   const context = {

@@ -41,6 +41,7 @@ jobs:
       rust: ${{ steps.select.outputs.rust }}
       mac: ${{ steps.select.outputs.mac }}
       wasm: ${{ steps.select.outputs.wasm }}
+      skip_budgets: ${{ steps.select.outputs.skip_budgets }}
       e2e: ${{ steps.select.outputs.e2e }}
     steps:
       - uses: actions/checkout@v5
@@ -259,8 +260,7 @@ jobs:
     env: *rust_env
     steps: *rust_steps
 
-  # The DSP crate is meant to also run in a browser; this keeps it compiling for the web.
-  # Not a required check: it only has to stay green, and the `rust` jobs gate merging.
+  # The train verifies this job and both release budgets independently before squash.
   dsp-wasm32:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.wasm != 'false') }}
@@ -272,8 +272,26 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: release-budgets
+          save-if: ${{ github.ref == 'refs/heads/main' && needs.changes.outputs.skip_budgets != 'true' }}
       - run: cargo build -p grooviq-dsp --target wasm32-unknown-unknown
+      - name: Install ALSA headers
+        if: &linux_budgets ${{ needs.changes.result != 'success' || needs.changes.outputs.skip_budgets != 'true' }}
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libasound2-dev
+      - uses: actions/setup-node@v5
+        if: *linux_budgets
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Note-edit budget runner tests
+        if: *linux_budgets
+        run: node --test scripts/notes-edit-budget.test.mjs
+      - name: Optimized 10,000-note edit budget
+        if: *linux_budgets
+        run: node scripts/notes-edit-budget.mjs
+      - name: Optimized 8-second export budget
+        if: *linux_budgets
+        run: node scripts/export-budget.mjs
 
   ui:
     needs: changes
