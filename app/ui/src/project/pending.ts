@@ -44,9 +44,13 @@ export class ProjectCommandQueue {
   private tail: Promise<unknown> = Promise.resolve();
   private failed = 0;
   private acknowledged = 0;
+  private mutations = 0;
+  hasMutations = () => this.mutations > 0;
   enqueue<T>(command: () => Promise<T>, mutation = true): Promise<T> {
     const result = this.tail.then(command);
-    this.tail = result.then(() => undefined, () => { if (mutation) this.failed += 1; });
+    const done = () => { if (mutation && --this.mutations === 0) notifyInput(); };
+    this.tail = result.then(done, () => { if (mutation) this.failed += 1; done(); });
+    if (mutation && ++this.mutations === 1) notifyInput();
     return result;
   }
   async flush(): Promise<boolean> {

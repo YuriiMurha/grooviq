@@ -238,6 +238,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     /** Backups of overwritten project files, by project path. */
     backups: new Map<string, number>(),
     exitCount: 0,
+    pendingInput: false,
     export: null as null | { cancel: boolean },
     /** `held`: a position the test pinned the clock at (`hold`), or null to run in real time. */
     transport: { playing: false, startMs: 0, startTicks: 0, held: null as number | null },
@@ -1101,6 +1102,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     s.previewPresses.clear();
     midiDiscardKeys();
     s.generation += 1;
+    s.pendingInput = false;
     trimIdentities.clear(); trimUndo = []; trimRedo = []; arrangementUndo = []; arrangementRedo = []; arrangementRevision = 0; playlistChangedAt = 0; historySteppedAt = 0; workspaceRefusal = null;
     editUndo = []; editRedo = []; s.liveTempo = null; s.liveParams.clear();
     s.project = normalise(clone(p));
@@ -3002,6 +3004,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       s.recovery = null;
       return null;
     },
+    app_pending_input: (a) => {
+      if (a.generation === s.generation) s.pendingInput = a.pending === true;
+      return null;
+    },
     app_exit: () => {
       s.exitCount += 1;
       return null;
@@ -3467,10 +3473,9 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     unconfirmNextSave: () => { unconfirmNextSave = true; },
     /** Answers for the next open/save dialogs, in order (`null`: the person cancels). */
     queueDialog: (...answers: unknown[]) => s.dialogs.push(...answers),
-    /** What the shell does on a window close or Cmd+Q: ask the UI while there are unsaved
-     * changes, else end. Returns whether it asked. */
+    /** Window close and Cmd+Q ask the UI about unsaved changes or pending input. */
     requestClose: () => {
-      if (dirty()) {
+      if (dirty() || s.pendingInput) {
         emitEvent("close-requested", null);
         return true;
       }

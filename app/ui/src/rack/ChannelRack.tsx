@@ -10,6 +10,7 @@ import { channelAdd, channelDuplicate, errorText, projectView, type ChannelView,
 import { useSelection } from "../layout/selection";
 import type { SongReader } from "../transport/songPlayhead";
 import type { LiveFrame } from "../live/decode";
+import { registerProjectDraft } from "../project/pending";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { useProject, type ProjectStamp } from "../project/context";
 import { AddChannelMenu } from "./AddChannelMenu";
@@ -362,21 +363,28 @@ function PatternLength({ steps, onCommit }: { steps: number; onCommit: (steps: n
   const origin = useRef<PatternStamp | null>(null);
   const capture = (): PatternStamp => ({ generation: view?.generation ?? 0, patternId: view?.pattern.id ?? 0, revision: view?.notesRevision ?? 1 });
   const [draft, setDraft] = useState<string | null>(null);
-  // Set when Enter already committed: the blur that follows must not commit again.
-  const committed = useRef(false);
-  const commit = (text: string) => {
-    setDraft(null);
-    const n = Math.round(Number(text.trim()));
-    if (text.trim() === "" || !Number.isFinite(n)) return;
+  const typed = useRef<string | null>(null);
+  const update = (text: string | null) => { typed.current = text; setDraft(text); };
+  const changed = () => {
+    const text = typed.current?.trim();
+    if (!text) return null;
+    const n = Math.round(Number(text));
+    if (!Number.isFinite(n)) return null;
     const next = Math.min(STEPS_MAX, Math.max(STEPS_MIN, n));
-    if (next !== steps && origin.current) onCommit(next, origin.current);
+    return next === steps ? null : next;
   };
+  const commit = () => {
+    if (typed.current === null) return;
+    const next = changed();
+    update(null);
+    if (next !== null && origin.current) onCommit(next, origin.current);
+  };
+  useLayoutEffect(() => registerProjectDraft(commit, () => changed() !== null));
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
-      commit(e.currentTarget.value);
-      committed.current = true;
+      commit();
       e.currentTarget.blur();
-    } else if (e.key === "Escape") setDraft(null);
+    } else if (e.key === "Escape") update(null);
   };
   return (
     <label className="meta-chip pattern-length" data-hint={`How many steps the pattern has, ${STEPS_MIN} to ${STEPS_MAX}. A step is a sixteenth.`}>
@@ -387,12 +395,9 @@ function PatternLength({ steps, onCommit }: { steps: number; onCommit: (steps: n
         aria-label="Pattern length"
         value={draft ?? String(steps)}
         onFocus={() => { origin.current = capture(); }}
-        onChange={(e) => { origin.current ??= capture(); setDraft(e.target.value); }}
+        onChange={(e) => { origin.current ??= capture(); update(e.target.value); }}
         onKeyDown={onKeyDown}
-        onBlur={(e) => {
-          if (committed.current) committed.current = false;
-          else if (draft !== null) commit(e.currentTarget.value);
-        }}
+        onBlur={commit}
       />
       <span>steps</span>
     </label>

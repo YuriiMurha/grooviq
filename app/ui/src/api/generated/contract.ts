@@ -712,6 +712,7 @@ export type CommandMap = {
 
 export type DeferredCommands = {
   app_exit: "shell";
+  app_pending_input: "shell";
   arrangement_waveform: "binary";
   channel_waveform: "binary";
   edit_history_enabled: "shell";

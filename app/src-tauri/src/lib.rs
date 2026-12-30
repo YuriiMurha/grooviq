@@ -540,13 +540,17 @@ pub fn run() {
         }
     });
     let app = builder
-        .on_page_load(|webview, _| {
-            // Finish also catches a move from the outgoing page that was
-            // still waiting for the session lock when navigation began.
-            if webview.label() == "main"
-                && let Some(audio) = webview.try_state::<Audio>()
-            {
-                lock(&audio.session).cancel_live_previews();
+        // Tauri keeps only the last hook set here, so every page-load step belongs in this one.
+        .on_page_load(|webview, load| {
+            if let Some(audio) = webview.try_state::<Audio>() {
+                if matches!(load.event(), tauri::webview::PageLoadEvent::Started) {
+                    audio.exit.page_started(webview.label());
+                }
+                // Finish also catches a move from the outgoing page that was
+                // still waiting for the session lock when navigation began.
+                if webview.label() == "main" {
+                    lock(&audio.session).cancel_live_previews();
+                }
             }
         })
         .plugin(tauri_plugin_dialog::init())
@@ -667,6 +671,7 @@ pub fn run() {
             project_cmds::recovery_status,
             project_cmds::recovery_restore,
             project_cmds::recovery_discard,
+            project_cmds::app_pending_input,
             project_cmds::app_exit,
             patterns_cmds::pattern_list,
             patterns_cmds::pattern_edit,
