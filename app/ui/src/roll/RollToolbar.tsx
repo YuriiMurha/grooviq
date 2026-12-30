@@ -8,7 +8,6 @@ import { flushSync } from "react-dom";
 import { ListPicker } from "../layout/ListPicker";
 import { Knob } from "../devices/controls/Knob";
 import { FeelPopover } from "./FeelPopover";
-import { SharedTooltip } from "../kit/SharedTooltip";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AMOUNT_RANGES, type TransformAmount } from "./transformAmounts";
 import type { useTransformAmounts } from "./useTransformAmounts";
@@ -184,7 +183,6 @@ export function RollToolbar(p: Props) {
   const moreTitle = active.length ? "More note tools. Active: " + active.join(", ") : "More note tools";
   return (
     <div ref={root} className="roll-tools" role="toolbar" aria-label="Piano roll tools">
-      <SharedTooltip root={root} />
       {groups.map(({ id, controls }, i) => (
         <div key={id} className={id === "modes" ? "roll-group mode-tools" : "roll-group"}
           data-feel-overflow={(id === "feel" && i >= visible) || undefined}
