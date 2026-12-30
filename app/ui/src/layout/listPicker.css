@@ -49,7 +49,7 @@
   transform: rotate(45deg);
 }
 
-.list-picker-position { z-index: var(--z-overlay); }
+.list-picker-position { z-index: calc(var(--z-overlay) + 2); }
 
 .list-picker-popup {
   min-width: min(var(--anchor-width), 24rem, calc(100vw - 16px));

@@ -123,7 +123,8 @@ export function ListPicker({ label, options, value, placeholder, onCommit, disab
       </button>
       {description && <span id={reasonId} hidden>{description}</span>}
       {open && <AnchoredPanel trigger={trigger} anchor={trigger} container={layer} align={align ?? "start"}
-        className="list-picker-position" onDismiss={escape => act({ type: escape ? "dismiss" : "blur" })}>
+        className="list-picker-position" collisionAvoidance={{ align: "shift", fallbackAxisSide: "none" }}
+        onDismiss={escape => act({ type: escape ? "dismiss" : "blur" })}>
         <Base.Popup
           ref={focusList}
           initialFocus={false}
