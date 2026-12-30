@@ -96,7 +96,17 @@ mod tests {
 
     #[test]
     fn page_load_steps_share_one_builder_hook() {
-        assert_eq!(include_str!("lib.rs").matches(".on_page_load(").count(), 1);
+        let mut hooks = include_str!("lib.rs").split(".on_page_load(").skip(1);
+        let hook = hooks.next().expect("shared page-load hook");
+        assert!(hooks.next().is_none());
+        let body = hook.split_once("\n        })").unwrap().0;
+        for step in [
+            "exit.page_started(",
+            "cancel_live_previews(",
+            "sampler.page_load(",
+        ] {
+            assert!(body.contains(step), "missing page-load step {step}");
+        }
     }
 
     fn session(dirty: bool) -> Mutex<Session> {

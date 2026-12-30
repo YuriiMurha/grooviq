@@ -10,6 +10,7 @@ import type {
   Edit, ExportFormat, ExportRequest, HistoryEffect, HistoryHead, HistoryValue, InstrumentParam, IPC_LIMITS, LogEntry, LoopRegion, NewNote,
   Note, NotesAck, NotesEdit, OpenReport, OutputDto, PatternEdit, PatternReply, PatternsView,
   PatternStamp, PlacementDestination, PlacementFailure, PlacementRequest, PlayMode, ProjectView, RecoveryView, RefusalReason, TrimReply, TrimView,
+  SamplerRecipe, SamplerRequest, SamplerReply, SamplerResult, SamplerView,
 } from "../src/api/generated/contract";
 import type { EventArgs } from "../src/api/ipc";
 import type { MixerSnapshot } from "../src/api/mixer";
@@ -69,6 +70,7 @@ export interface MockChannel {
   mute: boolean;
   solo: boolean;
   sampler: Record<string, number>;
+  recipe?: SamplerRecipe;
   /** Sampler unless said otherwise. */
   kind?: "sampler" | "synth";
   synth?: Record<string, number>;
@@ -101,8 +103,32 @@ interface NoteChange {
   order?: number;
 }
 
+type SamplerWriteFixture = Omit<Extract<SamplerResult, { kind: "writePlanned" }>, "ticket" | "kind"> & {
+  channel: number; mode: "notes" | "steps"; notes: MockNote[]; channels?: MockChannel[];
+};
+
+type EditorFixture<K extends "recut" | "settings" | "trim"> = {
+  action: Extract<import("../src/api/sampler").SamplerAction, { kind: K }>;
+  recipe: SamplerRecipe;
+};
+
 export interface MockSeed {
   liveMixer?: boolean;
+  /** Exact native replies for one generated sound, scoped to its initial source. */
+  samplerEditor?: {
+    channel: number; frames: number;
+    analysis: {
+      filename: string; bpm: number; beats: number; unit: number;
+      result: Omit<Extract<SamplerResult, { kind: "analysed" }>, "ticket">;
+    };
+    cut: EditorFixture<"recut">; settings: EditorFixture<"settings">;
+    trims: Array<EditorFixture<"trim"> & {
+      affectedNotes: number; refusal: string | null; trim: Pick<TrimView, "start" | "end">;
+    }>;
+    peaks: { start: number; end: number; bins: number; pairs: [number, number][] };
+  };
+  /** Native write output for the initial project. The browser never derives timing. */
+  samplerWrite?: SamplerWriteFixture;
   /** Native platform whose file-drop coordinates the fixture emits. */
   platform?: "macos" | "windows" | "linux";
   audioLog?: LogEntry[];
@@ -379,6 +405,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const mediaHolds = new Map<string, MediaHold>();
   const mediaPublicationHolds = new Map<string, MediaHold>();
   const waveformHolds = new Map<number, MediaHold>();
+  const samplerHolds = new Map<string, MediaHold>();
   const holdMedia = <K,>(holds: Map<K, MediaHold>, key: K) => {
     if (holds.has(key)) throw new Error("Media is already held");
     let release: MediaHold["release"] = () => {};
@@ -444,8 +471,13 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     s.savedRevision = s.revision;
     s.autosavedAt = null;
   };
-  const samplerValues = (c: MockChannel) =>
-    c.kind === "synth" ? {} : Object.fromEntries(PARAMS.map(([id, , , def]) => [id, c.sampler[id] ?? def]));
+  const displayedTrim = (c: MockChannel) => c.recipe && c.frames
+    ? { start: Math.fround(c.recipe.start / c.frames), end: Math.fround(c.recipe.end / c.frames) }
+    : { start: c.sampler.start ?? 0, end: c.sampler.end ?? 1 };
+  const samplerValues = (c: MockChannel) => c.kind === "synth" ? {} : {
+    ...Object.fromEntries(PARAMS.map(([id, , , def]) => [id, c.sampler[id] ?? def])),
+    ...displayedTrim(c),
+  };
   const synthValues = (c: MockChannel) =>
     c.kind === "synth" ? Object.fromEntries(SYNTH_PARAMS.map(([id, , , def]) => [id, c.synth?.[id] ?? def])) : {};
   /** Global Constraints: a plain step is on a step, a step long, key 60, no slide. */
@@ -772,7 +804,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const identity = trimIdentities.get(channel) ?? {sample:0n,edit:0n};
     const stamp = `${s.generation}:${trimInstances.get(c)}:${identity.sample}:${identity.edit}`;
     const inverse = [...trimUndo].reverse().find((entry) => entry.channel === channel && entry.stamp === stamp);
-    return { stamp,start:c.sampler.start ?? 0,end:c.sampler.end ?? 1,
+    return { stamp, ...displayedTrim(c),
       frames:c.sample === null || missing(c) ? null : c.frames ?? Math.round(48000*sampleSeconds(c.sample)),
       undo:inverse?.stamp === stamp ? String(inverse.order) : null };
   };
@@ -2670,6 +2702,202 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       CommandMap[K]["reply"] | Promise<CommandMap[K]["reply"]>;
   } & Record<keyof DeferredCommands | `plugin:${string}`, RawHandler>;
 
+  // The browser exercises ownership and refusal. Native Session replay owns the DSP and note writer.
+  let samplerSerial = 0n;
+  let writePlan: { ticket: string; stamp: string; revision: string; fixture: SamplerWriteFixture } | null = null;
+  let analysis: { ticket: string; channel: number; source: string; timing: string; oneShot: boolean; started: boolean } | null = null;
+  let planned: { ticket: string; stamp: string; affectedNotes: number; recipe: SamplerRecipe | null } | null = null;
+  let audition: { channel: number; token: string; instance: string } | null = null;
+  const samplerSource = (stamp: string) => stamp.split(":").slice(0, 3).join(":");
+  const samplerTiming = () => JSON.stringify([s.project.bpm, s.project.timeSignature, s.project.key]);
+  const editor = seed.samplerEditor;
+  const editorSource = editor && samplerSource(trimView(editor.channel).stamp);
+  const playableKeys = (recipe: SamplerRecipe) => new Set(recipe.slices
+    .filter((slice, i) => slice.start < recipe.end && (recipe.slices[i + 1]?.start ?? recipe.end) > recipe.start)
+    .map(slice => slice.key));
+  const affectedNotes = (state: SamplerView, recipe: SamplerRecipe | null) => {
+    const before = state.recipe;
+    const modeChanged = (before?.mode.kind ?? "whole") !== (recipe?.mode.kind ?? "whole");
+    // Fixture trims keep the key assignment. Count only notes whose slice enters or leaves the trim.
+    const changedKeys = new Set<number>();
+    if (before?.mode.kind === "slices" && recipe?.mode.kind === "slices") {
+      const was = playableKeys(before);
+      const now = playableKeys(recipe);
+      for (const key of [...was, ...now]) if (was.has(key) !== now.has(key)) changedKeys.add(key);
+    }
+    if (!modeChanged && !changedKeys.size) return 0;
+    return allPatterns().reduce((n, p) => n + p.notes.filter(note =>
+      note.channel === state.channel && (modeChanged || changedKeys.has(note.key ?? 60))).length, 0);
+  };
+  const samplerView = (channel: number): SamplerView => {
+    const row = s.project.channels[channelIndex(channel)];
+    const trim = trimView(channel);
+    return { channel, trim, name: row.name, bpm: s.project.bpm, ...s.project.timeSignature, rate: trim.frames === null ? null : 48000,
+      pattern: s.project.pattern.id, revision: String(arrangementRevision), recipe: row.recipe ?? null, quarantined: false };
+  };
+  const samplerCommand = async (request: SamplerRequest): Promise<SamplerReply> => {
+    if (request.kind === "stop" || request.kind === "progress") {
+      const { token } = request;
+      if (audition?.token === token && request.kind === "stop") audition = null;
+      if (audition && (!s.project.channels.some(c => c.id === audition?.channel) ||
+        samplerSource(trimView(audition.channel).stamp) !== audition.instance)) audition = null;
+      return { state: null, result: { kind: "preview", token, position: audition?.token === token ? 0 : null } };
+    }
+    const channel = request.kind === "view" ? request.channel : request.target.channel;
+    const stale = "This sound has changed in the meantime. Nothing was applied. Try again.";
+    const refused = (message: string, state: SamplerView | null): SamplerReply => ({ state, result: { kind: "refused", message } });
+    if (request.kind === "view" && request.generation !== s.generation) return refused(stale, null);
+    if ((request.kind === "apply" || request.kind === "write") && request.decision === "discard") {
+      const { stamp } = request.target;
+      if (request.kind === "apply" && planned?.ticket === request.ticket && planned.stamp === stamp) planned = null;
+      if (request.kind === "write" && writePlan?.ticket === request.ticket && writePlan.stamp === stamp) writePlan = null;
+      let state = null;
+      try { state = samplerView(channel); } catch { /* The channel may be gone. */ }
+      return { state, result: { kind: "current" } };
+    }
+    let state: SamplerView;
+    try { state = samplerView(channel); } catch { return refused(stale, null); }
+    const done = (result: SamplerResult): SamplerReply => ({ state, result });
+    if (request.kind === "view") return done({ kind: "current" });
+    const { stamp } = request.target;
+    if (request.kind === "cancelAnalysis") {
+      if (analysis?.ticket === request.ticket && analysis.channel === channel) analysis = null;
+      return done({ kind: "current" });
+    }
+    if (stamp !== state.trim.stamp) return refused(stale, state);
+    const source = samplerSource(stamp);
+    const replay = editor?.channel === channel && editor.frames === state.trim.frames && editorSource === source ? editor : null;
+    const ticket = () => String(++samplerSerial);
+    switch (request.kind) {
+      case "prepareAnalysis":
+        analysis = { ticket: ticket(), channel, source, timing: samplerTiming(), oneShot: request.oneShot, started: false };
+        return done({ kind: "analysisReady", ticket: analysis.ticket });
+      case "analyse": {
+        const job = analysis;
+        if (!job || job.ticket !== request.ticket || job.channel !== channel || job.started ||
+            job.source !== source || job.timing !== samplerTiming()) return refused(stale, state);
+        if (!state.trim.frames) return refused("Relink this sample first.", state);
+        job.started = true;
+        const held = samplerHolds.get(request.ticket);
+        if (held) await held.promise;
+        try { state = samplerView(channel); } catch { return refused(stale, null); }
+        if (analysis !== job || job.source !== samplerSource(state.trim.stamp) || job.timing !== samplerTiming()) return refused(stale, state);
+        const native = replay?.analysis;
+        if (native && !job.oneShot && !s.project.key && native.bpm === state.bpm &&
+            native.beats === state.beats && native.unit === state.unit &&
+            native.filename === fileName(s.project.channels[channelIndex(channel)].sample ?? "")) {
+          return done({ ...clone(native.result), ticket: request.ticket });
+        }
+        return done({ kind: "analysed", ticket: request.ticket, suggestions: { hits: [], omitted: 0, tempo: null, key: null, shift: null } });
+      }
+      case "plan": {
+        const { action } = request;
+        const end = state.trim.frames;
+        planned = writePlan = null;
+        let recipe: SamplerRecipe | null;
+        if (action.kind === "original") {
+          recipe = null;
+        } else if (action.kind === "level") {
+          if (!end) return refused("Relink this sample first.", state);
+          const level = Math.fround(action.gain);
+          if (!(level > 0 && level <= 10000)) return refused("Check the sampler settings and One assignment.", state);
+          recipe = state.recipe ? { ...state.recipe, level } : {
+            mode: { kind: "whole" }, start: 0, end, fadeIn: 0, fadeOut: 0, tempo: null, key: null, level,
+            slices: [{ start: 0, trigger: 0, key: 60, settings: { slice: "0", gain: 1, cents: 0, muted: false, reverse: false, fadeOut: 0 } }],
+          };
+        } else if (replay && action.kind === "recut" && !state.recipe &&
+            JSON.stringify(action.starts) === JSON.stringify(replay.cut.action.starts)) {
+          recipe = clone(replay.cut.recipe);
+        } else if (replay && action.kind === "trim" && state.recipe &&
+            JSON.stringify({ ...state.recipe, start: 0, end }) === JSON.stringify(replay.cut.recipe)) {
+          const trim = replay.trims.find(t => t.action.start === action.start && t.action.end === action.end);
+          if (!trim) return refused("Use native sampler replay for this edit.", state);
+          recipe = clone(trim.recipe);
+        } else if (replay && action.kind === "settings" &&
+            JSON.stringify(state.recipe) === JSON.stringify(replay.cut.recipe) &&
+            action.values.length === replay.settings.action.values.length &&
+            replay.settings.action.values.every((setting, i) =>
+              Object.entries(setting).every(([key, value]) => action.values[i][key as keyof typeof setting] === value))) {
+          recipe = clone(replay.settings.recipe);
+        } else return refused("Use native sampler replay for this edit.", state);
+        planned = { ticket: ticket(), stamp, recipe, affectedNotes: affectedNotes(state, recipe) };
+        return done({ kind: "planned", ticket: planned.ticket, recipe, affectedNotes: planned.affectedNotes });
+      }
+      case "apply": {
+        if (planned?.ticket !== request.ticket || planned.stamp !== stamp) return refused(stale, state);
+        const { recipe } = planned;
+        if (planned.affectedNotes && request.decision !== "confirm") return refused("Confirm the changes first.", state);
+        const count = planned.affectedNotes;
+        planned = null;
+        if (count !== affectedNotes(state, recipe)) return refused("The notes changed. Review the change and apply it again.", state);
+        const before = state.recipe;
+        if (JSON.stringify(before) === JSON.stringify(recipe)) return done({ kind: "current" });
+        const mono = !before && recipe?.mode.kind === "slices";
+        const voice = s.project.channels[channelIndex(channel)].sampler.voice_mode;
+        const apply = (undo: boolean) => {
+          const row = s.project.channels[channelIndex(channel)];
+          row.recipe = (undo ? before : recipe) ?? undefined;
+          if (mono) {
+            if (undo && voice === undefined) delete row.sampler.voice_mode;
+            else row.sampler.voice_mode = undo ? voice : 1;
+          }
+          invalidateTrim(channel);
+        };
+        apply(false);
+        const label = !recipe ? "Original" : mono ? "Slice map" :
+          before && (before.start !== recipe.start || before.end !== recipe.end) ? "Sample trim" :
+          before?.level === recipe.level ? "Slice settings" : "Sample level";
+        remember({ channel, label: label + " of " + state.name, apply });
+        changed();
+        state = samplerView(channel);
+        return done({ kind: "applied", view: view() });
+      }
+      case "preview":
+        if (!state.trim.frames) return refused("Relink this sample first.", state);
+        audition = { channel, token: ticket(), instance: samplerSource(stamp) };
+        return done({ kind: "preview", token: audition.token, position: 0 });
+      case "peaks":
+        if (!state.trim.frames) return refused("Relink this sample first.", state);
+        if (request.start >= request.end || request.end > state.trim.frames || request.bins < 1 ||
+            request.bins > 4096 || request.bins > request.end - request.start) {
+          return refused("Invalid sampler waveform range or bin count.", state);
+        }
+        if (replay && request.start === replay.peaks.start && request.end === replay.peaks.end && request.bins === replay.peaks.bins) {
+          return done({ kind: "peaks", pairs: clone(replay.peaks.pairs) });
+        }
+        return done({ kind: "peaks", pairs: Array.from({ length: request.bins }, () => [0, 0] as [number, number]) });
+      case "planWrite": {
+        const fixture = seed.samplerWrite;
+        if (state.revision !== request.revision || state.revision !== "0" || s.generation !== 0) return refused(stale, state);
+        if (!fixture || fixture.mode !== request.mode || fixture.channel !== channel) return refused("No native write fixture for this sound.", state);
+        const { replacedNotes, addedNotes, newChannels, existingChannels, confirmation } = fixture;
+        planned = null;
+        writePlan = { stamp, revision: state.revision, ticket: ticket(), fixture };
+        return done({ kind: "writePlanned", ticket: writePlan.ticket, replacedNotes, addedNotes, newChannels, existingChannels, confirmation });
+      }
+      case "write": {
+        if (writePlan?.ticket !== request.ticket || writePlan.stamp !== stamp || writePlan.revision !== state.revision) return refused(stale, state);
+        const { fixture } = writePlan;
+        if (fixture.confirmation && request.decision !== "confirm") return refused("Confirm the changes first.", state);
+        writePlan = null;
+        for (const row of fixture.channels ?? []) {
+          s.project.channels.push(clone(row));
+          s.project.nextId = Math.max(s.project.nextId, row.id + 1);
+        }
+        editPattern(pattern => {
+          pattern.notes = pattern.notes.filter(n => n.channel !== channel);
+          let next = pattern.nextNoteId ?? 1;
+          for (const note of fixture.notes) pattern.notes.push({ ...note, id: next++ });
+          pattern.nextNoteId = next;
+        });
+        patternsRevision++;
+        changed();
+        state = samplerView(channel);
+        return done({ kind: "applied", view: view() });
+      }
+    }
+  };
+
   const commands = {
     arrangement_view: workspaceView,
     arrangement_edit: editArrangement,
@@ -2839,6 +3067,12 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       readSample(path);
       sameProject(a.generation);
       const c = s.project.channels[channelIndex(a.channel)];
+      if (c.recipe && c.sample !== path) {
+        const old = c.sample && files.get(c.sample);
+        const replacement = files.get(path);
+        if (!old || old.kind !== "sample" || !old.wav || replacement?.kind !== "sample" || !replacement.wav ||
+            !sameAudioBytes(old.wav, replacement.wav)) throw "This sound has edits. Return to original first.";
+      }
       const before = { sample: c.sample, embedded: c.embedded, frames: c.frames, decodeFailed: c.decodeFailed };
       const after = { sample: path, embedded: true, frames: undefined, decodeFailed: undefined };
       const apply = (undo: boolean) => {
@@ -2896,6 +3130,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       synthObservation.push(synthMotion?.ampStage ?? (sounding ? 3 : 0), synthMotion?.filterStage ?? (sounding ? 3 : 0), synthMotion?.lfoPhase ?? (t % 1));
       return synthObservation;
     },
+    sampler_command: ({ request }) => samplerCommand(request),
     sampler_trim_view: (a) => trimView(a.channel),
     sampler_trim_reset: (a) => trimMutation(a.channel, a.stamp),
     sampler_trim_undo: (a) => trimMutation(a.channel, a.stamp, a.token),
@@ -3367,6 +3602,23 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       : "unknown placement destination";
   });
   const placement = { ...soundRef, generation: u64, destination } satisfies Checks<PlacementRequest>;
+  const target = fields({ channel: u32, stamp: str });
+  const choice: RawCheck = v => ["apply", "confirm", "discard"].includes(String(v)) ? null : "invalid decision";
+  const samplerRequests = {
+    view: { generation: u64, channel: u32 }, peaks: { target, start: u32, end: u32, bins: u32 }, prepareAnalysis: { target, oneShot: bool },
+    analyse: { target, ticket: str }, cancelAnalysis: { target, ticket: str },
+    plan: { target, action: (v: unknown) => (v as { kind?: string })?.kind === "level"
+      ? checkFields({ gain: f32 }, v) : checkFields({ kind: str }, v) },
+    planWrite: { target, revision: str, mode: str }, apply: { target, ticket: str, decision: choice },
+    write: { target, ticket: str, decision: choice }, stop: { token: str }, progress: { token: str },
+    preview: { target, repeat: bool, sound: (v: unknown) => (v as { kind?: string })?.kind === "originalKey"
+      ? checkFields({ key: u8 }, v) : checkFields({ kind: str }, v) },
+  } satisfies Record<SamplerRequest["kind"], Record<string, RawCheck>>;
+  const samplerArg = validator<SamplerRequest>(v => {
+    const kind = (v as { kind?: string })?.kind;
+    return kind && Object.hasOwn(samplerRequests, kind)
+      ? checkFields(samplerRequests[kind as SamplerRequest["kind"]], v) : "invalid sampler request";
+  });
   const ARGS = {
     library_cancel: { root: u32 },
     library_clear_placement: { ticket: optional(u32) },
@@ -3407,6 +3659,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     audio_cancel: { request: wireU64 },
     audio_cancel_ticket: { ticket: wireU64 },
     arrangement_waveform: { generation: u64, asset: u32, start: u64, end: u64, bins: u64, request: wireU64 },
+    sampler_command: { request: samplerArg },
     sampler_trim_view: { channel:u32 },
     sampler_trim_reset: { channel:u32,stamp:str },
     sampler_trim_undo: { channel:u32,stamp:str,token:str },
@@ -3554,6 +3807,8 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       releaseMedia(mediaPublicationHolds, path);
     },
     refuseAudio: (path: string) => releaseMedia(mediaHolds, path, false),
+    holdSampler: (ticket: string) => holdMedia(samplerHolds, ticket),
+    releaseSampler: (ticket: string) => releaseMedia(samplerHolds, ticket),
     holdWaveform: (request: number) => holdMedia(waveformHolds, request),
     releaseWaveform: (request: number) => releaseMedia(waveformHolds, request),
     /** Files dragged from the OS at CSS client coordinates. */

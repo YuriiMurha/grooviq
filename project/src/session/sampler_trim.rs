@@ -13,7 +13,7 @@ pub(crate) struct TrimChange {
 pub(super) struct TrimIdentity {
     pub(super) generation: u64,
     pub(super) instance: u64,
-    sample: u64,
+    pub(super) sample: u64,
     edit: u64,
 }
 
