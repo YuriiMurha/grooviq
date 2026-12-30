@@ -122,5 +122,6 @@
 .automation-order { min-width: 0; color: var(--muted); }
 .playlist > .automation-order { padding: 0 8px 6px; }
 .automation-order button { display: inline-flex; align-items: center; gap: 5px; }
+.playlist .automation-order button[aria-disabled="true"] { color: var(--muted); background: transparent; }
 .automation-order span { overflow-wrap: anywhere; }
 .playlist-labels .automation-label { background: var(--panel); }
