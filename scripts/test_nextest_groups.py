@@ -3,7 +3,9 @@ from io import StringIO
 from xml.etree import ElementTree as ET
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import subprocess
 import tomllib
+from unittest.mock import patch
 import unittest
 
 import group_tests as g
@@ -39,14 +41,15 @@ priority = 100
         before = self.manifest.read_bytes(), g.CONFIG.read_bytes()
         group = Path("tests/ci_group.rs")
         with self.assertRaisesRegex(RuntimeError, "interrupted"):
-            with g.grouped(self.metadata) as layout:
+            with g.grouped(self.metadata) as (layout, config):
                 manifest = tomllib.loads(self.manifest.read_text())
                 self.assertFalse(manifest["package"]["autotests"])
                 self.assertCountEqual([t["name"] for t in manifest["test"]], ["meter", "ci_group"])
                 self.assertEqual(group.read_text().count("mod part_new;"), 1)
                 self.assertNotIn("meter", group.read_text())
                 self.assertEqual(layout["music::meter"], ("music::meter", ""))
-                profile = tomllib.loads(g.CONFIG.read_text())["profile"]["ci"]
+                self.assertEqual(g.CONFIG.read_bytes(), before[1])
+                profile = tomllib.loads(Path(config[1]).read_text())["profile"]["ci"]
                 self.assertEqual(profile["retries"], 0)
                 rule, = profile["overrides"]
                 self.assertEqual(rule.pop("filter"), "(binary_id(=music::ci_group) & test(/^part_beat::/)) "
@@ -82,10 +85,54 @@ priority = 100
 
     def test_failed_grouped_case_has_a_local_command_and_missing_execution_is_red(self):
         report = ET.fromstring('''<testsuites><testsuite name="music::ci_group">
-            <testcase name="part_beat::nested::hits"><failure/></testcase></testsuite></testsuites>''')
-        cases = [("music::beat", "nested::hits", False), ("music::beat", "skip", True)]
+            <testcase name="part_beat::nested::hits"><failure/></testcase></testsuite>
+            <testsuite name="music::meter"><testcase name="peak"><error/></testcase></testsuite>
+            <testsuite name="music"><testcase name="unit"><failure/></testcase></testsuite></testsuites>''')
+        cases = [("music::beat", "nested::hits", False), ("music::beat", "skip", True),
+                 ("music::meter", "peak", False), ("music", "unit", False)]
         with redirect_stdout(StringIO()) as out:
             g.check_report(report, cases)
             with self.assertRaises(ValueError):
                 g.check_report(ET.fromstring("<testsuites/>"), cases)
-        self.assertIn("-p music --all-features --test beat -E 'test(=nested::hits)'", out.getvalue())
+        for command, (binary, name, _) in zip(out.getvalue().splitlines(), [cases[0], *cases[2:]], strict=True):
+            self.assertIn("--workspace --all-features", command)
+            self.assertEqual(command.count("opt-level=1"), 2)
+            self.assertIn(f'-E "binary_id(={binary}) & test(={name})"', command)
+
+    def test_refuse_nested_allocator(self):
+        Path("tests/helpers").mkdir()
+        Path("tests/helpers/probe.rs").write_text("#[global_allocator] static M: M = M;")
+        with self.assertRaisesRegex(ValueError, "global_allocator"):
+            g.plan(self.metadata)
+
+    def test_filters_never_cross_overrides(self):
+        layout, _ = g.plan(self.metadata)
+        for expression in ["test(=other)", "not binary_id(=music::beat)", "binary(beat)", "binary_id(music::beat)",
+                           "binary_id(=music::beat) & test(/^hits/)", "binary_id(=music::beat) | test(=any)"]:
+            with self.subTest(expression=expression), self.assertRaisesRegex(ValueError, "extend group_tests.py"):
+                g.filters(g.CONFIG.read_text() + f"[[profile.ci.overrides]]\nfilter = '{expression}'", layout)
+        mapped = g.rewrite("(binary_id(=music::beat) & (test(=a) | test(=b))) | binary_id(=music)", layout)
+        self.assertIn("(test(=part_beat::a) | test(=part_beat::b))", mapped)
+
+    def test_failed_process_with_complete_report(self):
+        def fail(command):
+            g.REPORT.parent.mkdir(parents=True)
+            g.REPORT.write_text('<testsuites><testsuite name="music"><testcase name="a"/></testsuite></testsuites>')
+            return subprocess.CompletedProcess(command, 1)
+        with patch.object(subprocess, "run", fail), self.assertRaises(subprocess.CalledProcessError):
+            g.execute([("music", "a", False)], [])
+
+    def test_success_without_fresh_report(self):
+        g.REPORT.parent.mkdir(parents=True)
+        g.REPORT.write_text("<testsuites/>")
+        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)), self.assertRaisesRegex(ValueError, "report"):
+            g.execute([], [])
+
+    def test_schedule_compares_after_restoring(self):
+        def listing(layout, config=()):
+            self.assertEqual(bool(config), Path("tests/ci_group.rs").exists())
+            return [("music::beat", "a", bool(config))]
+        with patch.object(g, "packages", return_value=self.metadata), patch.object(g, "listing", listing), patch.object(g, "execute") as execute:
+            with self.assertRaisesRegex(ValueError, "inventory"):
+                g.run("schedule", False)
+            execute.assert_called_once()

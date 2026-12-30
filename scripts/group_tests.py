@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import tomllib
 from xml.etree import ElementTree as ET
 
@@ -24,7 +25,8 @@ def packages():
 def check(actual, expected):
     if sorted(actual) != sorted(expected):
         raise ValueError(f"Test inventory changed: {set(actual) ^ set(expected)} "
-                         "(or duplicate target). Use one tests/<name>.rs per target or extend group_tests.py.")
+                         "(duplicate target or file with no tests on this platform). "
+                         "Use one tests/<name>.rs per target or extend group_tests.py.")
 
 
 def plan(metadata):
@@ -35,6 +37,9 @@ def plan(metadata):
         files = sorted(folder.glob("*.rs"))
         targets = [(t["name"], Path(t["src_path"])) for t in package["targets"] if t["kind"] == ["test"]]
         check(targets, [(f.stem, f) for f in files])
+        for helper in folder.glob("*/**/*.rs"):
+            if re.search(r"\bglobal_allocator\b", helper.read_text(encoding="utf-8")):
+                raise ValueError(f"Move global_allocator from {helper} to its top-level test file.")
         if not files:
             continue
         text = manifest.read_text(encoding="utf-8")
@@ -70,24 +75,50 @@ def mapped(layout, key, name):
     return binary, prefix + name
 
 
-def filters(config, layout):
-    # Each exact binary selector owns the exact case selectors up to the next binary.
+def rewrite(expression, layout):
+    binary = r"binary_id\(=([\w:-]+)\)"
+    case = r"test\(=[\w:]+\)"
+    cases = rf"(?:{case}|\(\s*{case}(?:\s*\|\s*{case})*\s*\))"
+    pair = rf"{binary}\s*&\s*{cases}"
+    term = rf"(?:\({pair}\)|{pair}|{binary})"
+    if not re.fullmatch(rf"\s*{term}(?:\s*\|\s*{term})*\s*", expression):
+        raise ValueError(f"Unsupported Nextest filter {expression!r}, extend group_tests.py")
+
     def replace(match):
-        key, tail = match.groups()
+        key = next(group for group in match.groups() if group)
         if "::" not in key:
             return match[0]
-        binary, prefix = mapped(layout, key, "")
+        if key not in layout:
+            raise ValueError(f"Unknown test binary {key}, extend group_tests.py")
+        target, prefix = layout[key]
         if not prefix:
             return match[0]
-        return f"(binary_id(={binary}) & test(/^{prefix}/))" + tail.replace("test(=", f"test(={prefix}")
-    return re.sub(r"binary_id\(=([^)]+)\)(.*?)(?=binary_id\(|\Z)", replace, config, flags=re.S)
+        selector = f"(binary_id(={target}) & test(/^{prefix}/))"
+        return re.sub(binary, selector, match[0]).replace("test(=", f"test(={prefix}")
+
+    return re.sub(term, replace, expression)
+
+
+def filters(config, layout):
+    expected = tomllib.loads(config)
+    for profile in expected["profile"].values():
+        for override in profile.get("overrides", []):
+            if "filter" in override:
+                old = override["filter"]
+                override["filter"] = rewrite(old, layout)
+                config = config.replace(old, override["filter"])
+    # Literal TOML strings only. Refuse escapes or overlapping replacements.
+    if tomllib.loads(config) != expected:
+        raise ValueError("Cannot rewrite Nextest filters independently, extend group_tests.py")
+    return config
 
 
 @contextmanager
 def grouped(metadata):
     layout, changes = plan(metadata)
-    changes[CONFIG] = filters(CONFIG.read_text(encoding="utf-8"), layout)
     with ExitStack() as cleanup:
+        config = Path(cleanup.enter_context(TemporaryDirectory())) / "nextest.toml"
+        config.write_text(filters(CONFIG.read_text(encoding="utf-8"), layout), encoding="utf-8")
         for path, content in changes.items():
             if path.suffix == ".rs":
                 path.touch(exist_ok=False)
@@ -95,7 +126,7 @@ def grouped(metadata):
             else:
                 cleanup.callback(path.write_bytes, path.read_bytes())
             path.write_text(content, encoding="utf-8")
-        yield layout
+        yield layout, ["--config-file", str(config)]
 
 
 def original(binary, name):
@@ -122,14 +153,14 @@ def inventory(suites, layout):
     return sorted(cases)
 
 
-def listing(layout):
-    data = subprocess.check_output(["cargo", "nextest", "list", *OPTIONS, "--message-format", "json"])
+def listing(layout, config=()):
+    data = subprocess.check_output(["cargo", "nextest", "list", *OPTIONS, *config, "--message-format", "json"])
     return inventory(json.loads(data)["rust-suites"], layout)
 
 
-def execute(cases):
+def execute(cases, config):
     REPORT.unlink(missing_ok=True)
-    result = subprocess.run(["cargo", "nextest", "run", *OPTIONS])
+    result = subprocess.run(["cargo", "nextest", "run", *OPTIONS, *config])
     if not REPORT.exists():
         result.check_returncode()
         raise ValueError("Nextest did not write the workspace report")
@@ -144,19 +175,27 @@ def check_report(report, cases):
             key, name = original(suite.attrib["name"], case.attrib["name"])
             actual.append((key, name))
             failed = case.find("failure") is not None or case.find("error") is not None
-            if failed and suite.attrib["name"].endswith("::ci_group"):
-                package, target = key.split("::")
-                print(f"Rerun: cargo nextest run -p {package} --all-features --test {target} -E 'test(={name})'")
+            if failed:
+                print(f'Rerun: cargo nextest run {" ".join(OPTIONS)} -E "binary_id(={key}) & test(={name})"')
     check(actual, [(b, n) for b, n, ignored in cases if not ignored])
+
+
+def check_copy():
+    with grouped(packages()):
+        subprocess.run(["cargo", "check", "--workspace", "--all-features", "--tests"], check=True)
+
+
+def run(event, compare_only):
+    metadata = packages()
+    with grouped(metadata) as (layout, config):
+        cases = listing(layout, config)
+        if not compare_only:
+            execute(cases, config)
+    if event in ("schedule", "workflow_dispatch") or compare_only:
+        check(cases, listing({key: (key, "") for key in layout}))
 
 
 if __name__ == "__main__":
     if os.environ.get("GITHUB_ACTIONS") != "true":
-        sys.exit("Use a disposable CI checkout. Locally run cargo nextest run --test <name>.")
-    metadata = packages()
-    with grouped(metadata) as layout:
-        cases = listing(layout)
-        if "--compare" not in sys.argv:
-            execute(cases)
-    if os.environ["GITHUB_EVENT_NAME"] in ("schedule", "workflow_dispatch") or "--compare" in sys.argv:
-        check(cases, listing({key: (key, "") for key in layout}))
+        sys.exit("Run make check-test-groups to check the grouped layout in a disposable copy of HEAD.")
+    run(os.environ["GITHUB_EVENT_NAME"], "--compare" in sys.argv)

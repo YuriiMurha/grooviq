@@ -375,6 +375,13 @@ capture-instruction-profiles: ## Historical Linux capture; ARGS must give --repo
 test-instruction-profiles: ## Safe profile capture tests (no Rust build or measurement)
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_capture_instruction_profiles.py
 
+.PHONY: check-test-groups
+check-test-groups: ## Compile CI integration groups in a disposable copy of HEAD
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	git archive -o "$$tmp/source.tar" HEAD; tar -xf "$$tmp/source.tar" -C "$$tmp"; \
+	cd "$$tmp"; npm --prefix app/ui ci --no-audit --no-fund; npm --prefix app/ui run build; \
+	CARGO_TARGET_DIR="$$PWD/target" python3 -B -c 'from scripts.group_tests import check_copy; check_copy()'
+
 .PHONY: test-verify-nextest-replays
 test-verify-nextest-replays: ## Exercise Nextest grouping and native replay checks
 	python3 -B -m unittest discover -s scripts -p 'test_*nextest*.py' -v
