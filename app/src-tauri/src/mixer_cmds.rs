@@ -682,9 +682,6 @@ pub struct DelayReply {
     /// JSON range: 0 through 2^53 - 1 project replacements.
     #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
     generation: u64,
-    /// JSON range: 0 through 2^53 - 1 arrangement edits.
-    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
-    revision: u64,
     sample_rate: f32,
     delay: grooviq_project::mixer_delay::MixerDelay,
 }
@@ -693,18 +690,17 @@ fn read_delay(
     session: &std::sync::Mutex<Session>,
     controller: &std::sync::Mutex<grooviq_engine::Controller>,
 ) -> Result<DelayReply, String> {
-    let ((generation, revision), sample_rate, snapshot) = {
+    let (generation, sample_rate, snapshot) = {
         let session = lock(session);
         let controller = lock(controller);
         (
-            session.mixer_stamp(),
+            session.generation(),
             controller.sample_rate(),
             controller.mixer_latency_snapshot(),
         )
     };
     Ok(DelayReply {
         generation,
-        revision,
         sample_rate,
         delay: grooviq_project::mixer_delay::MixerDelay::read(snapshot.as_ref())?,
     })
@@ -865,10 +861,7 @@ mod tests {
                 prepared.master_frames()
             );
             assert_eq!(reply.sample_rate, prepared.sample_rate);
-            assert_eq!(
-                (reply.generation, reply.revision),
-                lock(&session).mixer_stamp()
-            );
+            assert_eq!(reply.generation, lock(&session).generation());
             json!(reply)
         };
         let mut recorded = vec![read()];

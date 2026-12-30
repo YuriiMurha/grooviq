@@ -6,8 +6,9 @@ type Line = { nodeId: string; slotId: string; label: string; time: string };
 const ms = (tenths: number) => (tenths / 10).toFixed(1) + " ms";
 
 export function explainDelay(binding: MixerBinding, reply: DelayReply) {
-  const { delay, sampleRate, generation, revision } = reply;
-  if (binding.stamp.generation !== generation || binding.stamp.revision !== revision) return null;
+  const { delay, sampleRate, generation } = reply;
+  // Keep the last reading across unrelated edits. Resolve every slot against the current mix.
+  if (binding.stamp.generation !== generation) return null;
   const tenths = (frames: number) => Math.round(frames * 10000 / sampleRate);
   const total = tenths(delay.masterFrames);
   if (!total) return null;

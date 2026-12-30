@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type Ref, type RefObject } from "react";
+import { useMemo, useState, type ReactNode, type Ref, type RefObject } from "react";
 import type { MixerInsertDetail } from "../api/mixer";
 import { ListPicker } from "../layout/ListPicker";
 import type { LiveFrame } from "../live/decode";
@@ -86,6 +86,15 @@ function SourceAssignments({ routing, pending }: { routing: SourceRouting; pendi
 export function MixerPanel({ outputId, sampleRate, openingChannel, reveal, availableHeight, focusRef, latestLive, meters, clearClip, renderInsertEditor }: MixerPanelProps) {
   const { props, binding, routing, error, pending, insert, refresh, revealSelected } =
     useMixerHost({ openingChannel, reveal, latestLive, meters, clearClip });
+  const onCommand = props?.onCommand;
+  const selectedId = props?.selectedId;
+  const delayMenu = useMemo(() => binding && onCommand && (
+    <DelayMenu binding={binding} outputId={outputId} sampleRate={sampleRate}
+      open={(nodeId, slotId) => {
+        if (selectedId === nodeId) revealSelected.current?.();
+        void onCommand({ type: "openInsert", nodeId, slotId });
+      }} />
+  ), [binding, onCommand, outputId, sampleRate, selectedId, revealSelected]);
   const ownerTrack = props && insert && (props.master.id === insert.nodeId
     ? props.master : props.tracks.find(({ id }) => id === insert.nodeId));
   const editor = ownerTrack && insert?.detail && renderInsertEditor?.({
@@ -121,11 +130,7 @@ export function MixerPanel({ outputId, sampleRate, openingChannel, reveal, avail
             <button type="button" className="btn mx-panel-button" disabled={pending} onClick={() => void routing.addTrack()}>Add track</button>
           </div>
           <Mixer {...props} availableHeight={availableHeight} insertEditor={insertEditor} revealSelected={revealSelected}
-            delayMenu={binding && <DelayMenu binding={binding} outputId={outputId} sampleRate={sampleRate}
-              open={(nodeId, slotId) => {
-                if (props.selectedId === nodeId) revealSelected.current?.();
-                void props.onCommand({ type: "openInsert", nodeId, slotId });
-              }} />} />
+            delayMenu={delayMenu} />
           <SourceAssignments routing={routing} pending={pending} />
         </>
       ) : (
