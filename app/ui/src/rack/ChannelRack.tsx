@@ -3,7 +3,6 @@ import { swapTarget } from "../browser/placement";
 import { WaitingRow, type RackSounds } from "../browser/WaitingRow";
 import { Icon } from "../kit/icons";
 import { ContextMenu, type MenuEntry } from "../kit/Menu";
-import { SharedTooltip } from "../kit/SharedTooltip";
 import { openDevice } from "../devices/windows";
 import { Slider } from "../kit/Slider";
 import type { PatternStamp } from "../api/patterns";
@@ -354,7 +353,6 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
               />
             ))}
           </div>
-          <SharedTooltip root={rowsRef} />
           {channelMenu}
           <div className="rack-grid" ref={grid} onScroll={event => { gridLeft.current = event.currentTarget.scrollLeft; }}
             style={{ margin: -EDGE, flex: 1 }}>
