@@ -11,6 +11,7 @@ import type { AutomationCurve } from "./useAutomationCurve";
 import "./automation.css";
 
 type Props = {
+  children: React.ReactNode;
   clip: AutomationClipSummary;
   stamp: ArrangementStamp;
   curve: AutomationCurve;
@@ -30,7 +31,7 @@ type Drag = {
   moved: boolean;
 };
 
-export function AutomationPointEditor({ clip, stamp, curve, disabled, onEdit }: Props) {
+export function AutomationPointEditor({ children, clip, stamp, curve, disabled, onEdit }: Props) {
   const { generation, revision } = stamp;
   const { id, content } = clip;
   const { offsetTick, lengthTicks } = content;
@@ -195,6 +196,7 @@ export function AutomationPointEditor({ clip, stamp, curve, disabled, onEdit }: 
     <AutomationClipSettings clip={clip} points={source} stamp={stamp}
       disabled={disabled || visiblePreview !== null}
       onEdit={(operation, still) => { if (!drag.current) onEdit(stamp, operation, still); }} />
+    {children}
     <div className="automation-plot">
       {target && <div className="automation-axis" aria-label="Value range"><span>{target.format(target.max)}</span><span>{target.format(target.min)}</span></div>}
       <div ref={graph} className="automation-graph" role="group" aria-label="Automation curve" tabIndex={0}

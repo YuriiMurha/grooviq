@@ -98,37 +98,34 @@ test("creates a sampler clip on the selected track at loop start, then edits, un
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
 
   const target = dock.getByRole("combobox", { name: "Automation target" });
-  const priority = dock.getByRole("textbox", { name: "Overlap priority" });
   const apply = dock.getByRole("button", { name: "Apply settings" });
   await target.selectOption("1:sampler:tune");
-  await priority.fill("10");
   const beforeSettings = await readArrangement(app);
   await mock.eval('m => m.holdCommand("arrangement_edit")');
   try {
-    await priority.press("Enter");
+    await apply.press("Enter");
     await expect.poll(async () => (await mock.calls("arrangement_edit")).length).toBe(3);
-    await expect(priority).toBeDisabled();
+    await expect(target).toBeDisabled();
     await expect(apply).toBeFocused();
   } finally {
     await mock.eval('m => m.releaseCommand("arrangement_edit")');
   }
   const changedTarget = { ...createdTarget, param: "tune" };
   await expect.poll(async () => (await readArrangement(app)).clips.find(item => item.id === clip)?.content)
-    .toMatchObject({ target: changedTarget, priority: 10, pointCount: 1 });
+    .toMatchObject({ target: changedTarget, priority: 9, pointCount: 1 });
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
   await expect(apply).toBeFocused();
   const edits = await mock.calls("arrangement_edit");
   expect(edits).toHaveLength(3);
   expect(edits[2].args).toMatchObject({ generation: beforeSettings.generation, revision: beforeSettings.revision });
-  expect(JSON.parse(String(edits[2].args.editsJson))).toEqual([{ kind: "setAutomationClip", clip, target: changedTarget, priority: 10 }]);
+  expect(JSON.parse(String(edits[2].args.editsJson))).toEqual([{ kind: "setAutomationClip", clip, target: changedTarget, priority: 9 }]);
 
   await app.keyboard.press("ControlOrMeta+z");
-  await expect(priority).toHaveValue("9");
   await expect(target).toHaveValue("1:sampler:fine");
   expect(await readPoints(app, clip)).toEqual([hold]);
   expect(await mock.calls("arrangement_history")).toHaveLength(1);
   await app.keyboard.press("ControlOrMeta+Shift+z");
-  await expect(priority).toHaveValue("10");
+  await expect(target).toHaveValue("1:sampler:tune");
 
   const path = "/qa/projects/Automation creation.grooviq";
   await mock.eval(`m => m.queueDialog(${JSON.stringify(path)}, ${JSON.stringify(path)})`);
@@ -139,7 +136,6 @@ test("creates a sampler clip on the selected track at loop start, then edits, un
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
   await select("Fine tune · Track 1 · 960 ticks");
   await expect(target).toHaveValue("1:sampler:tune");
-  await expect(priority).toHaveValue("10");
   expect(await readPoints(app, clip)).toEqual([hold]);
   expect((await readProject(app)).channels[0].sampler.fine).toBe(-6.25);
   expect((await readProject(app)).channels[0].sampler.tune).toBe(0);
@@ -193,7 +189,7 @@ test.describe("when the song has no tracks", () => {
   });
 });
 
-test("invalid ranges, linked sources and invalid priorities leave the stored settings and curve intact", async ({ app, mock }) => {
+test("invalid ranges and linked sources leave the stored settings and curve intact", async ({ app, mock }) => {
   const { playlist, canvas, select, dock, graph } = await openPlaylist(app);
   const path = "/qa/projects/Automation refusals.grooviq";
   await mock.eval(`m => m.queueDialog(${JSON.stringify(path)})`);
@@ -209,7 +205,6 @@ test("invalid ranges, linked sources and invalid priorities leave the stored set
   await close();
   await expect(graph).toHaveAttribute("aria-disabled", "false");
   const target = dock.getByRole("combobox", { name: "Automation target" });
-  const priority = dock.getByRole("textbox", { name: "Overlap priority" });
   const apply = dock.getByRole("button", { name: "Apply settings" });
   const alert = playlist.getByRole("alert");
   const refresh = async () => {
@@ -222,25 +217,8 @@ test("invalid ranges, linked sources and invalid priorities leave the stored set
   const points = await readPoints(app, clip.id);
   const originalTarget = await target.inputValue();
   await target.selectOption("1:sampler:tune");
-  for (const invalid of ["4.5", "-1", "abc", "4294967296"]) {
-    await priority.fill(invalid);
-    await priority.press("Enter");
-    await expect(apply).toHaveAttribute("aria-disabled", "true");
-    await expect(priority).toHaveValue(invalid);
-    await expect(target).toHaveValue("1:sampler:tune");
-    const error = dock.getByText(invalid === "4294967296" ? /too high/ : /whole number/);
-    await expect(error).toBeVisible();
-    await expect(priority).toHaveAccessibleDescription((await error.innerText()).trim());
-  }
-  await priority.clear();
-  await expect(apply).toHaveAttribute("aria-disabled", "true");
-  await expect(priority).toHaveAccessibleDescription("");
-  await expect(dock.getByText(/too high|whole number/)).toHaveCount(0);
-  await priority.fill("10");
-  await expect(priority).toHaveAccessibleDescription("");
   await expect(apply).toHaveAttribute("aria-disabled", "false");
-  await priority.press("Escape");
-  await expect(priority).toHaveValue("9");
+  await target.press("Escape");
   await expect(target).toHaveValue(originalTarget);
   expect(await mock.calls("arrangement_edit")).toHaveLength(1);
 
@@ -251,23 +229,6 @@ test("invalid ranges, linked sources and invalid priorities leave the stored set
   expect(await readPoints(app, clip.id)).toEqual(points);
   await app.keyboard.press("ControlOrMeta+s");
   await expect(app.getByRole("status", { name: "Messages" })).toContainText("the project was not saved");
-  await refresh();
-
-  await priority.fill("4294967295");
-  await mock.eval('m => m.holdCommand("arrangement_edit")');
-  try {
-    await priority.press("Enter");
-    await expect(priority).toBeDisabled();
-    await expect(apply).toBeFocused();
-  } finally {
-    await mock.eval('m => m.releaseCommand("arrangement_edit")');
-  }
-  await expect(alert).toContainText("exceeds the next available id");
-  await expect(priority).toHaveValue("4294967295");
-  await expect(apply).toBeFocused();
-  expect((await readArrangement(app)).clips).toEqual(original.clips);
-  await app.keyboard.press("ControlOrMeta+s");
-  await expect(app.getByText(/the project was not saved/)).toHaveCount(1);
   await refresh();
 
   const { revision, generation } = await readArrangement(app);
@@ -328,7 +289,7 @@ test("keeps staged settings while both a held and a queued knob edit settle", as
   await knob.press("Shift+F10");
   await menuAction(app).press("Enter");
   await choose(app, "Automation start", "Loop start");
-  const priority = dock.getByRole("textbox", { name: "Overlap priority" });
+  const target = dock.getByRole("combobox", { name: "Automation target" });
   const apply = dock.getByRole("button", { name: "Apply settings" });
   await mock.eval('m => m.holdCommand("arrangement_curve")');
   try {
@@ -336,14 +297,13 @@ test("keeps staged settings while both a held and a queued knob edit settle", as
     await close();
     await expect.poll(async () => (await mock.calls("arrangement_curve")).length).toBe(1);
     await expect(canvas).toHaveAttribute("aria-disabled", "false");
-    await expect(priority).toBeDisabled();
     await expect(dock.getByRole("combobox", { name: "Automation target" })).toBeDisabled();
     await expect(apply).toHaveAttribute("aria-disabled", "true");
   } finally {
     await mock.eval('m => m.releaseCommand("arrangement_curve")');
   }
   await expect(graph).toHaveAttribute("aria-disabled", "false");
-  await priority.fill("10");
+  await target.selectOption("1:sampler:tune");
 
   const { editor, knob: fine, close: closeAgain } = await openKnob(app, "Kick");
   const tune = editor.locator('[data-param="tune"]');
@@ -354,7 +314,7 @@ test("keeps staged settings while both a held and a queued knob edit settle", as
     await fine.press("ArrowRight");
     await expect(fine).not.toHaveAttribute("aria-valuenow", "-6.25");
     await apply.press("Enter");
-    await expect(priority).toHaveValue("10");
+    await expect(target).toHaveValue("1:sampler:tune");
     expect(await mock.calls("arrangement_edit")).toHaveLength(1);
   } finally {
     await mock.eval('m => m.releaseCommand("project_edit")');
@@ -365,24 +325,24 @@ test("keeps staged settings while both a held and a queued knob edit settle", as
   expect((await readProject(app)).channels[0].sampler.tune).toBeGreaterThan(0);
   await closeAgain();
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
-  await expect(priority).toHaveValue("10");
+  await expect(target).toHaveValue("1:sampler:tune");
   const before = await readArrangement(app);
   await apply.press("Enter");
-  await expect.poll(async () => (await readArrangement(app)).clips[1].content).toMatchObject({ priority: 10 });
+  await expect.poll(async () => (await readArrangement(app)).clips[1].content).toMatchObject({ target: { param: "tune" }, priority: 9 });
   expect((await mock.calls("arrangement_edit"))[1].args).toMatchObject({ generation: before.generation, revision: before.revision });
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
 
-  await priority.fill("11");
+  await target.selectOption("1:sampler:fine");
   await app.getByRole("textbox", { name: "BPM", exact: true }).fill("126");
   // Preserve focus on the tempo draft, so the transition itself settles it after settings admission.
   await dock.getByRole("form", { name: "Automation clip settings" }).evaluate((form: HTMLFormElement) => form.requestSubmit());
   await expect.poll(async () => (await mock.view()).bpm).toBe(126);
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
   expect(await mock.calls("arrangement_edit")).toHaveLength(2);
-  expect((await readArrangement(app)).clips[1].content).toMatchObject({ priority: 10 });
+  expect((await readArrangement(app)).clips[1].content).toMatchObject({ target: { param: "tune" }, priority: 9 });
 
   await expect(graph).toHaveAttribute("aria-disabled", "false");
-  await priority.fill("11");
+  await target.selectOption("1:sampler:fine");
   const { editor: revised, close: closeRevised } = await openKnob(app, "Kick");
   const previous = await readArrangement(app);
   const clip = previous.clips[1].id;
@@ -393,7 +353,7 @@ test("keeps staged settings while both a held and a queued knob edit settle", as
     await revised.locator('[data-param="tune"]').press("ArrowRight");
     await expect.poll(async () => (await mock.calls("project_edit")).length).toBe(4);
     await apply.press("Enter");
-    await expect(priority).toHaveValue("11");
+    await expect(target).toHaveValue("1:sampler:fine");
     const updated = await invoke<ArrangementReply>(app, "arrangement_edit", {
       generation: previous.generation, revision: previous.revision,
       editsJson: JSON.stringify([{ kind: "setAutomationPoints", clip, points: sameCount }]),
@@ -405,7 +365,7 @@ test("keeps staged settings while both a held and a queued knob edit settle", as
   await expect.poll(async () => (await readProject(app)).channels[0].sampler.tune).toBeGreaterThan(lastTune);
   await closeRevised();
   await expect(graph).toHaveAttribute("aria-disabled", "false");
-  await expect(priority).toHaveValue("10");
+  await expect(target).toHaveValue("1:sampler:tune");
   expect(await readPoints(app, clip)).toEqual(sameCount);
   expect(await mock.calls("arrangement_edit")).toHaveLength(3);
 });
@@ -449,12 +409,11 @@ test.describe("in a compact workspace with a long target name", () => {
         points: [{ tick: 0, value: 0, mode: "linear" }] } }] },
   }, files: soundsFor(["Kick"]) } });
 
-  test("keeps the workspace, target and priority controls reachable", async ({ app }) => {
+  test("keeps the workspace, target and order controls reachable", async ({ app }) => {
     const { select, dock, graph } = await openPlaylist(app);
     await select("Pan sweep · Track 1 · 0 ticks");
     await expect(graph).toHaveAttribute("aria-disabled", "false");
     const target = dock.getByRole("combobox", { name: "Automation target" });
-    const priority = dock.getByRole("textbox", { name: "Overlap priority" });
     const apply = dock.getByRole("button", { name: "Apply settings" });
     const targetFits = await target.evaluate(element => {
       const dock = element.closest(".automation-dock")!.getBoundingClientRect();
@@ -464,9 +423,69 @@ test.describe("in a compact workspace with a long target name", () => {
     expect(targetFits).toBe(true);
     expect(await app.locator(".workspace-viewport").evaluate(element => element.clientHeight)).toBeGreaterThan(0);
     await target.selectOption("1:channelVolume");
-    await priority.fill("8");
+    await expect(dock.getByRole("button", { name: "Bring to front" })).toHaveAccessibleDescription("No other clip moves this knob here");
     await apply.click();
-    await expect.poll(async () => (await readArrangement(app)).clips[1].content).toMatchObject({ priority: 8 });
+    await expect.poll(async () => (await readArrangement(app)).clips[1].content).toMatchObject({ target: { type: "channelVolume" }, priority: 7 });
+  });
+});
+
+test.describe("overlapping automation clips", () => {
+  const sweep = (id: number, name: string, startTick: number) => ({
+    id, name, track: track.id, startTick, muted: false, content: {
+      type: "automation" as const, target: { type: "channelPan" as const, channel: 1 },
+      priority: id + 10, offsetTick: 0, lengthTicks: 3840,
+      points: [{ tick: 0, value: -0.5, mode: "linear" as const }, { tick: 2880, value: 0.8, mode: "hold" as const }],
+    },
+  });
+  test.use({ seed: { project: { ...scene, nextId: 20, arrangement: {
+    ...arrangement, clips: [sweep(5, "Pan sweep", 0), sweep(6, "Drift", 1920), sweep(7, "Return", 4800)],
+  } }, files: soundsFor(["Kick"]) } });
+
+  test("one order edit moves the selected clips together and one Undo restores them", async ({ app, mock }) => {
+    const { canvas, playlist } = await openPlaylist(app);
+    await playlist.getByRole("button", { name: "Select", exact: true }).click();
+    await canvas.click({ position: { x: 45, y: 35 } });
+    await canvas.click({ position: { x: 325, y: 35 }, modifiers: ["Shift"] });
+    await expect(playlist.getByText("2 selected", { exact: true })).toBeVisible();
+    const before = (await readArrangement(app)).clips;
+    await playlist.getByRole("button", { name: "Bring to front" }).press("Enter");
+    await expect.poll(async () => (await readArrangement(app)).clips).not.toEqual(before);
+    expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await readArrangement(app)).clips).toEqual(before);
+  });
+
+  test("orders with the keyboard and restores the previous winner in one Undo", async ({ app, mock }) => {
+    const { select, dock } = await openPlaylist(app);
+    await select("Pan sweep · Track 1 · 0 ticks");
+    const front = dock.getByRole("button", { name: "Bring to front" });
+    const back = dock.getByRole("button", { name: "Send to back" });
+    await expect(front).toHaveAccessibleDescription("Behind Drift");
+    await front.press("Enter");
+    await expect(back).toHaveAccessibleDescription("In front");
+    await front.press("Enter");
+    await back.press("Space");
+    await expect(front).toHaveAccessibleDescription("Behind Drift");
+    expect(await mock.calls("arrangement_edit")).toHaveLength(2);
+    await app.keyboard.press("ControlOrMeta+z");
+    await expect(back).toHaveAccessibleDescription("In front");
+    await app.keyboard.press("ControlOrMeta+Shift+z");
+    await expect(front).toHaveAccessibleDescription("Behind Drift");
+  });
+
+  test("clicking the overlap selects the front clip after each move", async ({ app }) => {
+    const { canvas, dock } = await openPlaylist(app);
+    const click = () => canvas.click({ position: { x: 140, y: 35 } });
+    await click();
+    await expect(dock.getByRole("heading", { name: "Drift" })).toBeVisible();
+    await dock.getByRole("button", { name: "Send to back" }).click();
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await click();
+    await expect(dock.getByRole("heading", { name: "Pan sweep" })).toBeVisible();
+    await dock.getByRole("button", { name: "Send to back" }).click();
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await click();
+    await expect(dock.getByRole("heading", { name: "Drift" })).toBeVisible();
   });
 });
 

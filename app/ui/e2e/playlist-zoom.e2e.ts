@@ -178,7 +178,7 @@ for (const [width, height, mixer] of [[640, 400, false], [640, 400, true], [900,
       await expect(status).toBeInViewport({ ratio: 0.99 });
       await reachable(playlist.getByRole("button", { name: "Delete selected clip", exact: true }));
       if (name === "Break") await reachable(playlist.getByRole("button", { name: "Reverse" }));
-      if (name === "Sweep") await reachable(playlist.getByRole("textbox", { name: "Overlap priority" }));
+      if (name === "Sweep") await reachable(playlist.getByRole("button", { name: "Send to back" }));
       await expect(rack).toBeInViewport();
       await expect.poll(async () => {
         const [panel, above] = await Promise.all([playlist.boundingBox(), app.locator(".panel-rack").boundingBox()]);

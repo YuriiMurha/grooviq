@@ -1,3 +1,4 @@
+import { automationPaintOrder } from "./automation/order";
 import { audioDurationTicks } from "./audio/geometry";
 import type { ArrangementPage } from "../api/arrangement";
 import { integer, MAX_SONG_TICKS, type PlaylistView } from "./geometry";
@@ -24,7 +25,7 @@ export function projectClips(page: Pick<ArrangementPage, "tracks" | "clips" | "a
   const lanes = Array.from({ length: page.tracks.length }, () => [] as RenderClip[]);
   const tracks = new Map(page.tracks.map((track, index) => [track.id, { index, ink: track.color, mute: track.mute }]));
   const assets = new Map(page.audioAssets.map(asset => [asset.id, asset]));
-  const clips = page.clips.map(clip => {
+  const clips = automationPaintOrder(page.clips).map(clip => {
     const track = tracks.get(clip.track);
     if (!track) throw new Error("A clip refers to an unavailable track. Refresh the playlist.");
     let length: number;

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { ArrangementOperation, ArrangementStamp, ClipSummary, CurvePoint } from "../../api/arrangement";
 import { useProject } from "../../project/context";
 import { registerGestureCancellation } from "../../project/pending";
@@ -21,7 +21,6 @@ type Props = {
 type Draft = {
   revision: number;
   key: string;
-  priority: string;
   waitingForDevice?: { clip: AutomationClipSummary; points: readonly CurvePoint[] };
 };
 
@@ -38,7 +37,6 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
   const { view } = useProject();
   const automation = useAutomationCreation();
   const [draft, setDraft] = useState<Draft | null>(null);
-  const priorityError = useId();
   const submitting = useRef(false);
   const applyButton = useRef<HTMLButtonElement>(null);
   const { target, priority } = clip.content;
@@ -57,17 +55,10 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
     }
   }
   const key = draft?.key ?? currentKey;
-  const text = draft?.priority ?? String(priority);
   const channels = view?.generation === stamp.generation ? view.channels : undefined;
   const catalog = useMemo(() => automationTargetCatalog(channels ?? []), [channels]);
   const choice = catalog.flatMap(group => group.targets).find(option => option.id === key);
-  const next = /^[0-9]+$/.test(text) ? Number(text) : NaN;
-  const valid = Number.isSafeInteger(next) && next <= 0xffffffff;
-  const error = !text || valid ? "" : next > 0xffffffff
-    ? "That number is too high."
-    : "Enter a whole number, 0 or higher.";
-  const changed = key !== currentKey || next !== priority;
-  const canApply = active && !revalidating && choice && valid && changed;
+  const canApply = active && !revalidating && choice && key !== currentKey;
 
   useEffect(() => {
     if (!draft) return;
@@ -82,8 +73,8 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
   }, [draft]);
 
   const blocked = () => !active || revalidating || isProjectReplacing() || modalIsOpen();
-  const stage = (key: string, priority: string) => {
-    if (!blocked()) setDraft({ revision: stamp.revision, key, priority });
+  const stage = (key: string) => {
+    if (!blocked()) setDraft({ revision: stamp.revision, key });
   };
   const apply = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -99,7 +90,7 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
     // The edit synchronously cancels gestures. Keep this draft until its revision changes.
     submitting.current = true;
     try {
-      onEdit({ kind: "setAutomationClip", clip: clip.id, target: choice.target, priority: next }, still);
+      onEdit({ kind: "setAutomationClip", clip: clip.id, target: choice.target, priority }, still);
     } finally { submitting.current = false; }
   };
   return <form className="automation-actions automation-settings" aria-label="Automation clip settings"
@@ -111,21 +102,13 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
   }}>
     <label>Target
       <select aria-label="Automation target" value={key} disabled={!active || revalidating}
-        onChange={event => stage(event.currentTarget.value, text)}>
+        onChange={event => stage(event.currentTarget.value)}>
         {!choice && <option value={key}>{key === currentKey ? "Current target" : "Unavailable target"}</option>}
         {catalog.map(group => <optgroup key={group.channel} label={group.name}>
           {group.targets.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
         </optgroup>)}
       </select>
     </label>
-    <label>Overlap priority
-      <input aria-label="Overlap priority" inputMode="numeric" aria-invalid={error ? true : undefined} value={text}
-        aria-describedby={error ? priorityError : undefined}
-        disabled={!active || revalidating} onChange={event => stage(key, event.currentTarget.value)} />
-    </label>
     <button ref={applyButton} type="submit" aria-disabled={!canApply}>Apply settings</button>
-    <span className="automation-priority-error" id={priorityError} aria-live="polite">
-      {error}
-    </span>
   </form>;
 }
