@@ -746,6 +746,55 @@ fn project_zip_without_entries(channels: &[(&str, &str, bool)]) -> Vec<u8> {
     ))
 }
 
+fn missing_warnings() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../tests/fixtures/missing-sound-warnings.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn missing_and_undecodable_playlist_assets_match_the_browser_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("assets.grooviq");
+    let mut p = Project::new();
+    for id in [1, 2] {
+        p.arrangement
+            .audio_assets
+            .push(grooviq_project::AudioAsset {
+                id,
+                sample: SampleRef {
+                    path: "broken.wav".into(),
+                    file: None,
+                },
+                source_rate: 48000,
+                source_frames: 128,
+                original_tempo: None,
+                original_key: None,
+            });
+    }
+    p.next_id = 3;
+    save(
+        &p,
+        &SampleFiles::from([(
+            2,
+            file(
+                "broken.wav",
+                &b"These are my notes, not a sound.\n".repeat(50),
+            ),
+        )]),
+        &path,
+    )
+    .unwrap();
+    let loaded = load(&path).unwrap();
+    let fixture = missing_warnings();
+    assert_eq!(loaded.warnings, [fixture["asset"].as_str().unwrap()]);
+    assert_eq!(
+        decode_samples(&loaded).warnings,
+        [fixture["decode"].as_str().unwrap()]
+    );
+}
+
 #[test]
 fn load_never_reads_a_path_named_by_the_project() {
     let dir = tempfile::tempdir().unwrap();
@@ -776,9 +825,10 @@ fn load_never_reads_a_path_named_by_the_project() {
         loaded.warnings,
         channels
             .iter()
-            .map(|(name, ..)| format!(
-                "Channel \"{name}\": its sample is missing from the project file. Choose Find file… to hear it."
-            ))
+            .map(|(name, ..)| missing_warnings()["channel"]
+                .as_str()
+                .unwrap()
+                .replace("Kick", name))
             .collect::<Vec<_>>()
     );
     // Each channel keeps its path (to show and to relink) but has no entry name.
@@ -825,9 +875,7 @@ fn load_does_not_even_open_the_path_the_project_names() {
     assert!(loaded.samples.is_empty());
     assert_eq!(
         loaded.warnings,
-        vec![
-            "Channel \"Kick\": its sample is missing from the project file. Choose Find file… to hear it."
-        ]
+        [missing_warnings()["channel"].as_str().unwrap()]
     );
     let opened = rx.recv_timeout(std::time::Duration::from_millis(500));
     // Release the parked writer whatever happened, so the test never hangs.

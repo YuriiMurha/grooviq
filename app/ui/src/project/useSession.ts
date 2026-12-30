@@ -137,11 +137,11 @@ export function useSession(notify: Notify) {
     [],
   );
   const runFor = useCallback(
-    (at: ProjectStamp, command: (generation: number) => Promise<ProjectView>, still?: () => boolean) => {
+    (at: ProjectStamp, command: (generation: number) => Promise<ProjectView>) => {
       if (isProjectReplacing()) return Promise.resolve(false);
       return run(() =>
         isProjectReplacementPending() || projectGeneration() !== at.replacements ||
-        latest.current.view?.generation !== at.generation || (still && !still()) ? Promise.reject(STALE) : command(at.generation),
+        latest.current.view?.generation !== at.generation ? Promise.reject(STALE) : command(at.generation),
       );
     },
     [run],

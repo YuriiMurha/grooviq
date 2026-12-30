@@ -19,6 +19,7 @@ function session(...failures: Read[]) {
   const writes: string[] = [];
   const reads: string[] = [];
   const messages: string[] = [];
+  let reload = false;
   let playing = "pattern";
   let shown: ModeRead = "pattern";
   let current = true;
@@ -42,12 +43,13 @@ function session(...failures: Read[]) {
   });
 
   const change = (next: "pattern" | "song") => queue.enqueue(() =>
-    applyPlaybackMode(generation, next, () => current, (mode, message) => {
+    applyPlaybackMode(generation, next, () => current, (mode, message, stale) => {
+      reload = !!stale;
       shown = mode;
       if (message) messages.push(message);
     }));
   return {
-    queue, change, writes, reads, messages, mode: () => shown, engine: () => playing,
+    queue, change, writes, reads, messages, reload: () => reload, mode: () => shown, engine: () => playing,
     replace: () => { current = false; },
   };
 }
@@ -131,6 +133,7 @@ test("a stale switch reads the current mode without repeating the write", async 
     .mockResolvedValueOnce({ generation: 7, status: "refused", message: "Stale arrangement revision; reload arrangement" });
   await expect(s.change("song")).rejects.toThrow();
   expect(s.mode()).toBe("pattern");
+  expect(s.reload()).toBe(true);
   expect(calls.mock.calls.map(([cmd]) => cmd)).toEqual(["arrangement_view", "arrangement_mode", "arrangement_view"]);
 });
 
