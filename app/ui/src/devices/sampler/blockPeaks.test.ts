@@ -3,6 +3,19 @@ import { loadDetail } from "./blockPeaks";
 
 afterEach(() => vi.useRealTimers());
 
+it("stops a superseded request before reading the next range", async () => {
+  vi.useFakeTimers();
+  let release!: () => void;
+  const first = new Promise<void>(resolve => { release = resolve; });
+  const next = vi.fn();
+  const cancel = loadDetail(async live => { await first; if (live()) next(); }, vi.fn());
+  await vi.advanceTimersByTimeAsync(100);
+  cancel();
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(next).not.toHaveBeenCalled();
+});
+
 it("coalesces zoom, skips superseded ranges in the queue and ignores late replies", async () => {
   vi.useFakeTimers();
   let resolve!: (data: Float32Array) => void;

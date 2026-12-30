@@ -98,6 +98,36 @@ describe("Time and source coordinates", () => {
     ]);
   });
 
+  // RegionBank::prepare_trimmed in Whole, with a frame ramp through continuous.
+  it.each([
+    [0, 96000, 0, 96000, 24000, 48000],
+    [0, 30000, 0, 24000, 6000, 30000],
+    [10000, 96000, 10000, 96000, 34000, 48000],
+  ])("keeps grips forward while drawing the reversed trim %i–%i", (start, end, a, b, lo, hi) => {
+    const reversed = { ...sound, frames: 96000, trim: { start, end }, slices: [
+      { ...sound.slices[0], reverse: true }, { ...sound.slices[1], start: 48000, trigger: 24000 },
+    ] };
+    expect([start, end].map(s => timeFrame(reversed, s, "trim"))).toEqual([a, b]);
+    expect(sourceFrame(reversed, a, "trim")).toBe(start);
+    expect(visibleBlocks(reversed, { start: a, end: 24000 }, 100)[0]).toMatchObject({ start: lo, end: hi });
+    expect(timeFrame(reversed, lo)).toBe(a);
+  });
+
+  it("uses a single bin budget across adjacent unshifted blocks", () => {
+    const plain = { ...sound, slices: sound.slices.map(s => ({ ...s, trigger: s.start })) };
+    expect(peakRanges(plain, { start: 800, end: 43000 }, 513)).toEqual([{ start: 800, end: 43000, bins: 513 }]);
+  });
+
+  it("keeps a short reverse wave in the first part of a longer slot", () => {
+    const reversed = { ...sound, slices: sound.slices.map(s => ({ ...s, reverse: true })) };
+    expect(visibleBlocks(reversed, { start: 0, end: 16000 }, 160)[0]).toMatchObject({ start: 0, end: 12000, waveRight: 120 });
+  });
+
+  it("excludes the first hidden frame from the hit marks", () => {
+    expect(audibleStart(sound, 27999)).toBe(true);
+    expect(audibleStart(sound, 28000)).toBe(false);
+  });
+
   it("clips giant zoomed blocks to the viewport without losing the source offsets", () => {
     const zoom = { start: 20000, end: 24000 };
     const [block] = visibleBlocks(sound, zoom, 800);

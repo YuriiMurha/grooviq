@@ -191,12 +191,13 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const zoom = frames / span;
   const { size, center } = useMemo(() => pitchLayout(h), [h]);
   const ticks = useMemo(() => ruler(view, w, rate * 60 / sound.bpm * 4 / unit, beats), [view, w, rate, sound.bpm, unit, beats]);
-  const blocks = useMemo(() => visibleBlocks(picture, view, w).map(b =>
-    ({ ...b, top: center(b.slice.cents) - size / 2, height: size })), [picture, view, w, center, size]);
+  const from = Math.round(controls.region.start * frames), to = Math.round(controls.region.end * frames);
+  const blocks = useMemo(() => visibleBlocks({ ...picture, trim: { start: from, end: to } }, view, w).map(b =>
+    ({ ...b, top: center(b.slice.cents) - size / 2, height: size })), [picture, view, w, center, size, from, to]);
   const loaded = useDetail(command, channel, sound, view, w * scale, peaks);
-  const moving = picture !== sound;
-  const position = (source: number) => (timeFrame(picture, source * frames) - view.start) / span;
-  const source = (x: number) => sourceFrame(sound, view.start + x * span) / frames;
+  const moving = picture !== sound || from !== sound.trim.start || to !== sound.trim.end;
+  const position = (source: number) => (timeFrame(picture, source * frames, "trim") - view.start) / span;
+  const source = (x: number) => sourceFrame(sound, view.start + x * span, "trim") / frames;
   const reveal = (value: number) => {
     const x = position(value);
     if (x < 0 || x > 1) setView(moveView(view, frames, x - 0.5));

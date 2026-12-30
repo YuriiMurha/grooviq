@@ -46,22 +46,30 @@ function slotAt(sound: BlockSound, frame: number, field: "trigger" | "start") {
 
 // In Off a reverse voice begins at the far end. Leave the wave in file
 // order, but show the portion it actually plays when the slot is short.
-function heardStart({ slices, frames }: BlockSound, i: number) {
+function waveOrigin({ slices, frames, trim }: BlockSound, i: number) {
   const s = slices[i], next = slices[i + 1];
-  const duration = (next?.trigger ?? frames) - s.trigger;
-  return s.reverse ? Math.max(s.start, (next?.start ?? frames) - duration) : s.start;
+  if (!s.reverse) return s.start;
+  const limit = Math.min(next?.start ?? frames, trim.end);
+  const offset = Math.max(0, trim.start - s.start);
+  const length = Math.min(limit - s.start, (next?.trigger ?? frames) - s.trigger) - offset;
+  if (length <= 0) return s.start;
+  // The heard interval starts at the forward Start grip. Include the
+  // dimmed distance before it when indexing the wave from the trigger.
+  return Math.max(s.start, trim.start, limit - length) - offset;
 }
 
-export function sourceFrame(sound: BlockSound, time: number, slot?: number) {
+export function sourceFrame(sound: BlockSound, time: number, mode: "trim" | "wave" = "wave", slot?: number) {
   if (slot === undefined && time >= sound.frames) return sound.frames;
   const i = slot ?? slotAt(sound, time, "trigger");
-  return Math.min(sound.slices[i + 1]?.start ?? sound.frames, heardStart(sound, i) + Math.max(0, time - sound.slices[i].trigger));
+  const origin = mode === "trim" ? sound.slices[i].start : waveOrigin(sound, i);
+  return Math.min(sound.slices[i + 1]?.start ?? sound.frames, origin + Math.max(0, time - sound.slices[i].trigger));
 }
 
-export function timeFrame(sound: BlockSound, source: number) {
+export function timeFrame(sound: BlockSound, source: number, mode: "trim" | "wave" = "wave") {
   if (source >= sound.frames) return sound.frames;
   const i = slotAt(sound, source, "start");
-  return Math.min(sound.slices[i + 1]?.trigger ?? sound.frames, sound.slices[i].trigger + Math.max(0, source - heardStart(sound, i)));
+  const origin = mode === "trim" ? sound.slices[i].start : waveOrigin(sound, i);
+  return Math.min(sound.slices[i + 1]?.trigger ?? sound.frames, sound.slices[i].trigger + Math.max(0, source - origin));
 }
 
 // A split always inherits its left neighbour's trigger offset.
@@ -74,7 +82,7 @@ export function knifeFrame(sound: BlockSound, time: number) {
 
 export function audibleStart(sound: BlockSound, frame: number) {
   const i = slotAt(sound, frame, "start");
-  return heardStart(sound, i) === sound.slices[i].start && knifeFrame(sound, timeFrame(sound, frame)) === frame;
+  return waveOrigin(sound, i) === sound.slices[i].start && knifeFrame(sound, timeFrame(sound, frame)) === frame;
 }
 
 export function peakRanges(sound: BlockSound, view: FrameRange, width: number) {
@@ -111,7 +119,7 @@ export function visibleBlocks(sound: BlockSound, view: FrameRange, width: number
     const b = Math.min(view.end, next?.trigger ?? frames);
     if (b <= a) continue;
     // Both endpoints belong to this block, even when b is the next trigger.
-    const start = sourceFrame(sound, a, i), end = sourceFrame(sound, b, i);
+    const start = sourceFrame(sound, a, "wave", i), end = sourceFrame(sound, b, "wave", i);
     result.push({ slice, left: x(a), right: x(b), waveRight: x(a + (end - start)), start, end });
   }
   return result;
