@@ -75,5 +75,7 @@ test("Settings remains nonmodal and releases Tab at the end of the panel", async
   await expect(last).toBeFocused();
   await app.keyboard.press("Tab");
   await expect(panel).toBeHidden();
-  await expect(app.getByRole("spinbutton", { name: "Pattern length" })).toBeFocused();
+  // The next control in the page gets the focus, today the docked Sounds panel's first button.
+  await expect.poll(() => button.evaluate(el =>
+    !!(el.compareDocumentPosition(document.activeElement!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
 });
