@@ -1,7 +1,10 @@
 import { expect, it, vi } from "vitest";
 import type { ProjectHistoryReply } from "../api/arrangement";
 import { registerAdjustment } from "./pending";
-import { dispatchGlobalHistory, type GlobalHistoryAdapter, type HistoryEffect, type HistoryResult } from "./globalHistory";
+import { CommitQueue } from "../roll/commitQueue";
+import { NoteStore } from "../roll/noteStore";
+import { setRollHistory } from "./noteHistory";
+import { dispatchGlobalHistory, orderHistoryStep, type GlobalHistoryAdapter, type HistoryEffect, type HistoryResult } from "./globalHistory";
 
 const origin = { generation: 7, replacements: 2 };
 function harness(effect: HistoryEffect = { kind: "notes", pattern: 81 }) {
@@ -72,9 +75,9 @@ it.each([{ generation: 8, revision: 12 }, { generation: 7, revision: 10 }])("rej
 });
 it("does not settle during an active drag or mutate captured replacement identity", async () => {
   const { adapter, invoke } = harness(); const settle = vi.fn(async () => true);
-  const recordingInterrupted = vi.fn();
-  expect(await dispatchGlobalHistory(origin, false, { ...adapter, blocked: () => true, settle, recordingInterrupted })).toEqual({ status: "blocked" });
-  expect(recordingInterrupted).not.toHaveBeenCalled();
+  const notSent = vi.fn();
+  expect(await dispatchGlobalHistory(origin, false, { ...adapter, blocked: () => true, settle, notSent })).toEqual({ status: "blocked" });
+  expect(notSent).not.toHaveBeenCalled();
   expect(settle).not.toHaveBeenCalled(); expect(invoke).not.toHaveBeenCalled();
   const captured = { ...origin };
   const isCurrent = vi.fn((at: typeof origin) => at.replacements === 2);
@@ -93,9 +96,11 @@ it("replacement during the execution stamp read aborts before native history", a
 });
 it("active drag beginning during the native stamp read aborts before mutation", async () => {
   const { adapter, invoke } = harness(); let drag = false;
-  const result = await dispatchGlobalHistory(origin, false, { ...adapter, blocked: () => drag,
+  const notSent = vi.fn();
+  const result = await dispatchGlobalHistory(origin, false, { ...adapter, notSent, blocked: () => drag,
     stamp: async () => { drag = true; return { generation: 7, revision: 11 }; } });
   expect(result).toEqual({ status: "blocked" }); expect(invoke).not.toHaveBeenCalled();
+  expect(notSent).toHaveBeenCalledTimes(1);
 });
 
 const settling = (token: string) => ({
@@ -141,18 +146,18 @@ it.each(["replacement", "drag"] as const)("a %s while recording settles cancels 
   vi.useFakeTimers();
   try {
     const { adapter } = harness();
-    const recordingInterrupted = vi.fn();
+    const notSent = vi.fn();
     let interrupted = false;
     const invokeHead = vi.fn(async () => settling("original"));
     const result = dispatchGlobalHistory(origin, false, {
-      ...adapter, recordingInterrupted, invokeHead, blocked: () => cause === "drag" && interrupted,
+      ...adapter, notSent, invokeHead, blocked: () => cause === "drag" && interrupted,
       isCurrent: () => cause !== "replacement" || !interrupted,
     }, "original");
     await vi.advanceTimersByTimeAsync(8);
     interrupted = true;
     await vi.advanceTimersByTimeAsync(16);
     expect(await result).toEqual({ status: cause === "drag" ? "blocked" : "stale" });
-    expect(recordingInterrupted).toHaveBeenCalledTimes(cause === "drag" ? 1 : 0);
+    expect(notSent).toHaveBeenCalledTimes(cause === "drag" ? 1 : 0);
     expect(invokeHead).toHaveBeenCalledTimes(1);
   } finally { vi.useRealTimers(); }
 });
@@ -186,4 +191,78 @@ it("finishes pending adjustments before settlement checks whether history can pr
     expect(result.status).toBe("unsettled");
     expect(invoke).not.toHaveBeenCalled();
   } finally { off(); }
+});
+
+it.each([false, true])("a roll detached before its turn reports one unsent action (redo: %s)", async redo => {
+  const { adapter, invoke } = harness();
+  const notSent = vi.fn();
+  const close = setRollHistory({ run: vi.fn(), barrier: async () => ({ status: "cancelled", reason: "detached" }) });
+  try {
+    const result = await dispatchGlobalHistory(origin, redo, {
+      ...adapter, notSent, ordered: command => orderHistoryStep(command, () => true),
+    });
+    expect(result.status).toBe("blocked");
+    expect(notSent).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
+  } finally { close(); }
+});
+
+it("never suggests repeating a sent step with a stale reply", async () => {
+  const { adapter } = harness();
+  const notSent = vi.fn();
+  const invoke = vi.fn(async (): Promise<ProjectHistoryReply> => ({
+    status: "applied", generation: 7, revision: 10, effect: { kind: "notes", pattern: 1 },
+  }));
+  expect(await dispatchGlobalHistory(origin, false, { ...adapter, invoke, notSent })).toEqual({ status: "stale" });
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(notSent).not.toHaveBeenCalled();
+});
+
+it("never suggests repeating a sent Undo when a pattern switch cancels its barrier", async () => {
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: async () => ({ revision: 1, notes: [] }) });
+  const close = setRollHistory(roll);
+  const { adapter, invoke } = harness();
+  const notSent = vi.fn();
+  try {
+    const result = await dispatchGlobalHistory(origin, false, {
+      ...adapter, notSent, ordered: command => orderHistoryStep(command, () => true),
+      invoke: () => {
+        const reply = invoke();
+        roll.setPatternId(2);
+        return reply;
+      },
+    });
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ status: "stale" });
+    expect(notSent).not.toHaveBeenCalled();
+  } finally { close(); await roll.flush(); }
+});
+
+it("a failed roll command cancels the history step behind it as stale", async () => {
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: vi.fn() });
+  const close = setRollHistory(roll);
+  const { adapter, invoke } = harness();
+  const notSent = vi.fn();
+  try {
+    const result = await dispatchGlobalHistory(origin, false, {
+      ...adapter, notSent, ordered: command => {
+        roll.run(async () => { throw new Error("prior failure"); });
+        return orderHistoryStep(command, () => true);
+      },
+    });
+    expect(result).toEqual({ status: "stale" });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(notSent).not.toHaveBeenCalled();
+  } finally { close(); await roll.flush(); }
+});
+
+it("propagates an invalid native notes target through the roll barrier without inviting a retry", async () => {
+  const { adapter, invoke, refresh } = harness({ kind: "notes", pattern: -1 });
+  const notSent = vi.fn();
+  await expect(dispatchGlobalHistory(origin, false, {
+    ...adapter, notSent, ordered: command => orderHistoryStep(command, () => true),
+  })).rejects.toThrow("Invalid native history target");
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(refresh).not.toHaveBeenCalled();
+  expect(notSent).not.toHaveBeenCalled();
 });

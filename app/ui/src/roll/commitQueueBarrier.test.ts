@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { hasPendingInput } from "../project/pending";
 import type { NotesAck } from "../api/notes";
-import { CommitQueue, type NotesApi } from "./commitQueue";
+import { CommitQueue, rollEditsSettled, type NotesApi } from "./commitQueue";
 import { NoteStore } from "./noteStore";
 
 function deferred<Value>() {
@@ -26,7 +27,7 @@ it("holds one position behind prior notes and ahead of later commands through re
   refresh.resolve(); expect(await barrier).toEqual({ status: "completed", value: 42 });
   await queue.idle(); expect(trace).toEqual(["prior", "history", "refresh", "later"]);
 });
-it.each(["drag", "generation", "pattern"] as const)("refuses a queued barrier after %s changes", async (change) => {
+it.each(["drag", "generation", "pattern"] as const)("cancels a queued barrier without failing settlement after %s changes", async (change) => {
   const queue = setup(); const prior = deferred<NotesAck | null>(); let drag = false;
   queue.run(() => prior.promise);
   const command = vi.fn(async () => 42); const barrier = queue.barrier(command, () => drag);
@@ -35,7 +36,7 @@ it.each(["drag", "generation", "pattern"] as const)("refuses a queued barrier af
   if (change === "pattern") queue.setPatternId(9);
   prior.resolve(null); await turn();
   expect(await barrier).toMatchObject({ status: "cancelled" }); expect(command).not.toHaveBeenCalled();
-  await queue.idle(); expect(await queue.flush()).toBe(false);
+  await queue.idle(); expect(await queue.flush()).toBe(true);
 });
 it("rejects invocation during an active drag without calling the callback", async () => {
   const queue = setup(); const command = vi.fn(async () => 1);
@@ -68,6 +69,7 @@ it("detach cancels only barriers and retains an ordinary queued edit command", a
   const barrier = queue.barrier(async () => 1, () => false); queue.run(later);
   queue.detachBarriers(); expect(await barrier).toEqual({ status: "cancelled", reason: "detached" });
   prior.resolve(null); await queue.idle(); expect(later).toHaveBeenCalledTimes(1);
+  expect(await queue.flush()).toBe(true);
 });
 it("replacement cancels inflight promise immediately and a late answer cannot free a new epoch", async () => {
   const queue = setup(); const old = deferred<number>(); const next = deferred<NotesAck | null>();
@@ -136,4 +138,74 @@ it("later optimistic edit keeps its old stamp and is honestly refused after nati
   queue.commit({ add: [], update: [], delete: [] });
   held.resolve(); await barrier; await queue.idle();
   expect(sent).toEqual([1]); expect(await queue.flush()).toBe(false); expect(store.revision).toBe(2);
+});
+
+it.each(["refused", "failed"] as const)("detaching still counts a real %s operation once", async outcome => {
+  const queue = setup();
+  const gate = deferred<boolean>();
+  const result = queue.barrier(() => gate.promise, () => false, accepted => accepted);
+  queue.detachBarriers();
+  if (outcome === "failed") gate.reject(new Error("not saved"));
+  else gate.resolve(false);
+  await result;
+  expect(await queue.flush()).toBe(false);
+  expect(await queue.flush()).toBe(true);
+});
+
+it("a replacement retires an already detached callback before its late answer", async () => {
+  const queue = setup();
+  const gate = deferred<boolean>();
+  const result = queue.barrier(() => gate.promise, () => false, value => value);
+  queue.detachBarriers();
+  queue.replacing();
+  expect(await result).toEqual({ status: "cancelled", reason: "stale" });
+  queue.setGeneration(2);
+  queue.reopened();
+  expect(await queue.flush()).toBe(true);
+  gate.resolve(false);
+  await turn();
+  expect(await queue.flush()).toBe(true);
+});
+
+it.each([false, true])("a pattern switch during Undo reports only a lost note (drawn: %s)", async drawn => {
+  const store = new NoteStore();
+  store.load(1, []);
+  const notesEdit = vi.fn();
+  const queue = new CommitQueue(store, { notesEdit, patternNotes: async () => ({ revision: 1, notes: [] }) });
+  const reply = deferred<void>();
+  const undo = queue.barrier(async () => {
+    await reply.promise;
+    queue.setPatternId(9);
+    return true;
+  }, () => false);
+  if (drawn) {
+    queue.commit({ add: [{ id: -1, channel: 1, tick: 480, length: 240, key: 60, velocity: 0.8, slide: false }],
+      update: [], delete: [] });
+    expect(store.count).toBe(1);
+  }
+  reply.resolve();
+  await undo;
+  await queue.idle();
+  expect(queue.stamp().patternId).toBe(9);
+  expect(store.count).toBe(0);
+  expect(notesEdit).not.toHaveBeenCalled();
+  expect(await rollEditsSettled()).toBe(!drawn);
+  expect(await rollEditsSettled()).toBe(true);
+});
+
+it.each(["command", "edit"] as const)("dropping a stale queued %s counts only missing notes", async kind => {
+  const queue = setup();
+  const prior = deferred<NotesAck | null>();
+  queue.run(() => prior.promise);
+  const later = vi.fn(async () => null);
+  if (kind === "command") queue.run(later);
+  else queue.commit({ add: [{ id: -1, channel: 1, tick: 0, length: 240, key: 60, velocity: 1, slide: false }],
+    update: [], delete: [] });
+  queue.setGeneration(2);
+  prior.resolve(null);
+  await queue.idle();
+  expect(hasPendingInput()).toBe(false);
+  expect(await queue.flush()).toBe(kind === "command");
+  expect(later).not.toHaveBeenCalled();
+  expect(await queue.flush()).toBe(true);
 });

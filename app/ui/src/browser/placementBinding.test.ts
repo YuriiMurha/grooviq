@@ -2,7 +2,7 @@ import { expect, test, vi } from "vitest";
 import { setRollHistory, trackDrags } from "../project/noteHistory";
 import { CommitQueue } from "../roll/commitQueue";
 import { NoteStore } from "../roll/noteStore";
-import { ProjectCommandQueue, TransitionWork } from "../project/pending";
+import { ProjectCommandQueue, settleProjectEdits, TransitionWork } from "../project/pending";
 import { acceptedClipIds, clipPosition, publishInOrder, waitForDialog } from "./placementBinding";
 
 function fixture() {
@@ -75,7 +75,22 @@ test.each(["applied", "refused"])("a roll closed after send waits for the projec
     else expect(completed).toHaveBeenCalledExactlyOnceWith("applied");
     expect(await settled).toBe(true);
     expect(work.unsettled()).toBe(false);
+    expect(await settleProjectEdits()).toBe(true);
   } finally { close(); reply(); await roll.flush(); }
+});
+
+test("closing the roll during the clip check defers the send without a failed edit", async () => {
+  const { queue, work, valid, allowed } = fixture();
+  const roll = new CommitQueue(new NoteStore(), { notesEdit: vi.fn(), patternNotes: vi.fn() });
+  const close = setRollHistory(roll);
+  const send = vi.fn(async () => {});
+  try {
+    const turn = publishInOrder(job => queue.enqueue(job), work, valid, allowed, send,
+      performance.now() + 30_000, async () => close());
+    await expect(turn).resolves.toBe("deferred");
+    expect(send).not.toHaveBeenCalled();
+    expect(await settleProjectEdits()).toBe(true);
+  } finally { close(); await roll.flush(); }
 });
 
 test("a clip position uses the project meter", () => {

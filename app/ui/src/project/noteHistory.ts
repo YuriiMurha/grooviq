@@ -137,7 +137,7 @@ export async function withRollHistoryBarrier<Result>(command: (still: () => bool
   try {
     if (!still()) return { status: "cancelled", reason: "stale" };
     const value = await command(still);
-    return still() ? { status: "completed", value } : { status: "cancelled", reason: "stale" };
+    return current() ? { status: "completed", value } : { status: "cancelled", reason: "stale" };
   } catch (error) { return { status: "cancelled", reason: "failed", error }; }
 }
 
