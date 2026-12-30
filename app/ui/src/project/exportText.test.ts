@@ -25,7 +25,7 @@ describe("exportMessage", () => {
 
   it("says a file of silence is silent", () => {
     expect(exportMessage({ ...base, peakDb: -120, clipped: 0 }).text).toBe(
-      "Exported. The file is silent.",
+      "The WAV was saved, but it’s silent. Check which channels are muted and play the beat before exporting again.",
     );
   });
 

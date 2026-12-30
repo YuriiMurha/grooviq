@@ -12,6 +12,7 @@ import { ExportChecks } from "./exportChecks";
 import { exportLoops, type ExportTarget } from "./exportTarget";
 import { exportMessage, formatDuration } from "./exportText";
 import { isProjectReplacing, projectGeneration } from "./replacement";
+import { bindingFor } from "../find/bindings";
 import { Dialog } from "../kit/Dialog";
 
 const RATES = [44100, 48000, 96000] as const;
@@ -161,7 +162,7 @@ export function ExportDialog({ name, onClose }: Props) {
         <>
           <p className="modal-message export-target" aria-live="polite">
             {target?.mode === "pattern" ? <>Pattern · <strong>{target.name}</strong></>
-              : emptySong ? "The song is empty. Put a pattern into the Playlist first."
+              : emptySong ? "The Playlist is empty. To export your beat, close this window and switch to Pattern. For a song, add clips to the Playlist."
               : target?.mode === "song" ? <>
                 <strong>Whole song</strong> · {target.extent.bars} {target.extent.bars === 1 ? "bar" : "bars"}
                 {" · about "}{formatDuration(target.extent.seconds)}
@@ -212,10 +213,14 @@ export function ExportDialog({ name, onClose }: Props) {
               }}>Try again</button>
             ) : (
               <button type="button" className="btn primary" data-autofocus aria-disabled={!target || emptySong}
-                data-hint={emptySong ? "Put a pattern into the Playlist first." : "Asks where to save the file, then exports."} onClick={start}>
+                data-hint={emptySong ? "Switch to Pattern or add clips to the Playlist." : "Asks where to save the file, then exports."} onClick={start}>
                 Export…
               </button>
             )}
+            {emptySong && <button type="button" className="btn" onClick={() => {
+              onClose();
+              bindingFor("playlist")?.run();
+            }}>Show Playlist</button>}
             <button type="button" className="btn" data-hint="Closes this window without exporting." onClick={onClose}>
               Close
             </button>

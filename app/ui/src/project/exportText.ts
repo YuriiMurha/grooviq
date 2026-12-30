@@ -23,6 +23,6 @@ export function exportMessage(r: ExportResult): { text: string; warn: boolean } 
     };
   }
   // The engine floors silence at -120.
-  if (r.peakDb <= -120) return { text: "Exported. The file is silent.", warn: false };
+  if (r.peakDb <= -120) return { text: "The WAV was saved, but it’s silent. Check which channels are muted and play the beat before exporting again.", warn: false };
   return { text: `Exported. Peak ${formatPeak(r.peakDb)} dBFS.`, warn: false };
 }
