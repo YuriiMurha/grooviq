@@ -1,5 +1,6 @@
 import { FindButton } from "../find/FindButton";
 import { useFindBindings } from "../find/bindings";
+import { BrowserResize } from "./BrowserResize";
 import { SoundBrowser } from "../browser/SoundBrowser";
 import type { SoundPlacement } from "../browser/useSoundPlacement";
 import { isCompactWindow } from "./compactWindow";
@@ -353,8 +354,10 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
           </div>
           <FindButton onError={onError} />
         </>, panelControls)}
-        <SoundBrowser model={sounds.model} focusRef={sounds.focusBrowser} narrow={narrow} startDrag={sounds.startDrag}
-          cancelDrag={sounds.cancelDrag} closeRow={editing ? () => dispatch({ type: "rack" }) : undefined} />
+        <BrowserResize viewport={size?.width ?? window.innerWidth} onError={onError}>
+          <SoundBrowser model={sounds.model} focusRef={sounds.focusBrowser} narrow={narrow} startDrag={sounds.startDrag}
+            cancelDrag={sounds.cancelDrag} closeRow={editing ? () => dispatch({ type: "rack" }) : undefined} />
+        </BrowserResize>
         <div ref={area} className="pattern-workspace-content">
           <ProjectContext.Provider value={editor}>
             <div className="workspace-viewport" style={layout ? { flexBasis: layout.rack } : undefined}>

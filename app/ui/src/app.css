@@ -348,6 +348,28 @@ input[type="checkbox"] {
   overflow: hidden;
 }
 
+.browser-resize {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 5px;
+  margin-inline: -4px -1px;
+  cursor: ew-resize;
+  touch-action: none;
+  outline: none;
+}
+.browser-resize::before {
+  content: "";
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(50% - 21px);
+  height: 42px;
+  width: 2px;
+  background: var(--muted);
+}
+.browser-resize:is(:hover, :focus-visible)::before { background: var(--select); }
+.browser-resize:focus-visible::before { inset-block: 0; height: auto; }
+.browser-resize[aria-disabled="true"] { visibility: hidden; }
+
 .pattern-workspace-content {
   display: flex;
   flex: 1;
