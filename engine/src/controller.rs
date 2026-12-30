@@ -1354,7 +1354,7 @@ impl Controller {
         if let Some(ticket) = &self.preview {
             let removed = match &msg {
                 Msg::RemoveChannel(id) => *id == ticket.channel,
-                Msg::Timeline(update, ..) => update.remove_channel == Some(ticket.channel),
+                Msg::Timeline(install) => install.update.remove_channel == Some(ticket.channel),
                 Msg::Sources(edit) => edit.removes.contains(&ticket.channel),
                 _ => false,
             };
