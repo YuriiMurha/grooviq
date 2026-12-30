@@ -278,6 +278,20 @@ impl AudioProcessor {
         }
     }
 
+    /// No stream remains to play a release. Do not send it to the next device.
+    pub(crate) fn clear_detached_preview(&mut self) {
+        if self.graph.preview.is_some() || self.graph.outgoing.is_some() {
+            // The unserved end of the last block can still contain the audition.
+            self.served = BLOCK;
+        }
+        self.graph.preview = None;
+        self.graph.outgoing = None;
+    }
+
+    pub(crate) fn sampler_preview_mut(&mut self) -> Option<&mut crate::sampler_preview::Player> {
+        self.graph.preview.as_deref_mut()
+    }
+
     /// Restarts with `graph`, built for `sample_rate` in a new generation. Only
     /// [`crate::Controller::reconfigure`] calls this, with the audio callback stopped, so the
     /// old graph is freed on its thread. The transport keeps playing from the tick it reached.
@@ -313,6 +327,7 @@ impl AudioProcessor {
             .graph
             .transition_ticket()
             .or_else(|| self.unsent.as_ref().and_then(Trash::transition_ticket));
+        graph.inherit_preview(&mut self.graph);
         self.graph = graph;
         self.unsent = None;
         self.successful_blocks = 0;
@@ -597,6 +612,13 @@ impl AudioProcessor {
                     self.unsent.is_some()
                         || (!self.faulted && self.graph.sources_wait_for_worker(transaction))
                 }
+                Msg::SamplerPreview(player) => {
+                    self.unsent.is_some() || (!self.faulted && self.graph.preview_waits(player))
+                }
+                // New/Open must finish the old release on its own mixer.
+                Msg::ReplaceGraph(_) => {
+                    self.unsent.is_some() || (!self.faulted && self.graph.preview_releasing())
+                }
                 // What it replaces or removes needs a free spot to go to.
                 other => other.makes_trash() && self.unsent.is_some(),
             };
@@ -686,6 +708,17 @@ impl AudioProcessor {
                 Msg::RemoveChannel(id) => {
                     if !self.faulted {
                         self.graph.remove_channel(id);
+                    }
+                }
+                Msg::SamplerPreview(player) => {
+                    let old = if self.faulted {
+                        player.ticket.finish();
+                        Some(player)
+                    } else {
+                        self.graph.start_preview(player)
+                    };
+                    if let Some(old) = old {
+                        self.discard(Trash::SamplerPreview(old));
                     }
                 }
                 Msg::PublishSampler(mut update) => {
@@ -939,9 +972,17 @@ impl AudioProcessor {
                         }
                     }
                     Command::PlayLoops { loops } => self.play(start, Some(loops)),
-                    Command::Stop => self.stop(start),
+                    Command::Stop => {
+                        if let Some(p) = &self.graph.preview {
+                            p.ticket.finish();
+                        }
+                        self.stop(start)
+                    }
                     Command::SetTempo { bpm } => self.transport.set_bpm(start, bpm),
                     Command::AllSoundOff => {
+                        if let Some(p) = &self.graph.preview {
+                            p.ticket.finish();
+                        }
                         self.stop(start);
                         self.live.insert_meter.clear();
                         self.with_graph(Graph::all_sound_off);
@@ -1015,7 +1056,31 @@ impl AudioProcessor {
             let Some(node) = self.graph.take_departed() else {
                 break;
             };
+            // No later block can render this instance to finish its release.
+            // Retire through the normal trash path, even if the ID was reused.
+            for player in [&mut self.graph.preview, &mut self.graph.outgoing]
+                .into_iter()
+                .flatten()
+            {
+                if player.ticket.instance == node.instance {
+                    player.abort();
+                }
+            }
             self.discard(Trash::Channel(node));
+        }
+        if self.unsent.is_none() && self.graph.outgoing.as_ref().is_some_and(|p| p.silent()) {
+            let old = self.graph.outgoing.take().unwrap();
+            self.discard(Trash::SamplerPreview(old));
+        }
+        if self.unsent.is_none()
+            && let Some(p) = &mut self.graph.preview
+        {
+            if p.silent() {
+                let old = self.graph.preview.take().unwrap();
+                self.discard(Trash::SamplerPreview(old));
+            } else if let Some(old) = p.retired() {
+                self.discard(Trash::PreviewPass(old));
+            }
         }
         // One deferred release per block bounds scanning even after many swaps.
         if self.unsent.is_none()
@@ -1246,6 +1311,7 @@ impl AudioProcessor {
                     graph.keep_audio(&self.graph);
                 }
                 self.faulted = false;
+                graph.inherit_preview(&mut self.graph);
                 let leaving = std::mem::replace(&mut self.graph, graph);
                 // A pattern swap a faulted graph refused arrives with the fresh graph.
                 if self.graph.playback_mode == crate::PlaybackMode::Pattern {
@@ -1363,6 +1429,43 @@ mod tests {
         let clock = LiveClock::prepare(&mut Default::default()).unwrap();
         let p = AudioProcessor::new(SR, (140.0, (4, 4)), graph, queues, live, clock);
         (p, commands, trash)
+    }
+
+    #[test]
+    fn faulted_load_does_not_carry_a_preview_to_a_reused_channel_number() {
+        use crate::{EngineConfig, EngineState, SamplerPreview, engine_with};
+
+        let id = ChannelId(1);
+        let state = EngineState {
+            channels: vec![ChannelSetup::sampler(
+                id,
+                Some(Arc::new(SampleBuf {
+                    rate: SR,
+                    l: vec![0.25; 1024],
+                    r: vec![0.25; 1024],
+                })),
+                vec![],
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let (mut c, mut p) = engine_with(EngineConfig { sample_rate: SR }, state.clone());
+        let instance = c.channel_instance(id).unwrap();
+        c.begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+            .unwrap();
+        let mut block = [0.; BLOCK * 2];
+        p.process(&mut block, 2);
+        assert!(block.iter().any(|&v| v != 0.));
+        p.faulted = true;
+        c.load_state(state).unwrap();
+        assert_ne!(c.channel_instance(id), Some(instance));
+        p.process(&mut block, 2);
+        assert!(!p.faulted);
+        c.load_state(EngineState::default()).unwrap();
+        c.send(Command::Play).unwrap();
+        p.process(&mut [0.; 12 * BLOCK * 2], 2);
+        assert!(c.commands_drained());
+        assert!(c.live().playing);
     }
 
     #[test]
@@ -1484,6 +1587,7 @@ mod tests {
                 .unwrap(),
             );
             let update = crate::command::SamplerUpdate {
+                preview: None,
                 channel: ChannelId(1),
                 instance,
                 replace: true,
@@ -1512,6 +1616,7 @@ mod tests {
         };
         let publish = || {
             Msg::PublishSampler(Box::new(crate::command::SamplerUpdate {
+                preview: None,
                 channel: ChannelId(1),
                 instance: 0,
                 replace: true,

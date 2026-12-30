@@ -260,15 +260,10 @@ impl ResolvedTiming {
             ..self.map_frame(self.source_trim.end).unwrap()
     }
 
-    // Round directly to the target grid. Rounding to ticks first could move
-    // a hit just before the midpoint onto the next sixteenth.
     pub(crate) fn pattern_tick(&self, frame: u64, snap: bool) -> u64 {
-        let grid = if snap { GRID } else { 1 };
-        nearest(
-            frame,
-            tempo(self.bpm).unwrap(),
-            SCALE * u128::from(self.rate) * u128::from(grid),
-        ) * grid
+        grooviq_engine::SliceGrid::new(self.rate, self.bpm)
+            .expect("validated sample timing")
+            .tick(frame, snap)
     }
 
     fn frame_at_tick(&self, tick: u64) -> u64 {

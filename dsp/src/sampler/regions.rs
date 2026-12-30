@@ -107,6 +107,7 @@ pub struct RegionBank {
     slots: Box<[(Region, f64)]>,
     by_key: [u8; MAX_REGIONS],
     pub(super) mode: KeyMode,
+    preview_bpm: Option<f32>,
     one: Option<usize>,
     pub(super) trim: Option<Range<usize>>,
     pub(super) level: f32,
@@ -277,6 +278,7 @@ impl RegionBank {
             slots: slots.iter().map(|s| (s.clone(), s.rate())).collect(),
             by_key,
             mode,
+            preview_bpm: None,
             one,
             // A fully discarded source tail still has a one-frame silent voice.
             trim: playback_trim.map(|r| {
@@ -293,6 +295,28 @@ impl RegionBank {
         })
     }
 
+    /// Accepted sample tempo for scheduling preview notes. Voice rates are unchanged.
+    pub fn with_preview_bpm(mut self, bpm: f32) -> Result<Self, RegionError> {
+        if !(20.0..=400.0).contains(&bpm) {
+            return Err(RegionError::Settings);
+        }
+        self.preview_bpm = Some(bpm);
+        Ok(self)
+    }
+
+    pub fn preview_bpm(&self) -> Option<f32> {
+        self.preview_bpm
+    }
+
+    pub fn mode(&self) -> KeyMode {
+        self.mode
+    }
+
+    /// Source order, independent of the assigned MIDI keys.
+    pub fn regions(&self) -> impl ExactSizeIterator<Item = &Region> {
+        self.slots.iter().map(|(region, _)| region)
+    }
+
     pub fn trim(&self) -> Option<Range<usize>> {
         self.trim.clone()
     }
@@ -302,7 +326,7 @@ impl RegionBank {
     }
 
     /// The timing and cents ratio was computed when the bank was prepared.
-    pub(super) fn playback(&self, key: u8) -> Option<(&Region, f64)> {
+    pub fn playback(&self, key: u8) -> Option<(&Region, f64)> {
         let index = match self.mode {
             KeyMode::Slices => *self.by_key.get(key.checked_sub(FIRST_KEY)? as usize)? as usize,
             KeyMode::One(_) => self.one?,
