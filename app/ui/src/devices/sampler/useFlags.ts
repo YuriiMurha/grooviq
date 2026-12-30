@@ -1,10 +1,9 @@
 import { useCallback, useLayoutEffect, useMemo, type ButtonHTMLAttributes, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { useLatest } from "../controls/gesture";
-import { blockState, flagStep, reduceBlocks, snapFrame, type BlockGesture, type BlockSound, type SliceBlock } from "./blocks";
+import { flagStep, previewShape, snapFrame, type BlockGesture, type BlockSound, type SliceBlock } from "./blocks";
 import { sourceIdentity, type FrameRange } from "./blockView";
 import { useBlockDrag } from "./useBlockDrag";
-import type { SliceIntent } from "./useCuts";
 
 type PointerPress = { pointer: number; id: string; x: number; y: number; scale: number; origin: number; frame?: number };
 type KeyPress = { pointer: -1; id: string; key: Extract<BlockGesture, { type: "key" }> };
@@ -18,21 +17,8 @@ function move(sound: BlockSound, press: PointerPress, event: PointerEvent) {
   return frame === press.frame ? press : { ...press, frame };
 }
 
-function timingPreview(sound: BlockSound, held: Press | null, released: SliceIntent | null) {
-  if (held && released) sound = timingPreview(sound, null, released);
-  const selected = held?.id ?? released?.selected;
-  const gesture = !held ? released?.gesture : "key" in held ? held.key :
-    held.frame === undefined ? null : { type: "timing" as const, frame: held.frame };
-  if (!selected || !gesture || (gesture.type !== "timing" && !(gesture.type === "key" && gesture.focus === "flag"))) return sound;
-  // A cut can insert a neighbour while the pointer is held. Only the ID
-  // and desired time survive the edit, never a snapshot of all triggers.
-  const change = reduceBlocks({ ...blockState(sound), selected }, gesture).commands[0]?.change;
-  if (change?.type !== "triggers") return sound;
-  return { ...sound, slices: sound.slices.map((s, i) => s.trigger === change.frames[i] ? s : { ...s, trigger: change.frames[i] }) };
-}
-
 export function useFlags(sound: BlockSound, view: FrameRange, width: number, busy: boolean,
-  act: (gesture: BlockGesture, selected: string) => void, released: SliceIntent | null) {
+  act: (gesture: BlockGesture, selected: string) => void, followId?: string) {
   const { current, update, finish, draft } = useBlockDrag<Press>(JSON.stringify([sourceIdentity(sound.stamp), width, busy]));
   useLayoutEffect(() => {
     const press = current();
@@ -43,7 +29,10 @@ export function useFlags(sound: BlockSound, view: FrameRange, width: number, bus
     const held = current();
     if (held && !sound.slices.some(s => s.id === held.id)) finish();
   }, [sound.slices, current, finish]);
-  const picture = useMemo(() => timingPreview(sound, draft, released), [sound, draft, released]);
+  const picture = useMemo(() => {
+    if (!draft || (!("key" in draft) && draft.frame === undefined)) return sound;
+    return previewShape(sound, draft.id, false, "key" in draft ? draft.key : { type: "timing", frame: draft.frame! });
+  }, [sound, draft]);
 
   const handlers = useCallback((slice: SliceBlock): ButtonHTMLAttributes<HTMLButtonElement> => {
     const id = slice.id;
@@ -94,6 +83,6 @@ export function useFlags(sound: BlockSound, view: FrameRange, width: number, bus
       onBlur: () => finish(-1),
     };
   }, [sound, view, busy, current, update, finish, submit]);
-  const follow = draft && "key" in draft ? draft.id : released?.gesture.type === "key" ? released.selected : null;
+  const follow = draft && "key" in draft ? draft.id : followId;
   return { picture, held: draft?.id, handlers, follow };
 }

@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SamplerAction, SamplerTarget, SamplerView } from "../../api/sampler";
 import { ConfirmDialog } from "../../project/ConfirmDialog";
 import { ReplaceOne } from "./ReplaceOne";
 import { isProjectReplacing, onProjectReplacing } from "../../project/replacement";
 import type { useSamplerCommands } from "../useDeviceParams";
-import { blockState, reduceBlocks, type BlockGesture, type BlockResult, type BlockSound } from "./blocks";
+import { blockState, previewShape, reduceBlocks, type BlockGesture, type BlockResult, type BlockSound } from "./blocks";
 import { blockSound, sourceIdentity } from "./blockView";
 
 type Approval = { ticket: string; affectedNotes: number; action: SamplerAction };
@@ -15,12 +15,14 @@ export type SliceIntent = { gesture: BlockGesture; selected?: string; all?: bool
 export function useCuts(sound: BlockSound, channel: number, command: ReturnType<typeof useSamplerCommands>,
   onError: (message: string) => void, disabled: boolean) {
   const [pending, setPending] = useState<Question | null>(null);
-  const [released, retain] = useState<SliceIntent | null>(null);
+  const [waiting, retain] = useState<SliceIntent[]>([]);
+  const picture = useMemo(() => waiting.reduce((shown, { gesture, selected, all }) =>
+    selected ? previewShape(shown, selected, !!all, gesture) : shown, sound), [waiting, sound]);
   const [tightened, mark] = useState<string>();
   const source = sourceIdentity(sound.stamp);
   const version = useRef(0);
   useLayoutEffect(() => {
-    const reset = () => { version.current++; setPending(null); retain(null); mark(undefined); };
+    const reset = () => { version.current++; setPending(null); retain([]); mark(undefined); };
     const off = onProjectReplacing(reset);
     return () => { off(); reset(); };
   }, [source]);
@@ -28,18 +30,18 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
   function ask(question: Question) {
     // Retire presses queued before this question. Another Plan replaces its ticket.
     version.current++;
-    retain(null);
+    retain([]);
     setPending(question);
   }
 
   async function submit(target: SamplerTarget, action: SamplerAction | ((view: SamplerView) => SamplerAction | null),
-    answer?: { ticket: string; decision: "confirm" | "discard" }) {
+    answer?: { ticket: string; decision: "confirm" | "discard" }, onPublished?: () => void) {
     if (isProjectReplacing()) return;
     if (pending) setPending(null);
     const id = version.current;
     const current = () => id === version.current;
     const reply = await command(answer ? { kind: "apply", target, ...answer } : {
-      kind: "edit", target, action, current,
+      kind: "edit", target, action, current, onPublished,
       ask: (target, action, ticket, affectedNotes) => ask({ target, action, ticket, affectedNotes }),
     });
     if (current() && reply?.result.kind === "refused") onError(reply.result.message);
@@ -49,7 +51,12 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
   function act(gesture: BlockGesture, selected?: string, all = false) {
     if (disabled || pending) return;
     const intent = { gesture, selected, all };
-    retain(intent);
+    retain(list => [...list, intent]);
+    let active = true;
+    const retire = () => {
+      if (active) retain(list => list.filter(item => item !== intent));
+      active = false;
+    };
     const refuse = (message: string) => { onError(message); return null; };
     return submit({ channel, stamp: sound.stamp }, view => {
       const latest = blockSound(view);
@@ -75,11 +82,11 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
         return { kind: "playback", mode: playback.mode === "one" ? { kind: "one", slice: playback.id } : { kind: playback.mode } };
       }
       return null;
-    }).then(reply => {
+    }, undefined, retire).then(reply => {
       if (gesture.type === "tighten" && reply?.state && (reply.result.kind === "applied" || reply.result.kind === "current")) {
         mark(reply.state.trim.stamp);
       }
-    }).finally(() => retain(last => last === intent ? null : last));
+    }).finally(retire);
   }
 
   let question = null;
@@ -104,5 +111,5 @@ export function useCuts(sound: BlockSound, channel: number, command: ReturnType<
           onSelect: () => void submit(target, action, { ticket, decision: "confirm" }) },
       ]} onDismiss={cancel} />, document.body);
   }
-  return { busy: !!pending || disabled, question, act, released, tightened: tightened === sound.stamp };
+  return { busy: !!pending || disabled, question, act, picture, waiting, tightened: tightened === sound.stamp };
 }

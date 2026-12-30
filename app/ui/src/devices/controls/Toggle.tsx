@@ -18,12 +18,13 @@ export function Toggle({ id, label, does, on, onChange, disabled }: ToggleProps)
     <button
       type="button"
       role="switch"
-      disabled={disabled}
+      aria-disabled={disabled || undefined}
+      aria-description={disabled ? does : undefined}
       aria-checked={on}
       className={`dtoggle${on ? " on" : ""}`}
       data-param={id}
-      data-hint={`${does} Click to switch it ${on ? "off" : "on"}.`}
-      onClick={() => onChange(!on)}
+      data-hint={disabled ? does : `${does} Click to switch it ${on ? "off" : "on"}.`}
+      onClick={() => { if (!disabled) onChange(!on); }}
     >
       <span className="dtoggle-led" aria-hidden="true" />
       {label}

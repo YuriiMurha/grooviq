@@ -164,7 +164,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const amount = useBlockDrag<{ pointer: number; count: number }>(JSON.stringify([sourceIdentity(sound.stamp), w, total > 1]));
   const current = slices.length - 1;
   const matched = current && current <= total && hitStarts(hits, current).every((at, i) => slices[i].start === at);
-  const sent = cuts.released?.gesture;
+  const sent = cuts.waiting.filter(item => item.gesture.type === "hits").at(-1)?.gesture;
   const previewCount = amount.draft?.count ?? (sent?.type === "hits" ? sent.starts.length - 1 : undefined);
   const count = Math.min(total, previewCount ?? (matched ? current : total));
   const proposed = useMemo(() => replacementStarts(sound, hitStarts(hits, count)), [sound, hits, count]);
@@ -191,21 +191,26 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const selected = slices.find(s => s.id === id) ?? slices[0];
   const index = slices.indexOf(selected);
   const span = view.end - view.start;
-  const flags = useFlags(sound, view, w, cuts.busy || !!amount.draft, cuts.act, cuts.released);
+  const following = cuts.waiting.filter(item => item.gesture.type === "key").at(-1)?.selected;
+  const flags = useFlags(cuts.picture, view, w, cuts.busy || !!amount.draft, cuts.act, following);
   const at = flags.follow && flags.picture.slices.find(s => s.id === flags.follow)?.trigger;
   if (typeof at === "number" && (at < view.start || at >= view.end - span * 18 / Math.max(36, w))) {
     const next = moveView(view, frames, (at - view.start) / span - 0.5);
     if (next.start !== view.start) setView(next);
   }
-  const shape = useShape(sound, selected, cuts, w, h, !!flags.held || !!amount.draft);
+  const shape = useShape(flags.picture, selected, cuts, w, h, !!flags.held || !!amount.draft);
   const [preview, showTighten] = useState(false);
   const timing = useMemo(() => (preview || cuts.tightened) && sound.slices.length > 1 ? tighten(sound) : null,
     [sound, preview, cuts.tightened]);
   const modes = ["slices", "one", "whole"] as const;
   const notice = suggestions === null ? "Couldn't find hits. Cut by hand or use Grid."
     : suggestions?.omitted ? limited ? "Some hits aren't marked." : "Only the 63 strongest hits are marked." : null;
-  const picture = flags.held || flags.picture !== sound ? flags.picture : shape.picture;
-  const shown = shape.picture.slices[index];
+  const picture = shape.picture;
+  const shown = picture.slices.find(s => s.id === shape.id) ?? picture.slices[index];
+  const announced = cuts.picture.slices.find(s => s.id === shown.id)!;
+  const timingResult = !timing ? null : !cuts.tightened
+    ? `${timing.changed.length} will move · ${timing.skipped.length} cannot move`
+    : !timing.skipped.length ? null : timing.skipped.length === 1 ? "1 hit stayed where it was" : `${timing.skipped.length} hits stayed where they were`;
   const adjusting = shape.field === "cents" ? pitch(shown.cents) : shape.field === "gain"
     ? shown.gain ? (20 * Math.log10(shown.gain)).toFixed(1) + " dB" : "Silent"
     : shape.field === "fadeOut" ? Number((shown.fadeOut * 1000 / rate).toFixed(2)) + " ms" : null;
@@ -344,11 +349,9 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     </div>
     <div className="block-chart" data-tight={h < 74 || undefined}>
       {timeline}
-      {adjusting ? <span className="block-notice" role="status">{shape.all ? "All" : "Slice " + sliceNumber(shown)} · {adjusting}</span>
-      : timing ? <span className="block-notice" role="status" aria-label="Tighten result">
-        {!cuts.tightened ? `${timing.changed.length} will move · ${timing.skipped.length} cannot move`
-          : timing.skipped.length === 1 ? "1 hit stayed where it was" : `${timing.skipped.length} hits stayed where they were`}
-      </span> : notice && <span className="block-notice" role="status">{notice}</span>}
+      {(adjusting || timingResult || notice) && <span className="block-notice" aria-hidden="true">
+        {adjusting ? (shape.all ? "All" : "Slice " + sliceNumber(shown)) + " · " + adjusting : timingResult ?? notice}
+      </span>}
       <div className="block-axis" aria-hidden="true">
         {(h < 74 ? [0] : [12, 0, -12]).map(n => <span key={n} style={{ top: center(n * 100) }}>{n > 0 ? "+" : ""}{n}</span>)}
       </div>
@@ -381,9 +384,13 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         aria-label="Scroll waveform" disabled={zoom === 1} aria-valuetext={seconds(view.start, rate)}
         onChange={e => setView(moveView(view, frames, (e.target.valueAsNumber - view.start) / span))} />
     </div>
-    <span className="visually-hidden" role="status">{describe(shape.picture.slices[index], reverse)}</span>
+    <span className="visually-hidden" role="status" aria-live={shape.held ? "off" : "polite"}
+      aria-label={timingResult && !shape.held ? "Tighten result" : undefined}>
+      {!shape.held && timingResult || [describe(announced, reverse), Math.round(announced.gain * 100) + "% level",
+        Number((announced.fadeOut * 1000 / rate).toFixed(2)) + " ms fade", notice].filter(Boolean).join(", ")}
+    </span>
     {slices.length > 1 ? <ShapeStrip shape={shape} index={index} act={cuts.act} compact={w <= 593} preview={showTighten} /> :
-    <div className="block-detail" role="status" aria-label={describe(selected, reverse)}>
+    <div className="block-detail">
       <b>Slice {sliceNumber(selected)}</b><strong>{noteName(selected.key)}</strong>
       <span>{seconds(selected.start, rate)} – {seconds(slices[index + 1]?.start ?? frames, rate)}</span>
       <span>{pitch(selected.cents)}</span>{selected.reverse !== reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}

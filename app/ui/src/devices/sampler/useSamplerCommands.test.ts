@@ -150,18 +150,18 @@ it("settling the previous edit cannot remove the latest released overlay", async
   q.start(13000);
   q.start(14000);
   await act(async () => q.release[0]());
-  expect(q.result.current.released?.gesture).toEqual({ type: "timing", frame: 14000 });
+  expect(q.result.current.waiting.map(w => w.gesture)).toEqual([{ type: "timing", frame: 14000 }]);
   await act(async () => q.release[1]());
-  expect(q.result.current.released).toBeNull();
+  expect(q.result.current.waiting).toHaveLength(0);
 });
 
 it("opening a question immediately retires the released overlay", async () => {
   const q = heldCuts();
   q.start(13000);
-  expect(q.result.current.released).not.toBeNull();
+  expect(q.result.current.waiting).toHaveLength(1);
   const edit = q.calls[0];
   act(() => edit.ask!(edit.target, { kind: "recut", starts: [0] }, "question", 1));
-  expect(q.result.current.released).toBeNull();
+  expect(q.result.current.waiting).toHaveLength(0);
   expect(q.result.current.busy).toBe(true);
   await act(async () => q.release[0]());
 });
@@ -170,7 +170,7 @@ it("a newer stamp for the same source keeps a pending timing move", async () => 
   const q = heldCuts();
   q.start(13000);
   q.rerender({ owner: source, version: 2 });
-  expect(q.result.current.released?.gesture).toEqual({ type: "timing", frame: 13000 });
+  expect(q.result.current.picture.slices[1].trigger).toBe(13000);
   await act(async () => q.release[0]());
 });
 
@@ -179,6 +179,6 @@ it("a relink in the same editor drops pending gestures and their overlays", asyn
   q.start(13000);
   q.rerender({ owner: "0:9007199254740993:6", version: 1 });
   expect(q.calls[0].current!()).toBe(false);
-  expect(q.result.current.released).toBeNull();
+  expect(q.result.current.waiting).toHaveLength(0);
   await act(async () => q.release[0]());
 });
