@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { missingClips } from "./audio/media";
 import { IPC_LIMITS } from "../api/generated/contract";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, ArrangementStamp } from "../api/arrangement";
 import type { ProjectView } from "../api/project";
@@ -145,6 +146,22 @@ describe("outside edits with a native Playlist page marker", () => {
     r.views.length = 0;
     return r;
   }
+
+  it("only offers the Playlist for a referenced asset that is still missing in this project", async () => {
+    const asset = { id: 20, sample: { path: "lost.wav", file: null }, missing: true, sourceRate: 48000,
+      sourceFrames: 1000, originalTempo: null, originalKey: null };
+    const r = await ready({ audioAssets: [asset], clips: [{ ...page(0, 1, [12]).clips[0],
+      content: { type: "audio", asset: 20, sourceStart: 0, sourceEnd: 1000, gain: 1, reverse: false, fadeIn: 0, fadeOut: 0 } }] });
+    const first = r.controller.state.snapshot!;
+    let latest = first;
+    const valid = missingClips(2, new Set([20]), () => latest);
+    expect(valid()).toBe(true);
+    for (const change of [{ generation: 3 }, { clips: [] }, { audioAssets: [{ ...asset, missing: false }] },
+      { audioAssets: [{ ...asset, id: 21 }] }]) {
+      latest = { ...first, ...change };
+      expect(valid()).toBe(false);
+    }
+  });
 
   it("adopts neutral revisions without rereading pages or blocking, even when a pattern grows", async () => {
     const r = await ready();
