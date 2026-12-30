@@ -106,9 +106,9 @@ export function channelNoteOff(channel: number, key: number, press: number): Pro
 export function channelNoteOff(channel: number, key: number, press: number): Promise<number | null> {
   return invokeCommand("channel_note", { channel, key, velocity: 0, on: false, press });
 }
-/** Sets a parameter in the engine only, while a control moves; the project changes on commit. */
-export const channelParamLive = (channel: number, param: string, value: number) =>
-  invokeCommand("channel_param_live", { channel, param, value });
+/** Previews a parameter. A null value restores the current project setting. */
+export const channelParamLive = (generation: number, channel: number, param: string, value: number | null) =>
+  invokeCommand("channel_param_live", { generation, channel, param, value });
 /** The channel a MIDI keyboard plays (`null`: none). */
 export const channelSelect = (channel: number | null) => invokeCommand("channel_select", { channel });
 /** `points` (min, max) f32 pairs of the channel's sample, little-endian. */

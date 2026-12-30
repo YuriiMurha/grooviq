@@ -31,9 +31,11 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
   const sendRef = useRef<((edit: Edit) => Promise<boolean>) | null>(null);
 
   useEffect(() => {
+    const origin = contextRef.current.stamp();
     const { sink, live: sender, send } = editorSink({
       channel,
-      sendLive: (id, v) => channelParamLive(channel, id, v),
+      sendLive: (id, v) => channelParamLive(origin.generation, channel, id, v),
+      enqueueLive: work => contextRef.current.enqueueMixPreview?.(origin, channel, work) ?? work(),
       apply, acceptedView,
       stored: (id) => latest.current.stored[id] ?? latest.current.defaults(id),
       shown: setMoving,

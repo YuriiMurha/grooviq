@@ -1,15 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { beginProjectTransition } from "../project/pending";
+import { beginProjectTransition, ProjectCommandQueue } from "../project/pending";
 import type { Edit } from "../api/project";
 import { isProjectReplacing, projectReplaceFailed, projectReplaced, projectReplacing } from "../project/replacement";
 import { editorSink } from "./paramSink";
 
-function harness() {
+function harness(enqueueLive?: (work: () => Promise<void>) => Promise<void>) {
   const sent: string[] = [];
   const queued: { edit: Edit; still: () => boolean }[] = [];
   const frames: (() => void)[] = [];
   const { sink, live, send } = editorSink({
-    channel: 3,
+    channel: 3, enqueueLive: enqueueLive ?? (work => work()),
     sendLive: async (id, v) => sent.push(`${id} ${v}`),
     apply: async (edit, still) => {
       queued.push({ edit, still });
@@ -33,6 +33,42 @@ afterEach(() => {
   if (isProjectReplacing()) projectReplaceFailed();
 });
 
+it("sends both frames and lets an earlier edit finish before restoration", async () => {
+  const queue = new ProjectCommandQueue();
+  const h = harness(work => queue.enqueue(work, false));
+  for (const value of [100, 200]) {
+    h.sink.live("cutoff", value);
+    h.flush();
+    await queue.flush();
+  }
+  void queue.enqueue(async () => {
+    await Promise.resolve();
+    h.sent.push("edit");
+  });
+  h.sink.dropLive("cutoff");
+  h.sink.restore("cutoff");
+  await queue.flush();
+  expect(h.sent).toEqual(["cutoff 100", "cutoff 200", "edit", "cutoff null"]);
+});
+
+it("bounds waiting previews and keeps a restore ahead of a new drag on the same field", async () => {
+  const waiting: (() => Promise<void>)[] = [];
+  const h = harness(async work => { waiting.push(work); });
+  for (const v of [100, 200, 300]) {
+    h.sink.live("cutoff", v);
+    h.flush();
+  }
+  expect(waiting).toHaveLength(1);
+  h.sink.dropLive("cutoff");
+  h.sink.restore("cutoff");
+  for (const v of [400, 500]) {
+    h.sink.live("cutoff", v);
+    h.flush();
+  }
+  for (const work of waiting) await work();
+  expect(h.sent).toEqual(["cutoff null", "cutoff 500"]);
+});
+
 describe("an editor's sink across a project replacement", () => {
   it("nothing_new_goes_out_while_a_replacement_is_on_its_way", async () => {
     const h = harness();
@@ -43,8 +79,8 @@ describe("an editor's sink across a project replacement", () => {
     expect(h.sent).toEqual([]);
     expect(h.queued).toEqual([]);
     // The cancel that starts it may still put the old project's engine back.
-    h.sink.restore("cutoff", 650);
-    expect(h.sent).toEqual(["cutoff 650"]);
+    h.sink.restore("cutoff");
+    expect(h.sent).toEqual(["cutoff null"]);
   });
 
   it("a_failed_replacement_gives_the_editor_back", async () => {
@@ -88,7 +124,7 @@ describe("an editor's sink across a project replacement", () => {
     projectReplaced();
     // A live value pushed before, sent after: dropped at send time too.
     h.flush();
-    h.sink.restore("cutoff", 650);
+    h.sink.restore("cutoff");
     expect(await h.sink.edit("cutoff", 1)).toBe(false);
     expect(h.sent).toEqual([]);
     expect(h.queued).toEqual([]);

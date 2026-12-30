@@ -16,7 +16,7 @@ use grooviq_engine::{Instrument, media_budget::MediaBudget};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-/// The channel's sampler parameters as the engine takes them: the full `SPEC` length, in
+/// The channel's displayed sampler parameters: the full `SPEC` length, in
 /// `PARAM_IDS` order, each clamped to its range. Missing (or non-finite) values are the
 /// defaults; names that are not parameters are ignored.
 pub fn sampler_values(channel: &Channel) -> Vec<f32> {
@@ -33,6 +33,17 @@ pub fn sampler_values(channel: &Channel) -> Vec<f32> {
         });
         params[sampler::START] = start;
         params[sampler::END] = end;
+    }
+    params
+}
+
+/// A bank owns the exact trim. Its fractional display markers must not
+/// become a second trim in the engine, including on relink or cancellation.
+pub(crate) fn sampler_engine_values(channel: &Channel) -> Vec<f32> {
+    let mut params = sampler_values(channel);
+    if channel.sampler_edit.is_some() {
+        params[sampler::START] = 0.;
+        params[sampler::END] = 1.;
     }
     params
 }
@@ -272,15 +283,12 @@ pub(crate) fn channel_setups(
                 solo: c.solo,
             };
             let setup = match c.instrument {
-                InstrumentKind::Sampler => {
-                    let mut params = sampler_values(c);
-                    if c.sampler_edit.is_some() {
-                        // Only the bank supplies trim in the engine, including on relink.
-                        params[sampler::START] = 0.;
-                        params[sampler::END] = 1.;
-                    }
-                    ChannelSetup::sampler(id, samples.get(&c.id).cloned(), params, mix)
-                }
+                InstrumentKind::Sampler => ChannelSetup::sampler(
+                    id,
+                    samples.get(&c.id).cloned(),
+                    sampler_engine_values(c),
+                    mix,
+                ),
                 InstrumentKind::Synth => ChannelSetup::synth(id, synth_values(c), mix),
             };
             ChannelSetup {

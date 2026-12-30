@@ -277,7 +277,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     take: 0,
     /** Live frames are held back (a stalled stream), as `pauseLive` sets. */
     livePaused: false,
-    /** `channel_param_live` calls, last value per "channel:param". */
+    /** Last engine value per "channel:param", including history and live moves. */
     liveParams: new Map<string, number>(),
     liveTempo: null as number | null,
     dialogCalls: [] as { kind: string; options: unknown }[],
@@ -850,9 +850,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     const apply = (undo: boolean) => {
       const target = s.project.channels[channelIndex(channel)];
       const bank = instrument === "synth" ? (target.synth ??= {}) : target.sampler;
-      for (const { param, before, after } of changes) {
+      for (const { param, before, after, fallback } of changes) {
         const value = undo ? before : after;
         if (value === undefined) delete bank[param]; else bank[param] = value;
+        s.liveParams.set(`${channel}:${param}`, value ?? fallback);
       }
       if (instrument === "sampler" && changes.some(v => v.param === "start" || v.param === "end")) invalidateTrim(channel);
     };
@@ -894,7 +895,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         const before = { synth: c.synth, preset: c.preset };
         const after = { synth: presetValues(e.preset), preset: e.preset };
         if (JSON.stringify(before) === JSON.stringify(after)) return false;
-        const apply = (undo: boolean) => Object.assign(s.project.channels[channelIndex(e.channel)], clone(undo ? before : after));
+        const apply = (undo: boolean) => {
+          const target = Object.assign(s.project.channels[channelIndex(e.channel)], clone(undo ? before : after));
+          for (const [param, value] of Object.entries(synthValues(target))) s.liveParams.set(`${e.channel}:${param}`, value);
+        };
         apply(false);
         remember({ label: "Preset of " + c.name, channel: e.channel, apply,
           value: undo => ({ kind: "preset", name: (undo ? before : after).preset ?? null }) });
@@ -2845,10 +2849,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       return null;
     },
     channel_param_live: (a) => {
+      sameProject(a.generation);
       const c = s.project.channels[channelIndex(a.channel)];
-      const { spec, value } = instrumentParam(c, a.param, a.value);
-      s.liveParams.set(`${c.id}:${spec[0]}`, value);
-      if (c.kind !== "synth" && (spec[0] === "start" || spec[0] === "end")) invalidateTrim(c.id);
+      const { spec, value } = instrumentParam(c, a.param, a.value ?? 0);
+      const trim = c.kind !== "synth" && (a.param === "start" || a.param === "end");
+      const stored = c.kind === "synth" ? c.synth : c.sampler;
+      const restore = stored?.[spec[0]] ?? spec[3];
+      s.liveParams.set(`${c.id}:${spec[0]}`, a.value == null ? restore : value);
+      if (trim && a.value != null) invalidateTrim(c.id);
       return null;
     },
     channel_select: (a) => {
@@ -3349,7 +3357,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     channel_note: { channel: u32, key: u8, velocity: f32, on: bool, press: optional(u64) },
     synth_meter: { channel: u32, generation: u64, instance: optional(u64) },
     channel_mix_live: { generation: u64, channel: u32, field: str, value: optional(f32) },
-    channel_param_live: { channel: u32, param: str, value: f32 },
+    channel_param_live: { generation: u64, channel: u32, param: str, value: optional(f32) },
     channel_select: { channel: optional(u32) },
     midi_set_enabled: { id: str, enabled: bool },
     channel_waveform: { channel: u32, points: u32 },
