@@ -3,6 +3,7 @@ import { channelNoteOff, channelNoteOn, TYPING_VELOCITY } from "../api/notes";
 import { errorText } from "../api/project";
 import { modalIsOpen } from "../project/shortcuts";
 import { Press } from "./press";
+import { originalKeys } from "./originalKeys";
 import { DEFAULT_BASE, HeldKeys, accepts, keyFor, shiftOctave, type LiveNote } from "./typingKeyboard";
 
 /** The transport as the typing keyboard needs it: every change of `release` (each stop, a
@@ -22,8 +23,8 @@ export function useTypingKeyboard(
   { release, recording }: TransportEdges,
 ) {
   const held = useRef(new HeldKeys());
-  /** The press of each sounding note, by "channel:key" (one at a time per note: HeldKeys). */
-  const presses = useRef(new Map<string, Press>());
+  // Capture the release at key-down. Original can change before key-up.
+  const releases = useRef(new Map<string, () => void>());
   const base = useRef(DEFAULT_BASE);
   const report = useRef(onError);
   useEffect(() => {
@@ -35,13 +36,20 @@ export function useTypingKeyboard(
   const send = useCallback((n: LiveNote, down: boolean) => {
     const at = `${n.channel}:${n.key}`;
     if (down) {
+      const original = originalKeys(n.channel);
+      if (original) {
+        const stop = original(n.key);
+        if (stop) releases.current.set(at, stop);
+        return;
+      }
       const on = channelNoteOn(n.channel, n.key, TYPING_VELOCITY);
-      presses.current.set(at, new Press(on, (e: unknown) => report.current(errorText(e))));
+      const press = new Press(on, (e: unknown) => report.current(errorText(e)));
+      releases.current.set(at, () => { void press.release(id => channelNoteOff(n.channel, n.key, id)); });
       return;
     }
-    const press = presses.current.get(at);
-    presses.current.delete(at);
-    void press?.release((id) => channelNoteOff(n.channel, n.key, id));
+    const release = releases.current.get(at);
+    releases.current.delete(at);
+    release?.();
   }, []);
   const releaseAll = useCallback(() => {
     for (const n of held.current.releaseAll()) send(n, false);
