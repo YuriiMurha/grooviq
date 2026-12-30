@@ -1,3 +1,5 @@
+import type { Notify } from "../toast/action";
+import { nativeLibrary } from "./native";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PlacementReply, PlacementRequest } from "../api/generated/contract";
 import { invokeCommand } from "../api/ipc";
@@ -31,7 +33,7 @@ function describeClip(destination: { startTick: number; trackName?: string }, { 
 
 function bind(
   latest: Binding, waiting: (sound: Sound | null) => void,
-  reveal: (id: number) => void,
+  reveal: (id: number) => void, toast: Notify,
 ) {
   const notices = soundNotices();
   const question = soundSlot<{ name: string; notes: number; answer: (yes: boolean) => void }>();
@@ -176,7 +178,7 @@ function bind(
     ...flow, current: stamp, waiting,
     report: notices.show,
     progress: notices.progress,
-  });
+  }, nativeLibrary(invokeCommand, toast));
   const model: BrowserModel = new BrowserModel({
     ...host, current, cancelUnsent: flow.cancelUnsent,
     async undoHead() {
@@ -201,11 +203,11 @@ function bind(
   return { model, work, flow, latest, drag, notices, preview, question };
 }
 
-export function useSoundPlacement(session: Session, playlist: PlaylistModel) {
+export function useSoundPlacement(session: Session, playlist: PlaylistModel, toast: Notify) {
   const focusBrowser = useRef<() => void>(null);
   const [waiting, setWaiting] = useState<Sound | null>(null);
   const [reveal, setReveal] = useState<number>();
-  const [binding] = useState(() => bind({ session, playlist }, setWaiting, setReveal));
+  const [binding] = useState(() => bind({ session, playlist }, setWaiting, setReveal, toast));
   useLayoutEffect(() => { Object.assign(binding.latest, { session, playlist }); }, [binding, session, playlist]);
   useEffect(() => {
     void binding.flow.start();
