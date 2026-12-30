@@ -102,7 +102,7 @@ pub(crate) fn stretch(
     cache: &mut PitchCache,
     cancel: &AtomicBool,
     out: &mut Stereo,
-) -> Result<(), RenderError> {
+) -> Result<bool, RenderError> {
     check(cancel)?;
     let isolated = preroll.is_none();
     let early = preroll.unwrap_or(0);
@@ -209,7 +209,7 @@ pub(crate) fn stretch(
     if written != length {
         return Err(RenderError::Processor);
     }
-    Ok(())
+    Ok(period.is_some())
 }
 
 fn fade(i: usize, frames: usize) -> f32 {
@@ -307,6 +307,7 @@ fn has_onset(
     // Stagger 5 ms windows by half a window to catch split attacks.
     // Accumulate stereo power, difference power and total variation together.
     let half = input.rate as usize / 400;
+    let scale = 48000. / f64::from(input.rate);
     let mut previous = [0.; 3];
     let mut history = [[0f64; 2]; 12];
     let mut pending = [[false; 2]; 2];
@@ -326,11 +327,7 @@ fn has_onset(
                 block[2] += d.abs();
             }
         }
-        let [signal, diff, variation] = if source.len() <= half && start == source.start {
-            block
-        } else {
-            std::array::from_fn(|b| previous[b] + block[b])
-        };
+        let [signal, diff, variation] = std::array::from_fn(|b| previous[b] + block[b]);
         previous = block;
         let power = [signal, diff];
         // Squared L1 / squared L2 estimates the number of active differences.
@@ -343,12 +340,13 @@ fn has_onset(
             if pending[1][band] && now <= 1.5 * prior {
                 rising[band] = rising[band].max(prior);
             }
-            if start >= source.start + half || end == source.end {
+            // Include the last full window before a cut placed inside an attack.
+            if start + half >= source.start {
                 peak[band] = peak[band].max(now);
                 let loudest = history[1..].iter().map(|p| p[band]).fold(0., f64::max);
                 // A second hat can arrive within the 30 ms history. Compare
                 // dense high-frequency changes to the last 5 ms in that case.
-                let fast = band == 1 && diff > 0.01 * signal;
+                let fast = band == 1 && diff > 0.01 * scale * scale * signal;
                 let threshold = if fast { prior } else { loudest };
                 pending[1][band] = (band == 0 || dense) && now > SIX_DB_POWER * threshold;
                 if pending[1][band] && source.end - end < 2 * half {
@@ -378,12 +376,24 @@ pub(crate) fn music(
                 .min(next.dest.len() / 2)
                 .min(section.dest.len() / 2)
         });
-        let start = section.dest.start;
-        let attack: Vec<_> = (start..out.left.len())
+        let window = input.rate as usize / 200;
+        let end = section.source.end + (overlap as f64 * section.tempo).ceil() as usize + window;
+        let covered = section.source.start..end.min(input.left.len());
+        // Finish the crossfade before a hit so it comes from just one render.
+        let at_cut = section.source.start..(section.source.start + 2 * window).min(covered.end);
+        let pre_fade = if previous > 0 && has_onset(input, &at_cut, cancel)? {
+            previous
+        } else {
+            0
+        };
+        let start = section.dest.start - pre_fade;
+        let attack: Vec<_> = (start..start + previous)
             .map(|k| [out.left[k], out.right[k]])
             .collect();
         let mut preroll = (3 * previous).min(section.dest.len() / 2);
-        if preroll > 0 && has_onset(input, &section.source, cancel)? {
+        if pre_fade > 0 {
+            preroll = 0;
+        } else if preroll > 0 && has_onset(input, &covered, cancel)? {
             preroll = preroll.min(input.rate as usize / 1000);
         }
         out.left.truncate(start);
@@ -392,7 +402,7 @@ pub(crate) fn music(
             input,
             section,
             overlap,
-            Some(preroll),
+            Some(preroll + pre_fade),
             &mut cache,
             cancel,
             out,

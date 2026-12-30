@@ -938,3 +938,78 @@ fn music_double_speed_has_full_preroll_at_192khz() {
     assert_eq!(a.frames(), 72000);
     assert!(rms(&a.left()[50000..], &a.right()[50000..]) > 0.1);
 }
+
+#[test]
+fn drums_low_bass_steps() {
+    let mut worst = 0f32;
+    for hz in [31., 32.7, 41., 49.] {
+        let s: Vec<_> = tone(10000, 48000, hz).into_iter().map(|x| x * 2.).collect();
+        let normal = 0.5 * std::f32::consts::TAU * hz as f32 / 48000.;
+        for ms in [30, 36, 45, 60, 120] {
+            let end = ms * 48;
+            let cut = end * 7 / 5;
+            let mut p = plan(10000, cut + 10000 - end, WarpMode::Drums);
+            p.source.insert(1, end);
+            p.destination.insert(1, cut);
+            p.cents.push(0);
+            for protected in [false, true] {
+                if protected {
+                    p.hits.push(end);
+                }
+                let a = render(&s, &s, 48000, &p).unwrap();
+                let (at, step) = a
+                    .left()
+                    .windows(2)
+                    .map(|w| (w[1] - w[0]).abs() / normal)
+                    .enumerate()
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap();
+                worst = worst.max(step);
+                eprintln!("low {hz} {ms} {protected} {step:.4} at {at} cut {cut}");
+            }
+        }
+    }
+    assert!(worst <= 3., "worst {worst}");
+}
+
+#[test]
+fn sustained_before_hit() {
+    for (hz, cents, factor) in [
+        (220., 1200, 1.),
+        (440., 700, 1.5),
+        (440., 1200, 1.),
+        (220., 1200, 2.),
+        (55., -1200, 1.),
+        (35., 300, 1.),
+    ] {
+        let mut worst = 0f64;
+        for at in [12000, 24000, 27131] {
+            let mut l = tone(55200, 48000, hz);
+            let mut r: Vec<_> = (0..55200)
+                .map(|i| (0.25 * libm::cos(std::f64::consts::TAU * hz * i as f64 / 48000.)) as f32)
+                .collect();
+            for (i, v) in l[48000..].iter_mut().enumerate() {
+                let t = i as f64 / 48000.;
+                *v = (0.7 * libm::cos(std::f64::consts::TAU * 130. * t) * libm::exp(-110. * t))
+                    as f32;
+            }
+            r[48000..].fill(0.);
+            let end = at + ((48000 - at) as f64 * factor) as u64;
+            let mut p = plan(55200, end + 7200, WarpMode::Music);
+            p.source = vec![0, at, 48000, 55200];
+            p.destination = vec![0, at, end, end + 7200];
+            p.cents = vec![0, cents, 0];
+            let a = render(&l, &r, 48000, &p).unwrap();
+            for k in at as usize - 96..=at as usize + 240 {
+                worst = worst.min(
+                    20. * libm::log10(
+                        rms(&a.left()[k..k + 96], &a.right()[k..k + 96]) * std::f64::consts::SQRT_2
+                            / 0.25,
+                    ),
+                );
+            }
+        }
+        assert!(worst.is_finite());
+        eprintln!("sustained before hit {hz} {cents} {factor} {worst:.3}");
+    }
+}

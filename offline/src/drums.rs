@@ -3,10 +3,6 @@ use crate::warp::{Resampler, Stereo, check, pitch};
 use crate::{RenderError, StereoView};
 use std::sync::atomic::AtomicBool;
 
-fn short(frames: usize, rate: u32) -> bool {
-    frames < (rate as usize * 30).div_ceil(1000)
-}
-
 // Continue the last few milliseconds from the closest matching waveform.
 // Mirroring alone reverses phase and can cancel a sustained bass at the cut.
 pub(crate) fn tail_period(
@@ -15,20 +11,27 @@ pub(crate) fn tail_period(
     cancel: &AtomicBool,
 ) -> Result<Option<usize>, RenderError> {
     let len = input.rate as usize / 200;
-    // Short tails may not contain a full bass cycle. An unmatched repeat
-    // can leak through the stretcher even with no shift at the join.
-    if short(range.len(), input.rate) {
+    if range.len() < 3 * len {
         return Ok(None);
     }
+    let stride = (len / 32).max(1);
+    let mut energy = 0.;
+    for ch in [input.left, input.right] {
+        for i in (range.end - len..range.end).step_by(stride) {
+            let v = f64::from(ch[i]);
+            energy += v * v;
+        }
+    }
+    // Mirror unless the repeat error is at least 30 dB below the tail.
     let mut best = None;
-    let mut min = f64::INFINITY;
-    for lag in len..=(6 * len).min(range.len().saturating_sub(2 * len)) {
+    let mut min = 0.001 * energy;
+    for lag in len..=(8 * len).min(range.len() - 2 * len) {
         if lag % 32 == 0 {
             check(cancel)?;
         }
         let mut diff = 0.;
         for ch in [input.left, input.right] {
-            for i in (range.end - len..range.end).step_by((len / 32).max(1)) {
+            for i in (range.end - len..range.end).step_by(stride) {
                 let v = f64::from(ch[i]) - f64::from(ch[i - lag]);
                 diff += v * v;
             }
@@ -44,6 +47,7 @@ pub(crate) fn tail_period(
 fn anchor(
     input: StereoView<'_>,
     section: &Section,
+    matched: bool,
     out: &mut Stereo,
     cancel: &AtomicBool,
 ) -> Result<usize, RenderError> {
@@ -75,11 +79,11 @@ fn anchor(
         section.dest.start..section.dest.end + 1,
         &attack,
         dry,
-        // An advance can pull the repeated continuation's seam into the tail.
-        if short(section.source.len(), input.rate) {
-            dry..=dry
-        } else {
+        // A mirrored continuation reverses phase. Keep its join in place.
+        if matched {
             dry - join..=dry + join
+        } else {
+            dry..=dry
         },
         cancel,
     )?;
@@ -106,7 +110,7 @@ pub(crate) fn drums(
             }
         } else {
             // Keep the first continuation sample even at the largest shift.
-            stretch(
+            let matched = stretch(
                 input,
                 section,
                 input.rate as usize / 200 + 1,
@@ -115,7 +119,7 @@ pub(crate) fn drums(
                 cancel,
                 out,
             )?;
-            let stretched = anchor(input, section, out, cancel)?;
+            let stretched = anchor(input, section, matched, out, cancel)?;
             tail = Some((
                 [out.left.pop().unwrap(), out.right.pop().unwrap()],
                 stretched.min(section.dest.len() / 2),
@@ -129,6 +133,15 @@ pub(crate) fn drums(
                     let length = (input.rate as usize / 1000).min(previous);
                     let delta = [input.left, input.right][ch][section.source.start - 1]
                         - samples[start - 1];
+                    let fade = (5 * length).min(previous);
+                    let slope = samples[start - fade..start]
+                        .windows(2)
+                        .map(|w| (w[1] - w[0]).abs())
+                        .fold(0., f32::max);
+                    // Spread steep corrections over up to 5 ms, without touching the dry attack.
+                    let needed =
+                        (delta.abs() / (1.5 * slope).max(f32::MIN_POSITIVE)).ceil() as usize;
+                    let length = needed.clamp(length, fade);
                     for i in 0..length {
                         samples[start - 1 - i] += delta * (1. - i as f32 / length as f32);
                     }
