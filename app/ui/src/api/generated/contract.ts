@@ -284,11 +284,7 @@ export type DelayReply = {
 /**
  * JSON range: 0 through 2^53 - 1 project replacements.
  */
-generation: number,
-/**
- * JSON range: 0 through 2^53 - 1 arrangement edits.
- */
-revision: number, sampleRate: number, delay: MixerDelay, };
+generation: number, sampleRate: number, delay: MixerDelay, };
 
 export type DetectorDelay = { from: number, pre: boolean, arrivalFrames: number, waitFrames: number, critical: boolean, };
 
