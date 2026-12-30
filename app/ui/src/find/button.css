@@ -1,0 +1,59 @@
+.find-button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  height: var(--control-height);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--well);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.find-button:hover { color: var(--text); background: var(--raised); }
+.find-button kbd { font: 11px var(--mono); }
+@media (width < 1460px) {
+  .find-button span { display: none; }
+}
+@media (max-width: 1269px) {
+  .find-button { padding: 0; width: var(--control-height); justify-content: center; }
+  .find-button kbd { display: none; }
+}
+.toolbar .panel-controls { gap: 6px; }
+@media (min-width: 1270px) {
+  /* Let project and pattern share the space left after the output chip fits. */
+  .app .toolbar .toolbar-project { flex-basis: 0; }
+  .app .toolbar .pattern-anchor { flex: .5 0 142px; max-width: 208px; }
+}
+@media (min-width: 1270px) and (max-width: 1520px) {
+  .app > .toolbar:has(.find-button) { gap: 8px; }
+  .app .toolbar .toolbar-audio { min-width: 156px; }
+}
+@media (min-width: 890px) and (max-width: 940px) {
+  .app > .toolbar:has(.find-button) { gap: 4px; padding-inline: 5px; }
+}
+@media (max-width: 690px) {
+  .app > .toolbar:has(.find-button) { gap: 2px; padding-inline: 2px; }
+  .toolbar .panel-controls, .app .toolbar .toolbar-audio { gap: 2px; }
+  .app .toolbar .meter { width: 24px; }
+  .app .toolbar .mx-workspace-toggle { padding-inline: 2px; }
+  .app .toolbar .transport-buttons { gap: 1px; }
+}
+@media (min-width: 1270px) and (max-width: 1359px) {
+  .app > .toolbar:has(.find-button) { gap: 6px; padding-inline: 8px; }
+  .find-button { padding-inline: 5px; }
+  .app .toolbar .toolbar-audio { min-width: 116px; }
+  .app .toolbar .chip-latency { display: none; }
+  .app .toolbar .meter { width: 56px; }
+  .app .toolbar .popover { right: -64px; }
+}
+@media (min-width: 890px) and (max-width: 960px) {
+  .app:has(.pattern-workspace[data-short-transport]) .toolbar {
+    & .pattern-anchor { min-width: 85px; }
+    & .pattern-chip { gap: 3px; padding-inline: 4px; }
+    & .pattern-chip :is(i, .pattern-number) { display: none; }
+    & .panel-controls { gap: 2px; }
+  }
+}

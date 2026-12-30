@@ -17,7 +17,7 @@ test("startup snapshot and concurrent live events each toast once", async ({ app
   await expect(messages.getByText("qa-startup-info", { exact: true })).toHaveCount(0);
   await expect(messages.getByText("qa-overlap", { exact: true })).toHaveCount(1);
   await mock.emitBatch(...[4, 5].map<EventArgs>((id) => ["audio-event", { id, kind: "no-device", message: "qa-repeat" }]));
-  await expect(messages.getByText("qa-repeat", { exact: true })).toHaveCount(2);
+  await expect(messages.getByText("qa-repeat", { exact: true })).toHaveCount(1);
   await messages.getByRole("button", { name: "Dismiss" }).first().click();
   await mock.emit("audio-event", { id: 3, kind: "no-device", message: "qa-overlap" });
   await expect(messages.getByText("qa-overlap", { exact: true })).toHaveCount(0);
@@ -134,8 +134,8 @@ test.describe("startup replay with delayed master observations", () => {
     expect(shown[1]).toBeGreaterThan(0);
     expect(await bars.first().evaluate(element => getComputedStyle(element).backgroundColor))
       .not.toEqual(await bars.last().evaluate(element => getComputedStyle(element).backgroundColor));
-    await mock.emitBatch(...[4, 5].map<EventArgs>((id) => ["audio-event", { id, kind: "no-device", message: "qa-distinct" }]));
-    await expect(messages.getByText("qa-distinct", { exact: true })).toHaveCount(2);
+    await mock.emitBatch(...[4, 5].map<EventArgs>((id) => ["audio-event", { id, kind: "no-device", message: `qa-distinct-${id}` }]));
+    await expect(messages.getByText(/^qa-distinct-/)).toHaveCount(2);
   });
 
   test("every live event clears pending peaks even when its toast identity is duplicated", async ({ app, mock }) => {
