@@ -97,6 +97,11 @@ jobs:
     steps: &rust_steps
       - uses: actions/checkout@v5
         timeout-minutes: 3
+      - name: Check Mac retry age
+        if: runner.os == 'macOS' && github.event_name == 'push' && github.run_attempt > 1
+        run: |
+          stamp=$(git show -s --format=%ct HEAD)
+          (( $(date +%s) - stamp <= 172800 )) || { echo "::error::This run is too old to repeat. Start a new one."; exit 1; }
       - name: Windows Python UTF-8 workflow policy
         if: runner.os == 'macOS'
         run: make test-windows-python-policy

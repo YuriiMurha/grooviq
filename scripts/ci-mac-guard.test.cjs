@@ -1,6 +1,9 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
+const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
 const { githubReads, readAudit, failureReason, AuditFailure } = require("./ci-mac-guard.cjs");
 const { fixture, at, now, tree, base, list, ci, full, guards, workflow, artifact } =
   require("./ci-mac-guard-fixture.cjs");
@@ -309,7 +312,7 @@ test("scheduled reconciliation recovers missing delivery and qualifies the new f
   f.guard.event = f.context.event = "schedule";
   delete f.context.upstream;
   f.routes[full] = list([f.canary]);
-  f.canary.created_at = "2026-11-05T12:00:00Z";
+  f.canary.created_at = "2026-11-30T12:00:00Z";
   f.canary.event = "workflow_dispatch";
   f.publish(await f.produce());
   assert.equal(await f.approve(), true);
@@ -580,7 +583,11 @@ test("source history limit identifies the filtered row cap and the full history 
     f.publish(await f.produce());
     f.routes[key] = key === ci ? list([f.mainRun, f.run, ...olderRuns(f.run, count - 2)])
       : list(olderRuns(f.canary, count));
+    f.context.histories = new Map();
     await assert.rejects(f.produce(), { message: "unproven audit: source history limit" });
+    assert.deepEqual([...f.context.histories.values()], [
+      key === ci ? "CI pushes (72h) 1000/1000 (limit exhausted)" : "full Mac (72h) 2400/2400 (limit exhausted)",
+    ]);
     assert.equal(await f.approve(), false);
   }
 });
@@ -652,7 +659,7 @@ for (const [label, change] of [
   ["new batch attempt", f => { f.run.run_attempt++; }],
   ["wrong live tree", f => { f.run.head_commit.tree_id = base; }],
   ["unassessed same-tree canary", f => { f.routes[full] = list([f.canary]); }],
-  ["older run newly red", f => { f.canary.created_at = "2026-11-05T12:00:00Z";
+  ["older run newly red", f => { f.canary.created_at = "2026-11-30T12:00:00Z";
     f.canary.updated_at = at("12:31:59"); f.canary.conclusion = "failure"; f.routes[full] = list([f.canary]); }],
   ["pending dispatch", f => { f.canary.status = "queued"; f.canary.event = "workflow_dispatch";
     f.routes[full] = list([f.canary]); }],
@@ -798,11 +805,69 @@ for (const [label, key, malformed] of [
   });
 }
 
-function olderRuns(run, count, created = "2026-11-12T12:00:00Z") {
+function olderRuns(run, count, created = "2026-12-01T18:00:00Z") {
   return Array.from({ length: count }, (_, i) => ({
     ...run, id: 100 + i, created_at: created, updated_at: created,
   }));
 }
+
+test("warn at 80% of the 72-hour source window without extra reads or changes to the audit", async () => {
+  const f = fixture();
+  const baseline = await f.produce();
+  const other = { ...f.run, head_sha: base, head_commit: { id: base, tree_id: base } };
+  const unrelated = { ...f.canary, event: "workflow_dispatch", head_branch: "topic" };
+  const get = f.api.get;
+  for (const extra of [0, 1]) {
+    let reads = 0;
+    f.api.get = path => { reads++; return get(path); };
+    f.context.histories = new Map();
+    const pushes = olderRuns(other, 798 + extra);
+    const fullRuns = olderRuns(unrelated, 1919 + extra).map(r => ({ ...r, id: r.id + 3000 }));
+    f.routes[ci] = list([f.run, ...pushes, { ...pushes[0], id: 7000,
+      created_at: "2026-10-01T00:00:00Z" }]);
+    f.routes[full] = list(fullRuns);
+    assert.deepEqual(await f.produce(), baseline);
+    assert.equal(reads, 2 + 8 + extra + 20 + 1);
+    assert.deepEqual([...f.context.histories.values()].sort(), extra ? ["CI pushes (72h) 800/1000", "full Mac (72h) 1920/2400"] : []);
+  }
+});
+
+test("the guard CLI warns once at 80% even with a missing or read-only summary", t => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-warning-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const preload = join(dir, "preload.cjs"), event = join(dir, "event.json"), summary = join(dir, "summary");
+  const audit = join(dir, "mac-audit.json");
+  writeFileSync(event, JSON.stringify({ repository: { id: 1459356589, default_branch: "main" },
+    workflow_run: fixture().run }));
+  writeFileSync(preload, `
+    Date.now = () => Date.parse("2026-12-02T12:23:05Z");
+    let f;
+    global.fetch = async url => {
+      if (!f) {
+        const { fixture, ci, list, base } = require(${JSON.stringify(require.resolve("./ci-mac-guard-fixture.cjs"))});
+        f = fixture();
+        const other = { ...f.run, head_sha: base, head_commit: { id: base, tree_id: base } };
+        f.routes[ci] = list([f.run, ...(${olderRuns.toString()})(other, 799)]);
+      }
+      return Response.json(await f.api.get(url.split("/grooviq/")[1]));
+    };
+  `);
+  const warning = "Receipt history at or above 80%: CI pushes (72h) 800/1000";
+  for (const mode of ["missing", "read-only", "writable"]) {
+    if (mode !== "missing") writeFileSync(summary, "prior content\n");
+    const permissions = mode === "read-only" ? ["--permission", "--allow-fs-read=*", `--allow-fs-write=${audit}`] : [];
+    const result = spawnSync(process.execPath, [...permissions, "--require", preload, require.resolve("./ci-mac-guard.cjs")],
+      { encoding: "utf8", timeout: 5000, env: { ...process.env, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary,
+        GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: "workflow_run", GITHUB_RUN_ID: "50", GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_REPOSITORY: "YuriiMurha/grooviq", GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, GITHUB_TOKEN: "fixture" } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.split("\n").filter(line => line.startsWith("::warning::")), ["::warning::" + warning]);
+    assert.equal(JSON.parse(readFileSync(audit, "utf8")).records[0].result, "full");
+    rmSync(audit);
+    if (mode === "missing") assert.equal(existsSync(summary), false);
+    else assert.equal(readFileSync(summary, "utf8"), "prior content\n" + (mode === "writable" ? warning + "\n\n" : ""));
+  }
+});
 
 test("the archive redirect shares the 120-request limit even with concurrent reads", async t => {
   let requests = 0, downloads = 0;
@@ -974,12 +1039,39 @@ test("an empty filtered page cannot prove the end of CI history", async () => {
   await assert.rejects(f.produce(), /unproven audit/);
 });
 
-test("the 31-day walk includes the cutoff and stops after the first page with older rows", async () => {
+test("a missing completion inside the 72-hour source window still blocks an audit", async () => {
+  const f = fixture();
+  for (const created_at of ["2026-11-30T12:23:05Z", "2026-11-29T12:23:05Z"]) {
+    f.context.upstream = { ...f.run, id: 97, created_at };
+    await assert.rejects(f.produce(), { message: "unproven audit: completion missing" });
+  }
+});
+
+test("a recent retry of an expired push or canary is outside the 72-hour evidence window", async () => {
+  for (const key of [ci, full]) {
+    const f = fixture();
+    const old = { ...(key === ci ? f.run : f.canary), id: 97, run_attempt: 2, conclusion: "failure",
+      created_at: "2026-11-29T12:23:04Z", updated_at: at("12:20:00") };
+    f.routes[key] = list(key === ci ? [f.run, old] : [old]);
+    f.context.upstream = old;
+    const audit = await f.produce();
+    assert.deepEqual(audit.records.map(r => r.id), [f.run.id]);
+    f.publish(audit);
+    if (key === ci) f.routes[ci] = list([f.mainRun, f.run, old]);
+    assert.equal(await f.approve(), true);
+    old.created_at = "2026-11-29T12:32:00Z";
+    assert.equal(await f.approve(), false, "an in-window failure still vetoes reuse");
+    f.routes["actions/runs/97/attempts/2/jobs?per_page=30"] = { total_count: 0, jobs: [] };
+    assert.equal((await f.produce()).records.find(r => r.id === old.id).result, "fail");
+  }
+});
+
+test("the 24-hour guard walk includes the cutoff and stops after the first page with older rows", async () => {
   const f = fixture();
   f.publish(await f.produce());
-  const cutoff = "2026-11-01T12:32:00Z";
-  const old = olderRuns(f.guard, 3000, "2026-11-01T12:31:59Z");
-  old[0].head_repository = { id: 1 };
+  const cutoff = "2026-12-01T12:32:00Z";
+  const old = olderRuns(f.guard, 3000, "2026-12-01T12:31:59Z");
+  Object.assign(old[0], { run_attempt: 2, status: "in_progress", conclusion: null, updated_at: at("12:31:30") });
   f.routes[guards] = list([f.guard, ...old]);
   const get = f.api.get;
   const pages = [];
@@ -989,7 +1081,7 @@ test("the 31-day walk includes the cutoff and stops after the first page with ol
   };
   assert.equal(await f.approve(), true);
   assert.deepEqual(pages, [1, 1]);
-  old[0].created_at = old[0].updated_at = cutoff;
+  old[0].created_at = cutoff;
   assert.equal(await f.approve(), false);
 });
 

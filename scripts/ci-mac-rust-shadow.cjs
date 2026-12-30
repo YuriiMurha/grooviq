@@ -338,6 +338,7 @@ async function observe() {
   } catch {
     result = wouldRun("evidence-unavailable");
   }
+  guard?.reportHistory(env.GITHUB_STEP_SUMMARY);
   result = {
     ...result, receiptReads, receiptMs: receiptMs ?? Math.round(performance.now() - started),
     ...(guard?.metrics() ?? { guardReads: 0, guardMs: 0 }),
