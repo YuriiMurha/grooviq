@@ -14,16 +14,22 @@
 }
 .find-button:hover { color: var(--text); background: var(--raised); }
 .find-button kbd { font: 11px var(--mono); }
+@media (width < 1460px) {
+  .find-button span { display: none; }
+}
 @media (max-width: 1269px) {
   .find-button { padding: 0; width: var(--control-height); justify-content: center; }
-  .find-button span, .find-button kbd { display: none; }
+  .find-button kbd { display: none; }
 }
 .toolbar .panel-controls { gap: 6px; }
-@media (min-width: 1270px) and (max-width: 1460px) {
+@media (min-width: 1270px) {
+  /* Let project and pattern share the space left after the output chip fits. */
+  .app .toolbar .toolbar-project { flex-basis: 0; }
+  .app .toolbar .pattern-anchor { flex: .5 0 142px; max-width: 208px; }
+}
+@media (min-width: 1270px) and (max-width: 1520px) {
   .app > .toolbar:has(.find-button) { gap: 8px; }
   .app .toolbar .toolbar-audio { min-width: 156px; }
-  .app .toolbar .chip-name { max-width: 68px; }
-  .app .toolbar .pattern-anchor { min-width: 142px; }
 }
 @media (min-width: 890px) and (max-width: 940px) {
   .app > .toolbar:has(.find-button) { gap: 4px; padding-inline: 5px; }
@@ -36,6 +42,8 @@
   .app .toolbar .transport-buttons { gap: 1px; }
 }
 @media (min-width: 1270px) and (max-width: 1359px) {
+  .app > .toolbar:has(.find-button) { gap: 6px; padding-inline: 8px; }
+  .find-button { padding-inline: 5px; }
   .app .toolbar .toolbar-audio { min-width: 116px; }
   .app .toolbar .chip-latency { display: none; }
   .app .toolbar .meter { width: 56px; }

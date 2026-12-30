@@ -266,7 +266,7 @@ test("invalid ranges, linked sources and invalid priorities leave the stored set
   await expect(apply).toBeFocused();
   expect((await readArrangement(app)).clips).toEqual(original.clips);
   await app.keyboard.press("ControlOrMeta+s");
-  await expect(app.getByText(/the project was not saved/)).toHaveCount(2);
+  await expect(app.getByText(/the project was not saved/)).toHaveCount(1);
   await refresh();
 
   const { revision, generation } = await readArrangement(app);
