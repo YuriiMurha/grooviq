@@ -974,6 +974,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         <canvas key={displayAttempt} ref={canvas} tabIndex={0} role="application" aria-label="Playlist clips" aria-disabled={busy} aria-describedby="playlist-help" data-renderer={rendererKind}
           data-hint="Draw places the selected pattern. Drag moves a clip, Alt-drag copies it; select a clip to resize its edges. Slice cuts inside a clip on release. Escape cancels." onPointerDown={down} onPointerMove={event => move(event)} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}
           onDragOver={dragOver} onDragLeave={clearPatternDrop} onDrop={drop} onKeyDown={key} onFocus={focusGrid} onBlur={blurGrid} />
+        {!busy && snapshot?.total === 0 && dropTrack === null && !cursorRect && drawSource &&
+          <p className="playlist-empty">The Playlist is empty. {tool !== "draw" && "Choose Draw. "}
+            Click a track to place <bdi>{drawSource.name}</bdi>, or drop an audio file on it.</p>}
         {edge && targetTrack !== null && <div className={`playlist-placement-edge ${edge}`}>
           <span aria-hidden="true">{edge === "above" ? "↑" : "↓"}</span> Place on {trackName(targetTrack)}
         </div>}
@@ -1024,6 +1027,5 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }} />}
     {message && !needsReload && <p role="alert" className="playlist-error">{message}</p>}
     {missingAsset !== null && <p className="playlist-readonly">The audio file for this clip is missing.</p>}
-    {!state.busy && state.media === null && snapshot?.total === 0 && dropTrack === null && <p className="playlist-empty">Draw a pattern or drop an audio file onto a track.</p>}
   </section>;
 }
