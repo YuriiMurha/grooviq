@@ -99,6 +99,19 @@ it("a nonselected target summary arriving after replacement cannot invalidate cu
   expect(await pending).toEqual({ status: "stale" }); expect(adopt).not.toHaveBeenCalled(); expect(invalidate).not.toHaveBeenCalled();
 });
 
+it("reads the bank and publishes a completed history step once when its pattern is gone", async () => {
+  const { adapter, readPatterns, adopt, invalidate } = historyLane();
+  const command = vi.fn(async (): Promise<HistoryResult> => ({
+    status: "applied", generation: 7, revision: 12, effect: { kind: "notes", pattern: 99 },
+  }));
+  const result = await runHistoryLane({ generation: 7, replacements: 0 }, command, adapter);
+  expect(result).toMatchObject({ status: "applied", missingPattern: true });
+  expect(command).toHaveBeenCalledOnce();
+  expect(readPatterns).toHaveBeenCalledOnce();
+  expect(adopt).toHaveBeenCalledOnce();
+  expect(invalidate).not.toHaveBeenCalled();
+});
+
 it("a rename publishes the new list revision without selecting or reloading the renamed pattern", async () => {
   const { adapter, adopt, invalidate, readPatterns, view } = historyLane();
   const next = { ...view, patternRevision: view.patternRevision + 1 };
