@@ -74,6 +74,7 @@ pub struct AudioSlot {
     preview: preview::Preview,
     live: Arc<LiveShared>,
     /// The open stream reported a failure that the next look must handle.
+    installed: AtomicBool,
     failed: AtomicBool,
     /// The poll thread, woken when a stream fails.
     poller: OnceLock<Thread>,
@@ -144,6 +145,7 @@ impl AudioSlot {
             preview,
             busy: ClaimFlag::new(false),
             live,
+            installed: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             poller: OnceLock::new(),
         }
@@ -198,6 +200,7 @@ impl AudioSlot {
     /// the devices are checked now instead of at the next poll. Never blocks. Do not call it for
     /// an xrun: that is a glitch, not a failure.
     pub fn stream_failed(&self) {
+        self.installed.store(false, Ordering::Release);
         self.failed.store(true, Ordering::Release);
         self.preview.stop();
         self.wake();
@@ -218,12 +221,14 @@ impl AudioSlot {
         let mut claim = self.claim_control();
         let old = claim.processor().replace(processor);
         claim.reset_preview(rate);
+        self.installed.store(true, Ordering::Release);
         drop(claim);
         // Replacement destruction belongs to this control caller, outside the claim.
         drop(old);
     }
 
     fn take(&self) -> Option<AudioProcessor> {
+        self.installed.store(false, Ordering::Release);
         let mut claim = self.claim_control();
         claim.reset_preview(0);
         claim.processor().take()
@@ -234,6 +239,7 @@ impl AudioSlot {
 /// chosen device), applies the speaker guard, and survives devices coming and going. Dropping
 /// it stops its poll thread and closes the stream.
 pub struct AudioOutput {
+    controller: Arc<Mutex<Controller>>,
     shared: Arc<Shared>,
     poller: Option<JoinHandle<()>>,
 }
@@ -380,7 +386,7 @@ impl AudioOutput {
         let slot = Arc::new(AudioSlot::new(lock(&controller).live_shared()));
         let state = State {
             backend,
-            controller,
+            controller: controller.clone(),
             monitor: OutputMonitor::new(choice, guard),
             processor: Some(processor),
             open: None,
@@ -409,6 +415,7 @@ impl AudioOutput {
             })
             .expect("the output poll thread starts");
         Self {
+            controller,
             shared,
             poller: Some(poller),
         }
@@ -432,6 +439,30 @@ impl AudioOutput {
     /// waits.
     pub fn current(&self) -> Option<OutputInfo> {
         lock(&self.shared.seen).current.clone()
+    }
+
+    /// Start a sampler audition only on an installed stream. As with poll_now,
+    /// callers must not hold the controller lock.
+    pub fn begin_sampler_preview(
+        &self,
+        channel: crate::ChannelId,
+        instance: u64,
+        mode: crate::SamplerPreview,
+        repeat: bool,
+    ) -> Result<std::num::NonZeroU64, ControlError> {
+        // The poller holds state throughout a potentially slow device open.
+        // Check again under the controller lock that serializes loss and admission.
+        let slot = &self.shared.slot;
+        let ready =
+            || slot.installed.load(Ordering::Acquire) && !slot.failed.load(Ordering::Acquire);
+        if !ready() {
+            return Err(ControlError::NoOutput);
+        }
+        let mut controller = lock(&self.controller);
+        if !ready() {
+            return Err(ControlError::NoOutput);
+        }
+        controller.begin_sampler_preview(channel, instance, mode, repeat)
     }
 
     /// Reserve a live audition before starting decode. Replacing a request
@@ -487,7 +518,9 @@ impl Drop for AudioOutput {
             // Its loop catches panics, so there is nothing to pass on.
             let _ = poller.join();
         }
-        lock(&self.shared.state).close(&self.shared.slot);
+        let mut state = lock(&self.shared.state);
+        state.close(&self.shared.slot);
+        lock(&state.controller).end_sampler_preview();
     }
 }
 
@@ -669,7 +702,10 @@ impl State {
         if let Some(processor) = self.processor.as_mut() {
             // No stream owns it: deliver retained take boundaries even with no callback
             // and no device available for another rebuild attempt.
-            lock(&self.controller).settle_recovery_stop(processor);
+            let mut controller = lock(&self.controller);
+            controller.end_sampler_preview();
+            processor.clear_detached_preview();
+            controller.settle_recovery_stop(processor);
         }
         let mut seen = lock(&shared.seen);
         seen.devices = devices;
@@ -1076,6 +1112,7 @@ impl State {
 
     /// Closes the open stream, if any, and takes the processor back.
     fn close(&mut self, slot: &AudioSlot) {
+        slot.installed.store(false, Ordering::Release);
         self.backend.close();
         if let Some(processor) = slot.take() {
             self.processor = Some(processor);
@@ -1985,6 +2022,48 @@ mod tests {
             assert_eq!(lock(&self.shared.seen).current.as_ref(), Some(&actual));
             assert_eq!(lock(&self.controller).sample_rate(), 384_000.0);
         }
+    }
+
+    #[test]
+    fn sampler_preview_survives_a_refused_switch_back_to_the_old_output() {
+        use crate::{ChannelId, ChannelSetup, SampleBuf, SamplerPreview, mixer::*};
+
+        let f = MemoryRetryFixture::new(20_000_000);
+        assert_eq!(f.poll(), [OutputEvent::Opened(f.old.clone())]);
+        let id = ChannelId(1);
+        let token = {
+            let mut c = lock(&f.controller);
+            let mut state = c.state().clone();
+            let MixSetup::Routed(mix) = &mut state.mix else {
+                unreachable!()
+            };
+            mix.mixer.sources.push(Source {
+                id: SourceId::Channel(1),
+                destination: MASTER,
+            });
+            let sample = Arc::new(SampleBuf {
+                rate: 48000.,
+                l: vec![0.25; 1024],
+                r: vec![0.25; 1024],
+            });
+            state.channels.push(ChannelSetup::sampler(
+                id,
+                Some(sample),
+                vec![],
+                Default::default(),
+            ));
+            c.load_state(state).unwrap();
+            let instance = c.channel_instance(id).unwrap();
+            c.begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+                .unwrap()
+        };
+        let mut out = [0.; BLOCK * 2];
+        f.shared.slot.process(&mut out, 2);
+        let position = || lock(&f.controller).sampler_preview_position(token);
+        assert_eq!(position(), Some(0.0625));
+        f.assert_refused_and_restored(&f.select(&f.new));
+        f.shared.slot.process(&mut out, 2);
+        assert_eq!(position(), Some(0.125));
     }
 
     #[test]

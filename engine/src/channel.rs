@@ -389,24 +389,36 @@ impl ChannelNode {
         self.source.device().choke();
     }
 
+    #[cfg(test)]
+    fn render(&mut self, l: &mut [f32; BLOCK], r: &mut [f32; BLOCK], chokes: &[u32]) -> bool {
+        self.render_with_preview(l, r, chokes, None, None)
+    }
+
     /// Renders one block into `l`/`r` (overwritten) and clears the events. `chokes` are the
     /// offsets, sorted and distinct, at which other channels of its choke group start notes:
     /// the block renders in pieces split there, the instrument choking at each split (before
     /// this channel's own notes at that offset). Returns false, with `l`/`r` untouched, for a
     /// silent block (nothing sounds and no note arrives), so the caller can skip it.
-    pub(crate) fn render(
+    pub(crate) fn render_with_preview(
         &mut self,
         l: &mut [f32; BLOCK],
         r: &mut [f32; BLOCK],
         chokes: &[u32],
+        preview: Option<&mut crate::sampler_preview::Player>,
+        outgoing: Option<&mut crate::sampler_preview::Player>,
     ) -> bool {
+        let here = |p: &&mut crate::sampler_preview::Player| {
+            p.ticket.instance == self.instance && !p.silent()
+        };
+        let preview = preview.filter(here);
+        let outgoing = outgoing.filter(here);
         let count = std::mem::take(&mut self.count);
         #[cfg(test)]
         let skip = !self.never_skip;
         #[cfg(not(test))]
         let skip = true;
         // A choke of a silent instrument does nothing.
-        if skip && self.idle && count == 0 {
+        if skip && self.idle && count == 0 && preview.is_none() && outgoing.is_none() {
             if let Source::Synth(synth) = &mut self.source {
                 // Keep the original span boundaries: each span decays the peak meters once.
                 let mut start = 0;
@@ -476,6 +488,13 @@ impl ChannelNode {
             }
         }
         self.last_sample = [l[BLOCK - 1], r[BLOCK - 1]];
+        // Share the channel's route and gain ramps, never its choke or swap tail.
+        if let Some(player) = outgoing {
+            player.render(l, r);
+        }
+        if let Some(player) = preview {
+            player.render(l, r);
+        }
         for (a, b) in l.iter_mut().zip(r.iter_mut()) {
             *a *= self.gain[0].tick();
             *b *= self.gain[1].tick();
@@ -505,6 +524,19 @@ impl ChannelNode {
             Source::Recording(_) => false,
         };
         true
+    }
+
+    pub(crate) fn reset_guarded(
+        &mut self,
+        preview: Option<&mut crate::sampler_preview::Player>,
+        outgoing: Option<&mut crate::sampler_preview::Player>,
+    ) {
+        for player in [preview, outgoing].into_iter().flatten() {
+            if player.ticket.instance == self.instance {
+                player.abort();
+            }
+        }
+        self.reset();
     }
 
     /// Silences every voice, keeping the sample, the parameters and the mix.
@@ -833,6 +865,7 @@ mod automation_tests {
         let mut changes = [None; SPEC.len()];
         changes[START] = Some(0.25);
         node.publish_sampler(&mut crate::command::SamplerUpdate {
+            preview: None,
             channel: id,
             instance: node.instance,
             replace: true,

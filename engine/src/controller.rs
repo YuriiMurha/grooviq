@@ -53,6 +53,7 @@ pub enum HealthEvent {
 /// Why a command or a change was refused. Nothing is queued or changed when it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ControlError {
+    NoOutput,
     /// A value was not finite, or a key, parameter index or pattern length is out of range.
     Rejected,
     /// Valid state could not be built; the previous state is preserved.
@@ -89,6 +90,7 @@ pub enum ControlError {
 impl std::fmt::Display for ControlError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::NoOutput => "No audio output is running.",
             Self::AudioVoiceLimit => "audio needs more than 256 simultaneous instances at 400 BPM; shorten trims, remove overlaps or lengthen the loop",
             Self::MixerBudget { rate_bits, largest_insert } => {
                 return write!(f, "mixer exceeds its memory limit at {} Hz (largest insert: {largest_insert})", f32::from_bits(*rate_bits));
@@ -216,6 +218,7 @@ pub struct Controller {
     instances: BTreeMap<ChannelId, u64>,
     next_instance: u64,
     last_seek_id: u64,
+    preview: Option<crate::sampler_preview::Ticket>,
     /// Removed channel instances that may still be fading through a routed mix, on the
     /// track each had: every prepared mix carries a route for them until they retire.
     fades: Vec<Fade>,
@@ -292,6 +295,7 @@ impl Controller {
             instances: BTreeMap::new(),
             next_instance: 0,
             last_seek_id: 0,
+            preview: None,
             generation: 0,
             mix_revision: 0,
             prepared_override: None,
@@ -335,6 +339,67 @@ impl Controller {
     pub fn channel_instance(&self, id: ChannelId) -> Option<u64> {
         self.state.channel(id)?;
         self.instances.get(&id).copied()
+    }
+
+    pub(crate) fn begin_sampler_preview(
+        &mut self,
+        channel: ChannelId,
+        instance: u64,
+        mode: crate::SamplerPreview,
+        repeat: bool,
+    ) -> Result<NonZeroU64, ControlError> {
+        use crate::sampler_preview::{Player, Ticket};
+        if self.stopped {
+            return Err(ControlError::NoOutput);
+        }
+        if self.stop_owed {
+            return Err(ControlError::Full);
+        }
+        self.free_trash();
+        let instrument = &self.state.channels[self.channel_index(channel)?].instrument;
+        if instrument.kind() != InstrumentKind::Sampler {
+            return Err(ControlError::WrongInstrument);
+        }
+        if self.channel_instance(channel) != Some(instance) {
+            return Err(ControlError::Rejected);
+        }
+        let id = self
+            .preview
+            .as_ref()
+            .map_or(0, |p| p.id.get())
+            .checked_add(1)
+            .and_then(NonZeroU64::new)
+            .ok_or(ControlError::Rejected)?;
+        let ticket = Ticket::new(id, channel, instance, mode, repeat);
+        let player = Player::new(ticket.clone(), instrument, self.sample_rate, &self.state)?;
+        self.push(Msg::SamplerPreview(player))?;
+        self.end_sampler_preview();
+        self.preview = Some(ticket);
+        Ok(id)
+    }
+
+    /// Fraction through this pass, or None for a finished or superseded token.
+    pub fn sampler_preview_position(&self, id: NonZeroU64) -> Option<f32> {
+        self.preview.as_ref().filter(|p| p.id == id)?.position()
+    }
+
+    /// Token-scoped release cannot be blocked by a full command or trash queue.
+    pub fn stop_sampler_preview(&self, id: NonZeroU64) {
+        if let Some(p) = self.preview.as_ref().filter(|p| p.id == id) {
+            p.finish();
+        }
+    }
+
+    pub(crate) fn end_sampler_preview(&self) {
+        if let Some(p) = &self.preview {
+            p.finish();
+        }
+    }
+
+    fn end_channel_preview(&self, channel: ChannelId) {
+        if let Some(p) = self.preview.as_ref().filter(|p| p.channel == channel) {
+            p.finish();
+        }
     }
 
     /// Queues `cmd` for the next block, with its values clamped into range. Gives it back if
@@ -452,6 +517,9 @@ impl Controller {
         if let Some(id) = seek_id {
             self.last_seek_id = id.get();
         }
+        if due == 0 && matches!(cmd, Command::Stop | Command::AllSoundOff) {
+            self.end_sampler_preview();
+        }
         self.mirror(cmd);
         Ok(seek_id)
     }
@@ -558,6 +626,7 @@ impl Controller {
             channel: id,
             sample: sample.clone(),
         })?;
+        self.end_channel_preview(id);
         let instrument = &mut self.state.channels[index].instrument;
         let params = std::mem::take(instrument.params_mut());
         *instrument = Instrument::Sampler { sample, params };
@@ -615,7 +684,29 @@ impl Controller {
         if self.trash.slots() + queued >= crate::TRASH_CAPACITY {
             return Err(ControlError::Full);
         }
+        let preview = if !replace && self.preview.as_ref().is_some_and(|p| p.follows(channel)) {
+            let pcm = sample
+                .as_ref()
+                .filter(|pcm| crate::sampler_preview::valid_source(pcm))
+                .ok_or(ControlError::Rejected)?;
+            let mut params = self.state.channels[index].instrument.params().to_vec();
+            for (value, update) in params.iter_mut().zip(delta) {
+                if let Some(v) = update {
+                    *value = v;
+                }
+            }
+            Some(crate::sampler_preview::Pass::edited(
+                pcm.clone(),
+                bank.clone(),
+                &params,
+                self.sample_rate,
+                &self.state,
+            ))
+        } else {
+            None
+        };
         self.push(Msg::PublishSampler(Box::new(SamplerUpdate {
+            preview,
             channel,
             instance,
             replace,
@@ -623,6 +714,9 @@ impl Controller {
             bank: bank.clone(),
             changes: delta,
         })))?;
+        if replace {
+            self.end_channel_preview(channel);
+        }
         let instrument = &mut self.state.channels[index].instrument;
         let mut params = std::mem::take(instrument.params_mut());
         for (base, update) in params.iter_mut().zip(delta) {
@@ -1198,6 +1292,7 @@ impl Controller {
         let (beats, unit) = self.state.time_signature;
         let signature = Command::SetTimeSignature { beats, unit };
         self.record_mark = self.record_mark.wrapping_add(1);
+        self.end_sampler_preview();
         let queued = self.commands.push(command(Command::Stop)).is_ok()
             && self.commands.push(command(tempo)).is_ok()
             && self.commands.push(command(signature)).is_ok()
@@ -1251,6 +1346,22 @@ impl Controller {
     }
 
     fn push(&mut self, msg: Msg) -> Result<(), ControlError> {
+        // A callback can drain the entire channel fade before push returns.
+        // This is the only producer, so a free slot guarantees admission.
+        if let Some(ticket) = &self.preview {
+            let removed = match &msg {
+                Msg::RemoveChannel(id) => *id == ticket.channel,
+                Msg::Timeline(update, ..) => update.remove_channel == Some(ticket.channel),
+                Msg::Sources(edit) => edit.removes.contains(&ticket.channel),
+                _ => false,
+            };
+            if removed {
+                if self.commands.is_full() {
+                    return Err(ControlError::Full);
+                }
+                ticket.finish();
+            }
+        }
         self.commands.push(msg).map_err(|_| ControlError::Full)
     }
 
@@ -1643,7 +1754,22 @@ impl Controller {
             return Err(ReconfigureError::BuildFailed);
         };
         self.reset_recovery();
-        let queued = processor.take_queued();
+        let mut queued = processor.take_queued();
+        let refresh = |player: &mut crate::sampler_preview::Player| {
+            if player.ticket.position().is_some()
+                && let Some(row) = self.state.channel(player.ticket.channel)
+            {
+                player.rebuild(rate, &row.instrument, &self.state);
+            }
+        };
+        if let Some(player) = processor.sampler_preview_mut() {
+            refresh(player);
+        }
+        for msg in &mut queued {
+            if let Msg::SamplerPreview(player) = msg {
+                refresh(player);
+            }
+        }
         let queued_transition = queued.iter().find_map(Msg::transition_ticket);
         let rebuilt = rebuilt_queue(queued);
         self.finish_mix_transition(queued_transition);
@@ -3027,6 +3153,130 @@ mod tests {
         )
     }
 
+    #[test]
+    fn idle_channel_finishes_an_outgoing_preview_before_load() {
+        use crate::{BLOCK, SamplerPreview, engine_with};
+
+        let setup = |id, frames| {
+            ChannelSetup::sampler(
+                id,
+                Some(Arc::new(SampleBuf {
+                    rate: 48000.,
+                    l: vec![0.25; frames],
+                    r: vec![0.25; frames],
+                })),
+                vec![],
+                Default::default(),
+            )
+        };
+        let (a, b) = (ChannelId(1), ChannelId(2));
+        let state = EngineState {
+            channels: vec![setup(a, 1024), setup(b, 8)],
+            ..Default::default()
+        };
+        let (mut c, mut p) = engine_with(
+            EngineConfig {
+                sample_rate: 48000.,
+            },
+            state,
+        );
+        let mut block = [0.; BLOCK * 2];
+        c.begin_sampler_preview(
+            a,
+            c.channel_instance(a).unwrap(),
+            SamplerPreview::Original,
+            true,
+        )
+        .unwrap();
+        p.process(&mut block, 2);
+        assert_eq!(block[0], 0.25);
+        let short = c
+            .begin_sampler_preview(
+                b,
+                c.channel_instance(b).unwrap(),
+                SamplerPreview::Original,
+                false,
+            )
+            .unwrap();
+        p.process(&mut block, 2);
+        assert_eq!(c.sampler_preview_position(short), None);
+
+        // Only A's outgoing player remains. Its idle channel must render
+        // the rest of the fade before the old graph can be detached.
+        c.send(Command::Stop).unwrap();
+        c.load_state(EngineState::default()).unwrap();
+        c.send(Command::Play).unwrap();
+        let mut tail = [0.; 12 * BLOCK * 2];
+        p.process(&mut tail, 2);
+        assert!(c.commands_drained());
+        assert!(c.live().playing);
+        assert!(tail[0] > 0.1 && tail[0] < 0.25);
+        assert!(tail[BLOCK * 2] > 0. && tail[BLOCK * 2] < tail[0]);
+        assert!(tail[BLOCK * 6..].iter().all(|&v| v == 0.));
+    }
+
+    #[test]
+    fn late_preview_finish_after_departure_cannot_block_a_project_load() {
+        use crate::{BLOCK, SamplerPreview};
+
+        let id = ChannelId(1);
+        let setup = ChannelSetup::sampler(
+            id,
+            Some(Arc::new(SampleBuf {
+                rate: 48_000.,
+                l: vec![0.25; 4096],
+                r: vec![0.25; 4096],
+            })),
+            vec![],
+            Default::default(),
+        );
+        let start = |c: &mut Controller| {
+            let instance = c.channel_instance(id).unwrap();
+            c.begin_sampler_preview(id, instance, SamplerPreview::Original, true)
+                .unwrap()
+        };
+        for blocks in [0, 1, 2, 4] {
+            for supersede in [false, true] {
+                let (mut c, mut p) = controller();
+                c.add_channel(setup.clone()).unwrap();
+                let first = start(&mut c);
+                let mut block = [0.; BLOCK * 2];
+                p.process(&mut block, 2);
+                assert!(block.iter().any(|&v| v != 0.));
+
+                // Hold back the controller's finish while the callback consumes
+                // the removal. The player still has its copy of the live ticket.
+                let delayed = c.preview.take();
+                c.remove_channel(id).unwrap();
+                c.preview = delayed;
+                for _ in 0..blocks {
+                    p.process(&mut block, 2);
+                }
+                if blocks > 0 {
+                    assert_eq!(c.sampler_preview_position(first), None, "blocks: {blocks}");
+                }
+                c.stop_sampler_preview(first);
+                let second = supersede.then(|| {
+                    // The replacement reuses the number, not the instance.
+                    c.add_channel(setup.clone()).unwrap();
+                    start(&mut c)
+                });
+                if let Some(token) = second {
+                    p.process(&mut block, 2);
+                    assert!(c.sampler_preview_position(token).is_some());
+                }
+
+                c.load_state(EngineState::default()).unwrap();
+                c.send(Command::Play).unwrap();
+                p.process(&mut [0.; 12 * BLOCK * 2], 2);
+                assert!(
+                    c.commands_drained(),
+                    "blocks: {blocks}, superseded: {supersede}"
+                );
+                assert!(c.live().playing);
+            }
+        }
+    }
     #[test]
     fn sampler_revision_burst_stops_at_the_retirement_limit() {
         use grooviq_dsp::sampler::{KeyMode, Region};
