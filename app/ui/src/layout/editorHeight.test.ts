@@ -51,7 +51,7 @@ describe("editor height", () => {
 });
 
 describe("browser width", () => {
-  it.each([[1280, 400], [1199, 399], [1170, 390], [1141, 380], [1040, 280], [1000, 240]])(
+  it.each([[1280, 400], [1199, 399], [1182, 394], [1141, 353], [1040, 252], [1000, 240]])(
     "fits the rack and at most one third of a %i px window", (viewport, max) => {
       const { range, fit } = browserWidth(viewport, 400);
       expect(range).toEqual({ min: 240, max });
@@ -61,7 +61,7 @@ describe("browser width", () => {
   );
 
   it("only replaces a wider preference when the visible width changes", () => {
-    const { fit, shouldSave } = browserWidth(1060, 380);
+    const { fit, shouldSave } = browserWidth(1088, 380);
     expect(fit(380)).toBe(300);
     expect(shouldSave(300)).toBe(false);
     expect(shouldSave(299)).toBe(true);

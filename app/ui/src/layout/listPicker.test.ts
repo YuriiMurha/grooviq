@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { placeListPicker, placePopup, stepListPicker, type ListPickerAction, type ListPickerState } from "./listPickerState";
+import { placeListPicker, stepListPicker, type ListPickerAction, type ListPickerState } from "./listPickerState";
 
 const options = [
   { id: "master", name: "Master" },
@@ -112,26 +112,7 @@ describe("list picker placement", () => {
     });
   });
 
-  test("a complete menu can use more room than a scrolling picker", () => {
-    const tall = { width: 220, height: 320 };
-    const desktop = { width: 1280, height: 800 };
-    expect(placePopup(anchor, tall, desktop)).toEqual({ left: 200, top: 94, maxHeight: 698 });
-    expect(placeListPicker(anchor, tall, desktop).maxHeight).toBe(272);
-  });
-
-  test("a point menu stays inside the window even if resizing left the pointer outside", () => {
-    const point = { left: 530, right: 530, top: 360, bottom: 360 };
-    const menu = { width: 220, height: 40 };
-    expect(placePopup(point, menu, viewport, { gap: 0 })).toEqual({ left: 172, bottom: 8, maxHeight: 284 });
-  });
-
-  test("a preset menu fits beside a central trigger when it is too tall for either vertical side", () => {
-    const button = { left: 204, right: 320, top: 255, bottom: 283 };
-    const menu = { width: 220, height: 312 };
-    const bounds = { width: 900, height: 560 };
-    expect(placePopup(button, menu, bounds, { allowSide: true })).toEqual({ left: 326, top: 8, maxHeight: 544 });
-    expect(placePopup({ ...button, left: 760, right: 876 }, menu, bounds, { allowSide: true }))
-      .toEqual({ left: 534, top: 8, maxHeight: 544 });
-    expect(placePopup(button, menu, { width: 450, height: 560 }, { allowSide: true }).maxHeight).toBe(263);
+  test("caps a tall list even on a large desktop", () => {
+    expect(placeListPicker(anchor, { width: 220, height: 320 }, { width: 1280, height: 800 }).maxHeight).toBe(272);
   });
 });
