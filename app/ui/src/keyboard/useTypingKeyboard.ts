@@ -23,6 +23,7 @@ export function useTypingKeyboard(
   { release, recording }: TransportEdges,
 ) {
   const held = useRef(new HeldKeys());
+  const was = useRef({ release, recording });
   // Capture the release at key-down. Original can change before key-up.
   const releases = useRef(new Map<string, () => void>());
   const base = useRef(DEFAULT_BASE);
@@ -36,7 +37,7 @@ export function useTypingKeyboard(
   const send = useCallback((n: LiveNote, down: boolean) => {
     const at = `${n.channel}:${n.key}`;
     if (down) {
-      const original = originalKeys(n.channel);
+      const original = !was.current.recording && originalKeys(n.channel);
       if (original) {
         const stop = original(n.key);
         if (stop) releases.current.set(at, stop);
@@ -56,7 +57,6 @@ export function useTypingKeyboard(
   }, [send]);
 
   // The transport stopped or recording ended: the notes held across the edge end there.
-  const was = useRef({ release, recording });
   useEffect(() => {
     const before = was.current;
     was.current = { release, recording };
