@@ -68,7 +68,7 @@ dialog.modal {
   border-color: #777a7b #515457 #161719;
   background: linear-gradient(#414446, #292b2e 46%, #232528);
   h2 { font: 500 20px/24px "Fira Sans Condensed", var(--font); text-shadow: 0 1px #000; }
-  .btn {
+  .btn:not([aria-disabled=true], :disabled) {
     background: linear-gradient(#515457, #373a3d);
     box-shadow: inset 0 1px #fff3, 0 2px 3px #0008;
     border-color: #161719;
@@ -125,7 +125,7 @@ dialog.modal {
     color: var(--well);
     box-shadow: 1px 2px #0e1511;
   }
-  .btn { border-color: #101914; background: linear-gradient(#405049, #2d3b35); box-shadow: inset 0 1px #fff3, inset 0 -3px #0006; }
+  .btn:not([aria-disabled=true], :disabled) { border-color: #101914; background: linear-gradient(#405049, #2d3b35); box-shadow: inset 0 1px #fff3, inset 0 -3px #0006; }
   .progress { position: relative; border-radius: 2px; box-shadow: 0 1px #fff2; }
   .progress::after {
     content: "";
