@@ -786,9 +786,7 @@ impl Graph {
     ) {
         self.host_epoch = self.host_epoch.wrapping_add(1);
         self.song_sequencer.reconcile(notes, remaps);
-        if !crate::audio_clip::AudioRuntime::compatible(&self.song.audio, &song.audio) {
-            self.audio.reset();
-        }
+        self.audio.exchange(&self.song.audio, &song.audio, remaps);
         std::mem::swap(&mut self.song, song);
     }
 
@@ -798,12 +796,26 @@ impl Graph {
     pub(crate) fn audio_active(&self) -> bool {
         self.audio.active()
     }
-    pub(crate) fn keep_audio(&mut self, old: &Self) {
-        if self.song_loop == old.song_loop
-            && self.playback_mode == old.playback_mode
-            && crate::audio_clip::AudioRuntime::compatible(&self.song.audio, &old.song.audio)
-        {
-            self.audio = old.audio.clone();
+    pub(crate) fn keep_audio(&mut self, old: &Self, queued: &[crate::command::Msg]) {
+        use crate::command::Msg;
+        if self.song_loop != old.song_loop || self.playback_mode != old.playback_mode {
+            return;
+        }
+        let mut previous = &old.song.audio;
+        let mut budget = crate::song::RemapBudget::default();
+        self.audio = old.audio.clone();
+        for msg in queued {
+            let next = match msg {
+                Msg::SetSong(song, _) => &song.audio,
+                Msg::Timeline(t) => &t.update.song.audio,
+                Msg::Sources(t) if let Some(timeline) = &t.timeline => &timeline.update.song.audio,
+                _ => continue,
+            };
+            self.audio.exchange(previous, next, &mut budget);
+            previous = next;
+        }
+        if !previous.shares_bank(&self.song.audio) {
+            self.audio.reset();
         }
     }
     pub(crate) fn song(&self) -> &crate::SongData {

@@ -811,3 +811,86 @@ fn timeline_tempo_reaches_running_note_clock() {
         assert_eq!(a, b, "timeline tempo did not reach note clock");
     }
 }
+
+fn edit_after_tempo_change(gain: bool) {
+    use arrangement_edit::ArrangementEdit as Op;
+    for bpm in [180., 60.] {
+        let (mut s, _, mut p, _d) = rig(10);
+        let (reference, _, mut base, _rd) = rig(10);
+        for (session, audio) in [(&s, &mut p), (&reference, &mut base)] {
+            session.play().unwrap();
+            audio.process(&mut [0.; 8192], 2);
+        }
+        let mut reference = reference;
+        for (session, audio) in [(&mut s, &mut p), (&mut reference, &mut base)] {
+            session
+                .apply(Edit::SetTempo { bpm }, Instant::now())
+                .unwrap();
+            audio.process(&mut [0.; 8192], 2);
+        }
+        let operation = if gain {
+            let mut content = s
+                .project()
+                .arrangement
+                .clips
+                .iter()
+                .find(|c| c.id == 5)
+                .unwrap()
+                .content
+                .clone();
+            let ClipContent::Audio { gain, .. } = &mut content else {
+                unreachable!()
+            };
+            *gain = 0.5;
+            Op::Resize {
+                clip: 5,
+                start_tick: 1,
+                content,
+            }
+        } else {
+            Op::Copy {
+                clip: 5,
+                track: 2,
+                start_tick: 26880,
+            }
+        };
+        let at = s.arrangement_version();
+        assert!(
+            s.edit_arrangement(at.generation, at.revision, vec![operation], Instant::now())
+                .unwrap()
+                .changed
+        );
+        for undo in [None, Some(true), Some(false)] {
+            if let Some(direction) = undo {
+                assert!(step(&mut s, direction, Instant::now()).unwrap().is_some());
+            }
+            let scale = if gain && undo != Some(true) { 0.5 } else { 1. };
+            let mut actual = [0.; 4096];
+            let mut expected = [0.; 4096];
+            p.process(&mut actual, 2);
+            base.process(&mut expected, 2);
+            assert!(expected[0] > 0.);
+            let mismatch = actual
+                .iter()
+                .zip(expected)
+                .position(|(a, b)| a.to_bits() != (b * scale).to_bits());
+            assert_eq!(
+                mismatch,
+                None,
+                "bpm {bpm} undo {undo:?}, first sample {} vs {}",
+                actual[0],
+                expected[0] * scale
+            );
+        }
+    }
+}
+
+#[test]
+fn copying_a_later_audio_clip_preserves_elapsed_frames_through_history() {
+    edit_after_tempo_change(false);
+}
+
+#[test]
+fn changing_gain_preserves_elapsed_frames_through_history() {
+    edit_after_tempo_change(true);
+}
