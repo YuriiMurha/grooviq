@@ -18,14 +18,14 @@ async function drag(app: Page) {
   return moveLevel(app, 20);
 }
 
-async function moveLevel(app: Page, distance: number) {
+async function moveLevel(app: Page, distance: number, steps = 4) {
   await level(app).hover();
   const box = (await level(app).boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
   await app.mouse.move(x, y);
   await app.mouse.down();
-  await app.mouse.move(x, y + distance, { steps: 4 });
+  await app.mouse.move(x, y + distance, { steps });
   return { x, y };
 }
 
@@ -171,7 +171,8 @@ for (const escape of [false, true]) {
     await expect.poll(() => mock.calls("mixer_fader_release")).toHaveLength(1);
     const first = await heard(mock);
     expect(first).toBeLessThan(0);
-    await moveLevel(app, 24);
+    // One step sends one level, so the first change heard is also the last.
+    await moveLevel(app, 24, 1);
     await expect.poll(() => heard(mock)).toBeLessThan(first);
     const second = await heard(mock);
     if (escape) {
