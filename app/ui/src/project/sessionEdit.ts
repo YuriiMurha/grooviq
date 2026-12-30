@@ -19,3 +19,22 @@ export function resolveSessionEdit(edit: SessionEdit, view: ProjectView | null, 
     solo: edit.change.solo ?? row.solo,
   };
 }
+
+/** Notes-changed can request a read of a revision we already published. That
+ * read must wait its turn without holding Quit or counting as a new edit. */
+export async function runSessionView(
+  command: () => Promise<ProjectView>,
+  read: () => Promise<ProjectView>,
+  unanswered: { current: number },
+  enqueue: (work: () => Promise<void>) => Promise<void>,
+  enqueueMutation: (work: () => Promise<void>) => Promise<void>,
+  adopt: (view: ProjectView, readback: boolean) => void,
+) {
+  const readback = command === read;
+  if (!readback) unanswered.current++;
+  try {
+    await (readback ? enqueue : enqueueMutation)(async () => adopt(await command(), readback));
+  } finally {
+    if (!readback) unanswered.current--;
+  }
+}
