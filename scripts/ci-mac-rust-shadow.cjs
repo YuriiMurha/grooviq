@@ -35,8 +35,7 @@ const WINDOWS = {
     "Run actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1",
     "Verify Windows Python UTF-8 stdout and stderr", "Test the replay report verifier",
     "Run workspace tests", "Verify native semantic replays in the workspace Nextest report",
-    "Run workspace doctests", "Note-edit budget runner tests", "Optimized 10,000-note edit budget",
-    "Optimized 8-second export budget", "Complete job",
+    "Run workspace doctests", "Complete job",
   ],
 };
 

@@ -566,7 +566,23 @@ test("Mac push retries check the actual checkout commit time", t => {
   }
 });
 
-test("the full Mac job matches every native CI step, command and build setting", () => {
+const releaseBudgets = [
+  { name: "Note-edit budget runner tests", run: "node --test scripts/notes-edit-budget.test.mjs" },
+  { name: "Optimized 10,000-note edit budget", run: "node scripts/notes-edit-budget.mjs" },
+  { name: "Optimized 8-second export budget", run: "node scripts/export-budget.mjs" },
+];
+
+test("daily native jobs retain both mandatory release checks off the per-change desktop path", () => {
+  const windows = readWorkflow("ci-windows-budgets.yml").jobs["windows-budgets"];
+  const checks = steps => steps.filter(step => releaseBudgets.some(b => b.run === step.run));
+  assert.deepEqual(checks(windows.steps), releaseBudgets);
+  for (const id of ["rust-macos", "rust-windows"]) {
+    const { steps } = readWorkflow().jobs[id];
+    assert.deepEqual(checks(steps), []);
+  }
+});
+
+test("the full Mac job matches native CI plus the daily release checks", () => {
   const ci = readWorkflow();
   const full = readWorkflow("ci-mac-full.yml");
   const mainJob = ci.jobs["rust-macos"];
@@ -595,6 +611,7 @@ test("the full Mac job matches every native CI step, command and build setting",
     if (step.id === "rust_cache") return { ...step, with: { ...step.with, "save-if": false } };
     return macBodyConditions.has(condition) || step.name?.startsWith("Default-feature") ? unconditional : step;
   });
+  expected.splice(-2, 0, ...releaseBudgets);
   assert.equal(fullJob.steps[1].name, "Record full macOS Rust source");
   assert.deepEqual([fullJob.steps[0], ...fullJob.steps.slice(2)], expected);
 });
@@ -1313,7 +1330,7 @@ test("Windows proof rejects a different OS, missing cache, or incomplete native 
     assert.equal((await decideWindowsRustShadow({ ...f.input, ...patch })).decision, "would-run");
   }
   for (const name of ["Run workspace tests", "Run workspace doctests", "Verify Windows Python UTF-8 stdout and stderr",
-    "Optimized 8-second export budget", "Optimized 10,000-note edit budget", "Run npm run build"]) {
+    "Verify native semantic replays in the workspace Nextest report", "Run npm run build"]) {
     const step = f.job.steps.find(s => s.name === name);
     step.conclusion = "skipped";
     assert.deepEqual(await decideWindowsRustShadow(f.input), wouldRun("windows-job-unproven"), name);
