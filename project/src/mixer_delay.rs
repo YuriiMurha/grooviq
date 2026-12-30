@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 const INVALID: &str = "The mixer delay plan is unavailable.";
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MixerDelay {
     pub master_frames: u32,
@@ -16,6 +17,7 @@ pub struct MixerDelay {
 }
 
 #[derive(Debug, Default, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TrackDelay {
     pub track: u32,
@@ -30,6 +32,7 @@ pub struct TrackDelay {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InputDelay {
     pub source: Input,
@@ -39,6 +42,7 @@ pub struct InputDelay {
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Input {
     Main(u32),
@@ -48,6 +52,7 @@ pub enum Input {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StageDelay {
     pub insert: u32,
@@ -59,6 +64,7 @@ pub struct StageDelay {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DetectorDelay {
     pub from: u32,

@@ -675,6 +675,46 @@ fn insert_detail(
     }
 }
 
+#[derive(Serialize)]
+#[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DelayReply {
+    /// JSON range: 0 through 2^53 - 1 project replacements.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    generation: u64,
+    /// JSON range: 0 through 2^53 - 1 arrangement edits.
+    #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
+    revision: u64,
+    sample_rate: f32,
+    delay: grooviq_project::mixer_delay::MixerDelay,
+}
+
+fn read_delay(
+    session: &std::sync::Mutex<Session>,
+    controller: &std::sync::Mutex<grooviq_engine::Controller>,
+) -> Result<DelayReply, String> {
+    let ((generation, revision), sample_rate, snapshot) = {
+        let session = lock(session);
+        let controller = lock(controller);
+        (
+            session.mixer_stamp(),
+            controller.sample_rate(),
+            controller.mixer_latency_snapshot(),
+        )
+    };
+    Ok(DelayReply {
+        generation,
+        revision,
+        sample_rate,
+        delay: grooviq_project::mixer_delay::MixerDelay::read(snapshot.as_ref())?,
+    })
+}
+
+#[tauri::command]
+pub async fn mixer_delay(audio: State<'_, Audio>) -> Result<DelayReply, String> {
+    read_delay(&audio.session, &audio.controller)
+}
+
 #[tauri::command]
 pub fn mixer_view(audio: State<'_, Audio>) -> MixerSnapshot {
     snapshot(&lock(&audio.session))
@@ -806,6 +846,51 @@ mod tests {
             sample_rate: 48_000.0,
         });
         (Session::new(Arc::new(Mutex::new(controller))), processor)
+    }
+
+    #[test]
+    fn delay_follows_admitted_effects_including_bypass_and_refusal() {
+        let (controller, mut processor) = grooviq_engine::engine(EngineConfig {
+            sample_rate: 48_000.0,
+        });
+        let controller = Arc::new(Mutex::new(controller));
+        let session = Mutex::new(Session::new(controller.clone()));
+        let bus = track(&mut lock(&session), "808");
+        track(&mut lock(&session), "Vox");
+        let read = || {
+            let reply = read_delay(&session, &controller).unwrap();
+            let prepared = lock(&controller).mixer_latency_snapshot().unwrap();
+            assert_eq!(
+                u64::from(reply.delay.master_frames),
+                prepared.master_frames()
+            );
+            assert_eq!(reply.sample_rate, prepared.sample_rate);
+            assert_eq!(
+                (reply.generation, reply.revision),
+                lock(&session).mixer_stamp()
+            );
+            json!(reply)
+        };
+        let mut recorded = vec![read()];
+        for edit in [
+            json!({"kind":"addInsert", "track":bus,"index":0,"effectId":"saturation"}),
+            json!({"kind":"setInsertBypass","track":bus,"insert":1,"bypass":true}),
+            json!({"kind":"removeInsert","track":bus,"insert":1}),
+        ] {
+            processor.process(&mut [0.0; 8 * BLOCK * 2], 2);
+            apply(&mut lock(&session), edit);
+            let accepted = read();
+            let invalid = request(
+                &lock(&session),
+                json!({"kind":"removeInsert","track":0,"insert":1}),
+            );
+            assert_refused(&mut lock(&session), &invalid);
+            assert_eq!(read(), accepted);
+            recorded.push(accepted);
+        }
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../tests/fixtures/mixer-delay.json")).unwrap();
+        assert_eq!(json!(recorded), fixture);
     }
 
     fn request(session: &Session, edit: Value) -> String {
