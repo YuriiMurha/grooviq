@@ -1628,7 +1628,9 @@ impl Session {
                 histories.floors = floors;
                 histories.admit(self.history_limits, candidate.current_pattern)?;
                 let note_floor = (!undo && !rows.is_empty()).then(NoteId::live);
-                if media.is_empty() {
+                if mixer_only {
+                    self.publish_mixer(&candidate).map_err(|e| e.to_string())?;
+                } else if media.is_empty() {
                     self.publish_candidate(&candidate)
                         .map_err(|e| e.to_string())?;
                 } else {
@@ -1880,11 +1882,16 @@ impl Session {
         self.send(Command::Play)
     }
 
-    fn admit(&self, project: &Project) -> Result<grooviq_engine::SongData, SessionError> {
+    fn validate_candidate(&self, project: &Project) -> Result<(), SessionError> {
         crate::validate_save(project, &self.files).map_err(SessionError::Save)?;
         if let Some(validate) = &self.precommit {
             validate(project).map_err(SessionError::InvalidValue)?;
         }
+        Ok(())
+    }
+
+    fn admit(&self, project: &Project) -> Result<grooviq_engine::SongData, SessionError> {
+        self.validate_candidate(project)?;
         self.prepare_song(project)
     }
 
