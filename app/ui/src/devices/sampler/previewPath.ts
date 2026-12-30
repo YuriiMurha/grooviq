@@ -1,5 +1,35 @@
 import type { BlockSound } from "./blocks";
 
+type Schedule = { sound: BlockSound; bpm: number; bar: number; steps: number };
+
+// Native changes the voice immediately, but stages a new schedule only
+// for an accepted edit, and swaps it at the next repeat boundary.
+export function previewPass(schedule: Schedule, params: Record<string, number>, original: boolean, repeat: boolean) {
+  let next = schedule;
+  let previous = 0;
+  const build = () => previewPath(schedule.sound, params, original, schedule.bpm, schedule.bar, schedule.steps);
+  let path = build();
+  return {
+    reason: path.reason,
+    update(current: Schedule, live: Record<string, number>) {
+      if (original) return;
+      if (repeat && current.sound.stamp !== next.sound.stamp) next = current;
+      if (live.tune !== params.tune || live.fine !== params.fine || live.reverse !== params.reverse) {
+        params = live;
+        path = build();
+      }
+    },
+    frame(position: number) {
+      if (position < previous && next !== schedule) {
+        schedule = next;
+        path = build();
+      }
+      previous = position;
+      return path.frame(position);
+    },
+  };
+}
+
 /** Native progress is a fraction of a pass. Resolve that pass to source
  * frames so the same position can be drawn on Sound and on zoomed Blocks. */
 export function previewPath(sound: BlockSound, params: Record<string, number>, original: boolean,

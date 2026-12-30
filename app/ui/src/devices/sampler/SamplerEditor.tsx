@@ -97,7 +97,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
   useAutomationGestureGuard(params.hasActiveChanges);
   const revision = useSampleRevision(channel.id);
   const sampler = useSampler(channel, generation, revision, onError);
-  const preview = usePreview(channel, sampler);
+  const preview = usePreview(channel, sampler, { tune: v("tune"), fine: v("fine"), reverse: v("reverse") });
   const repair = useTrimRepair(`${channel.id}:${channel.sampleName}:${channel.missing}:${revision}`, channel.sampler.start ?? 0, channel.sampler.end ?? 1, channel.sampler, params.trim, onError);
   const diagnosis = trimRepairState({ start:v("start"), end:v("end"), frames:channel.missing || !channel.sampleName ? null : channel.sampleFrames, loopStart:v("loop_start"), reverse:v("reverse") >= 0.5 });
   const ctl = (id: string): ParamControl => ({ begin: () => params.begin(id), set: (x) => params.set(id, x) });
@@ -270,6 +270,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
         </>
       }
     >
+      {preview.message}
       {sampler.loading ? <div className="sampler" aria-busy="true" /> :
         sampler.sound && sampler.view && sampler.face === "blocks" && !missing ?
         <SliceBlocks key={sampler.identity} command={sampler.command} channel={channel.id} name={channel.sampleName ?? channel.name}

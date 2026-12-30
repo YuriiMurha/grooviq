@@ -128,12 +128,61 @@ test("a new project ends the active audition", async ({ app, mock }) => {
 });
 
 test("a refused start leaves the sampler ready to try again", async ({ app, mock }) => {
-  const { play, dialog, stop } = await open(app);
+  const { play, dialog, stop, button } = await open(app);
   await mock.eval("m => m.refuseNext('sampler_command', 'Device disconnected.')");
   await play.click();
   await expect(dialog.getByRole("status").filter({ hasText: "Device disconnected." })).toBeVisible();
+  await button("Dismiss preview message").click();
+  await expect(play).toBeFocused();
   await play.click();
   await expect(stop).toBeVisible();
+});
+
+test("holding Enter activates Play and Repeat just once each", async ({ app, mock }) => {
+  const { play, repeat } = await open(app);
+  for (const control of [play, repeat]) {
+    await control.focus();
+    for (let i = 0; i < 4; i++) await app.keyboard.down("Enter");
+    await app.keyboard.up("Enter");
+  }
+  await expect.poll(() => starts(mock)).toEqual([[{ kind: "edited" }, false], [{ kind: "edited" }, true]]);
+  expect(await stops(mock)).toHaveLength(1);
+});
+
+test.describe("Original on an uncut sound", () => {
+  const song = seed();
+  delete song.project.channels[0].recipe;
+  test.use({ seed: song });
+  test("a change with the same trim stamp still switches back to Edited", async ({ app, mock }) => {
+    const { dialog, play, original } = await open(app);
+    await original.click();
+    await play.click();
+    await dialog.getByRole("switch", { name: "Reverse" }).click();
+    await expect.poll(() => starts(mock)).toEqual([[{ kind: "original" }, false], [{ kind: "edited" }, false]]);
+    const plays = (await requests(mock)).filter(r => r.kind === "preview");
+    expect(plays[1].target.stamp).toBe(plays[0].target.stamp);
+  });
+
+  test("waits for the trim view before the only Edited start", async ({ app, mock }) => {
+    const { dialog, play, original, stop, button } = await open(app);
+    await original.click();
+    await play.click();
+    const views = async () => (await requests(mock)).filter(r => r.kind === "view").length;
+    const passes = async () => new Set((await requests(mock)).filter(r => r.kind === "progress").map(r => r.token)).size;
+    await expect.poll(passes).toBe(1);
+    const initial = await views();
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    await dialog.getByRole("slider", { name: /region start/i }).press("ArrowRight");
+    await expect.poll(views).toBeGreaterThan(initial);
+    expect(await stops(mock)).toHaveLength(0);
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await expect.poll(passes).toBe(2);
+    const plays = (await requests(mock)).filter(r => r.kind === "preview");
+    expect(plays.map(r => r.sound.kind)).toEqual(["original", "edited"]);
+    expect(plays[1].target.stamp).not.toBe(plays[0].target.stamp);
+    await expect(button("Dismiss preview message")).toHaveCount(0);
+    await expect(stop).toBeVisible();
+  });
 });
 
 for (const one of [false, true]) test.describe(one ? "muted assigned slice" : "all slices muted", () => {
@@ -157,7 +206,7 @@ for (const one of [false, true]) test.describe(one ? "muted assigned slice" : "a
 
 type Host = Window & {
   __TAURI_INTERNALS__: { invoke: (cmd: string, args?: { request?: SamplerRequest }) => Promise<unknown> };
-  position: number;
+  position: number | null;
 };
 
 test("the Sounds panel and sampler take the preview from one another", async ({ app, mock }) => {
@@ -194,7 +243,7 @@ test.describe("a gap before the moved flag", () => {
   const song = seed();
   song.project.channels[0].recipe = editor.gestures.recipes.right;
   test.use({ seed: song });
-  test("the line disappears in silence and follows the original file across both faces", async ({ app, mock }) => {
+  test.beforeEach(async ({ app }) => {
     await app.evaluate(() => {
       const host = window as unknown as Host;
       const shell = host.__TAURI_INTERNALS__;
@@ -203,12 +252,15 @@ test.describe("a gap before the moved flag", () => {
       shell.invoke = async (cmd, args) => {
         const reply = await invoke(cmd, args);
         if (cmd === "sampler_command" && args?.request?.kind === "progress") {
-          (reply as { result: { position: number } }).result.position = host.position;
+          (reply as { result: { position: number | null } }).result.position = host.position;
         }
         return reply;
       };
     });
-    const { dialog, play, original, radio, stop } = await open(app);
+  });
+  async function moving(app: Page) {
+    const controls = await open(app);
+    const { dialog, play } = controls;
     const line = dialog.locator(".preview-line");
     const fraction = () => line.evaluate(el => {
       const box = el.parentElement!.getBoundingClientRect();
@@ -216,15 +268,29 @@ test.describe("a gap before the moved flag", () => {
     });
     await play.click();
     await expect.poll(fraction).toBeCloseTo(0.875, 2);
+    return { ...controls, line, fraction };
+  }
+
+  test("the line follows live Reverse during a single pass", async ({ app }) => {
+    const { dialog, radio, fraction } = await moving(app);
+    await radio("Sound").click();
+    await expect.poll(fraction).toBeCloseTo(0.625, 2);
+    await dialog.getByRole("switch", { name: "Reverse" }).click();
+    await expect.poll(fraction).toBeCloseTo(0.875, 2);
+  });
+
+  test("the line disappears in silence, follows the original file and clears at the natural end", async ({ app, mock }) => {
+    const { play, original, radio, line, fraction } = await moving(app);
     await app.evaluate(() => { (window as unknown as Host).position = 0.625; });
     await expect(line).toHaveCount(0);
     await original.click();
     await expect.poll(fraction).toBeCloseTo(0.875, 2);
     await radio("Sound").click();
     await expect.poll(fraction).toBeCloseTo(0.625, 2);
-    await stop.click();
+    await app.evaluate(() => { (window as unknown as Host).position = null; });
+    await expect(play).toBeVisible();
     await expect(line).toHaveCount(0);
-    expect(await stops(mock)).toHaveLength(2);
+    expect(await stops(mock)).toHaveLength(1);
   });
 });
 
@@ -232,6 +298,22 @@ test.describe("Original keys", () => {
   const song = seed();
   song.project.channels[0].recipe = editor.gestures.recipes.one;
   test.use({ seed: song });
+
+  test("Record routes typing keys into the edited channel while Original is selected", async ({ app, mock }) => {
+    const { original } = await open(app);
+    await original.click();
+    await app.getByRole("button", { name: "Record", exact: true }).click();
+    await app.getByRole("button", { name: "Play", exact: true }).click();
+    await mock.eval("m => m.hold(480)");
+    await app.keyboard.down("q");
+    await expect.poll(() => mock.calls("channel_note")).toHaveLength(1);
+    await mock.eval("m => m.hold(720)");
+    await app.keyboard.up("q");
+    await expect.poll(() => mock.eval("m => m.notes().find(n => n.channel === 1 && n.tick === 480)"))
+      .toMatchObject({ key: 60, length: 240 });
+    expect(await starts(mock)).toEqual([]);
+    await expect(original).toBeChecked();
+  });
 
   test("a key supersedes the last token without changing the One assignment or entering notes", async ({ app, mock }) => {
     const { original, repeat, play, stop } = await open(app);
@@ -306,5 +388,7 @@ test.describe("muted channel", () => {
     await expect(dialog.getByRole("status").filter({ hasText: /channel is muted/i })).toBeVisible();
     expect(await starts(mock)).toEqual([]);
     expect(await mock.calls("channel_note")).toEqual([]);
+    await app.getByRole("button", { name: "Mute Loop", exact: true }).press("Enter");
+    await expect(dialog.getByRole("button", { name: "Dismiss preview message" })).toHaveCount(0);
   });
 });

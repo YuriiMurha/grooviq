@@ -41,12 +41,14 @@ export function useSampler(channel: ChannelView, generation: number, revision: n
     return reply;
   }, [send, identity, source]);
   const [face, setFace] = useState(() => choices.get(channel.id));
+  const [readFor, setReadFor] = useState<ChannelView>();
   const report = useLatest(onError);
   useEffect(() => {
     let live = true;
     void command({ kind: "view", generation, channel: channel.id }).then(reply => {
       if (!live || !reply) return;
       if (reply.result.kind === "refused") report.current(reply.result.message);
+      else setReadFor(channel);
     }, error => {
       if (!live) return;
       report.current(String(error));
@@ -74,7 +76,7 @@ export function useSampler(channel: ChannelView, generation: number, revision: n
   }, [input, latest, command, channel.id]);
   if (!face && sound && !channel.missing) setFace(initialFace(sound));
   return {
-    sound, view, identity, command, face: sound ? face : "sound",
+    sound, view, identity, command, viewCurrent: readFor === channel, face: sound ? face : "sound",
     suggestions: analysis?.input === input ? analysis.suggestions : undefined,
     // Keep File details and the relink focus target mounted while the new source loads.
     loading: !accepted && face !== "sound" && !channel.missing && !!channel.sampleName,

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { BlockSound } from "./blocks";
-import { previewPath } from "./previewPath";
+import { previewPass, previewPath } from "./previewPath";
 import { timeFrame } from "./blockView";
 
 const loop: BlockSound = {
@@ -68,4 +68,38 @@ it("uses the song rate for triggered voices and the source grid for their onsets
   const over = { ...loop, frames: 96600, trim: { start: 0, end: 96600 }, slices: loop.slices.slice(0, 1) };
   expect(previewPath(over, {}, false, 120, 3840, 16).frame(0.5)).toBe(48000);
   expect(previewPath(over, {}, false, 120, 3840, 32).frame(0.5)).toBe(48300);
+});
+
+it("applies Fine in cents and rounds the next trigger to the nearest tick", () => {
+  expect(previewPath(loop, { fine: 50 }, false, 120, 3840, 16).frame(0.125)).toBe(6175);
+  const shifted = path({ ...loop, slices: loop.slices.map((s, i) => i === 1 ? { ...s, trigger: 18013 } : s) });
+  // 25 frames per tick. The reverse hit begins at tick 721, not 720.
+  expect(shifted.frame(720 / 1920)).toBeNull();
+  expect(shifted.frame(721 / 1920)).toBe(29999);
+});
+
+it("keeps a short last hit that starts exactly on the next bar", () => {
+  const sound = { ...loop, frames: 96600, trim: { start: 0, end: 96600 }, slices: [
+    loop.slices[0], { ...loop.slices[0], id: "1", key: 61, start: 96000, trigger: 96000 },
+  ] };
+  expect(path(sound).frame(0.999)).toBe(96503);
+});
+
+it("uses live voice controls immediately but takes a new schedule only on an edited Repeat pass", () => {
+  const initial = { sound: loop, bpm: 120, bar: 3840, steps: 16 };
+  const next = { ...initial, bpm: 60, steps: 32 };
+  const pass = previewPass(initial, {}, false, true);
+  expect(pass.frame(0.875)).toBe(36000);
+  pass.update(next, { fine: 50 });
+  expect(pass.frame(0.125)).toBe(6175);
+  pass.update(next, { tune: 1 });
+  expect(pass.frame(0.125)).toBe(6356);
+  pass.update(next, { reverse: 1 });
+  expect(pass.frame(0.125)).toBe(5999);
+  const edited = { ...next, sound: { ...loop, stamp: "7:1:0:2", frames: 96600, trim: { start: 0, end: 96600 },
+    slices: loop.slices.slice(0, 1) } };
+  pass.update(edited, {});
+  expect(pass.frame(0.5)).toBe(23999);
+  pass.update({ ...edited, bpm: 120, steps: 16 }, {});
+  expect(pass.frame(0.25)).toBe(48300);
 });

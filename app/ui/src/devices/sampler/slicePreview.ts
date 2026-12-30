@@ -12,8 +12,12 @@ export class SlicePreview {
   private active?: () => void;
   private library?: Library;
   private readonly send: (request: Request) => Promise<SamplerReply>;
+  private readonly errorText: (error: unknown) => string;
 
-  constructor(send: (request: Request) => Promise<SamplerReply>) { this.send = send; }
+  constructor(send: (request: Request) => Promise<SamplerReply>, errorText: (error: unknown) => string) {
+    this.send = send;
+    this.errorText = errorText;
+  }
 
   connect(library: Library) {
     this.library = library;
@@ -25,7 +29,7 @@ export class SlicePreview {
 
   start(request: Start, position: (value: number) => void, end: (reason?: string) => void) {
     this.stop();
-    if (this.library?.playing) this.library.stop();
+    this.library?.stop();
     let token: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const release = (id: string) => this.send({ kind: "stop", token: id }).catch(() => undefined);
@@ -57,7 +61,7 @@ export class SlicePreview {
         timer = setTimeout(() => {
           this.reads = this.reads.then(() => receive({ kind: "progress", token: id }));
         }, 33);
-      } catch (error) { finish(String(error)); }
+      } catch (error) { finish(this.errorText(error)); }
     };
     this.starts = this.starts.then(() => receive(request));
     return stop;

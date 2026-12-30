@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { errorText } from "../../api/project";
 import type { SamplerRequest, SamplerReply } from "../../api/sampler";
 import { SlicePreview } from "./slicePreview";
 
@@ -18,12 +19,23 @@ function fixture() {
     return r.kind === "preview" ? reply(token) : reply("token" in r ? r.token : token, null);
   });
   const position = vi.fn(), end = vi.fn();
-  const slot = new SlicePreview(send);
+  const slot = new SlicePreview(send, errorText);
   return { slot, send, calls, position, end, play: () => slot.start(request, position, end) };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
+
+it("cancels a pending Sounds audition before it can take over", async () => {
+  const q = fixture();
+  const stop = vi.fn();
+  const disconnect = q.slot.connect({ playing: false, stop, subscribe: () => () => {} });
+  q.play();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(stop).toHaveBeenCalledOnce();
+  disconnect();
+  expect(q.calls.at(-1)).toEqual({ kind: "stop", token });
+});
 
 it.each(["stop", "close"])("releases a successful reply arriving after %s, with no pending reads", async why => {
   const q = fixture(), late = deferred();
@@ -86,7 +98,7 @@ it("ends once with the native reason and can start again after a failure", async
   q.play();
   await vi.advanceTimersByTimeAsync(10);
   expect(q.end).toHaveBeenCalledExactlyOnceWith("Output unavailable");
-  q.send.mockRejectedValueOnce("Disconnected");
+  q.send.mockRejectedValueOnce(new Error("Disconnected"));
   q.play();
   await vi.advanceTimersByTimeAsync(10);
   expect(q.end).toHaveBeenLastCalledWith("Disconnected");
