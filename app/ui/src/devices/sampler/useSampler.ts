@@ -29,6 +29,8 @@ export function useSampler(channel: ChannelView, generation: number, revision: n
     const publish = (current: string, answer: SamplerReply | "failed") => {
       const completion = { identity, kind: request.kind, issued, received: ++serial.current, answer };
       setAccepted(prev => nextSamplerState(prev, current, completion));
+      // Remove this gesture in the same render that includes its native value.
+      if (request.kind === "edit") request.onPublished?.();
     };
     const reply = await send(request).catch(error => {
       publish(source.current, "failed");

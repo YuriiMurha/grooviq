@@ -160,9 +160,24 @@ function adjust(state: BlockState, index: number, field: Control, delta: number)
   return changed ? { type: "settings", values } : null;
 }
 
+type ShapeMove = { y: number; scale: number; delta: number; fine?: boolean; base?: number; travel?: number };
+
+export function shapeMove(last: ShapeMove, y: number, shift: boolean, level: boolean): ShapeMove {
+  const dy = last.y - y;
+  if (last.fine === undefined && Math.abs(dy) < 4) return last;
+  const fine = shift && !level;
+  const base = fine === last.fine ? last.base! : last.delta;
+  const travel = (fine === last.fine ? last.travel! : 0) + dy * last.scale * (fine ? 0.1 : 1);
+  const delta = base + (level ? Math.round(travel * 100) / 100 : fine ? Math.round(travel) : Math.round(travel / 100) * 100);
+  return { y, scale: last.scale, fine, base, travel, delta };
+}
+
 export function previewShape(sound: BlockSound, selected: string, all: boolean, gesture: BlockGesture): BlockSound {
   const { commands } = reduceBlocks({ ...blockState(sound), selected, all }, gesture);
   const change = commands[0]?.change;
+  if (change?.type === "triggers") {
+    return { ...sound, slices: sound.slices.map((s, i) => s.trigger === change.frames[i] ? s : { ...s, trigger: change.frames[i] }) };
+  }
   if (change?.type !== "settings") return sound;
   const values = new Map(change.values.map(v => [v.id, v]));
   return { ...sound, slices: sound.slices.map(s => values.has(s.id) ? { ...s, ...values.get(s.id) } : s) };
@@ -218,8 +233,7 @@ export function snapFrame(sound: BlockSound, frame: number, { altKey, snapFrames
   return !altKey && Math.abs(nearest - frame) <= snapFrames ? nearest : Math.round(frame);
 }
 
-/** Match Off timing in the project. A tie goes to the earlier slice.
- * Moving a winner can free its neighbour on the following pass. */
+/** Match Off timing in the project. A tie goes to the earlier slice. */
 export function tighten(sound: BlockSound) {
   const frames = sound.slices.map(s => s.trigger);
   const targets = frames.map(at => snapFrame(sound, at, { snapFrames: Infinity }));
@@ -228,14 +242,8 @@ export function tighten(sound: BlockSound) {
     const target = targets[i], other = closest.get(target);
     if (other === undefined || Math.abs(target - frames[i]) < Math.abs(target - frames[other])) closest.set(target, i);
   }
-  for (let pass = 0; pass < closest.size; pass++) {
-    let moved = false;
-    for (const [target, i] of closest) {
-      if (target === frames[i] || target <= frames[i - 1] || target >= (frames[i + 1] ?? sound.frames)) continue;
-      frames[i] = target;
-      moved = true;
-    }
-    if (!moved) break;
+  for (const [target, i] of closest) {
+    if (target > frames[i - 1] && target < (frames[i + 1] ?? sound.frames)) frames[i] = target;
   }
   const skipped = sound.slices.filter((_, i) => frames[i] !== targets[i]).map(s => s.id);
   const changed = frames.filter((at, i) => at !== sound.slices[i].trigger);

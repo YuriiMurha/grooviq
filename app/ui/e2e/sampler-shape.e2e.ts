@@ -135,7 +135,7 @@ test.describe("three slices", () => {
     await tighten.click();
     await expect.poll(() => recipe(mock)).toEqual(recipes.tighten);
     await app.mouse.move(2, 2);
-    await expect(dialog.getByRole("status", { name: "Tighten result" })).toContainText("0");
+    await expect(dialog.getByRole("status", { name: "Tighten result" })).toHaveCount(0);
     await undo(app, mock, "split");
   });
 
@@ -198,5 +198,112 @@ test.describe("colliding sixteenths", () => {
     await expect(skipped).toHaveAccessibleDescription(/Cannot move/);
     expect(await edits(mock)).toEqual([]);
     expect(await mock.view()).toMatchObject({ projectCanUndo: false });
+  });
+});
+
+test.describe("queued shaping", () => {
+  // Native Session::plan_sampler_edit results on cut. Only slice 0 changes.
+  const replay = structuredClone(editor);
+  for (const [from, to, cents, reverse] of [
+    ["cut", "tap", 1, false], ["tap", "two", 2, false], ["pitch", "fine", 301, false],
+    ["cut", "up", 100, false], ["up", "twice", 200, false], ["twice", "back", 200, true],
+  ] as const) {
+    const next = structuredClone(recipes.cut);
+    const settings = next.slices[0].settings;
+    Object.assign(settings, { cents, reverse });
+    replay.gestures.recipes[to] = next;
+    replay.gestures.steps.push({ from, to, affectedNotes: 0, action: { kind: "settings", values: [settings] } });
+  }
+  test.use({ seed: { ...seed(), samplerEditor: replay } });
+  for (const block of [false, true]) test("one tap after " + (block ? "a held block arrow" : "another tap"), async ({ app, mock }) => {
+    const { dialog, wave } = await open(app);
+    const pitch = dialog.getByRole("slider", { name: "Slice pitch" });
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    if (block) {
+      await wave.focus();
+      for (let i = 0; i < 3; i++) await app.keyboard.down("ArrowUp");
+      await app.keyboard.up("ArrowUp");
+    } else await pitch.press("ArrowRight");
+    await expect(pitch).toHaveAttribute("aria-valuenow", block ? "300" : "1");
+    await pitch.press("ArrowRight");
+    await expect(pitch).toHaveAttribute("aria-valuenow", block ? "301" : "2");
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await expect.poll(() => recipe(mock)).toEqual(replay.gestures.recipes[block ? "fine" : "two"]);
+    expect(await edits(mock)).toHaveLength(2);
+  });
+
+  test("two block presses keep their pitch through Reverse and both replies", async ({ app, mock }) => {
+    const { dialog, wave } = await open(app);
+    const pitch = dialog.getByRole("slider", { name: "Slice pitch" });
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    await wave.press("ArrowUp");
+    await app.keyboard.down("ArrowUp");
+    await expect(pitch).toHaveAttribute("aria-valuenow", "200");
+    await app.keyboard.up("ArrowUp");
+    const reverse = dialog.getByRole("button", { name: "Reverse", exact: true });
+    await reverse.click();
+    await expect(reverse).toHaveAttribute("aria-pressed", "true");
+    await pitch.evaluate(el => {
+      const changes: string[] = [];
+      new MutationObserver(records => records.forEach(r => changes.push(r.oldValue!)))
+        .observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["aria-valuenow"] });
+      Object.assign(el, { changes });
+    });
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await expect.poll(() => recipe(mock)).toEqual(replay.gestures.recipes.back);
+    await nextFrame(app);
+    await expect(pitch).toHaveAttribute("aria-valuenow", "200");
+    expect(await pitch.evaluate(el => (el as HTMLElement & { changes: string[] }).changes)).toEqual([]);
+  });
+
+  test("leaving the section drops a held arrow", async ({ app, mock }) => {
+    const { wave, dialog } = await open(app);
+    await wave.focus();
+    await app.keyboard.down("ArrowUp");
+    const pitch = dialog.getByRole("slider", { name: "Slice pitch" });
+    await expect(pitch).toHaveAttribute("aria-valuenow", "100");
+    await dialog.getByRole("button", { name: /Close the/ }).focus();
+    await expect(pitch).toHaveAttribute("aria-valuenow", "0");
+    await wave.focus();
+    await app.keyboard.up("ArrowUp");
+    await nextFrame(app);
+    expect(await edits(mock)).toEqual([]);
+  });
+
+  test("two timing taps before the first answer stay two steps from the accepted flag", async ({ app, mock }) => {
+    const { dialog } = await open(app);
+    const flag = dialog.getByRole("button", { name: /Join slice 2 / });
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    await flag.press("Shift+ArrowLeft");
+    await expect(flag).toHaveAccessibleName(/0\.249 s/);
+    await flag.press("Shift+ArrowLeft");
+    await expect(flag).toHaveAccessibleName(/0\.248 s/);
+    await dialog.getByRole("button", { name: /Close the/ }).click();
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await nextFrame(app);
+    expect(await edits(mock)).toEqual([]);
+  });
+});
+
+test.describe("removal under an arrow", () => {
+  test.use({ seed: seed("split") });
+  test("a held arrow cannot move to the next slice when a join arrives", async ({ app, mock }) => {
+    const { wave, dialog } = await open(app);
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    await dialog.getByRole("button", { name: /Join slice 2 / }).press("Delete");
+    await wave.press("End");
+    await app.keyboard.down("ArrowUp");
+    const pitch = dialog.getByRole("slider", { name: "Slice pitch" });
+    await expect(pitch).toHaveAttribute("aria-valuenow", "100");
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await expect.poll(() => recipe(mock)).toEqual(recipes.joinedRight);
+    await expect(pitch).toHaveAttribute("aria-valuenow", "0");
+    await app.keyboard.down("ArrowDown");
+    await expect(pitch).toHaveAttribute("aria-valuenow", "-100");
+    await app.keyboard.press("Escape");
+    await app.keyboard.up("ArrowDown");
+    await app.keyboard.up("ArrowUp");
+    await nextFrame(app);
+    expect(await edits(mock)).toEqual([{ kind: "recut", starts: [0, 6000] }]);
   });
 });

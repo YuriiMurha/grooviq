@@ -13,6 +13,7 @@ type SamplerCommand = Extract<SamplerRequest, { kind: "view" | "peaks" | "apply"
   | { kind: "analyse"; target: SamplerTarget; signal: AbortSignal }
   | { kind: "edit"; target: SamplerTarget; action: SamplerAction | ((view: SamplerView) => SamplerAction | null);
       current?: () => boolean;
+      onPublished?: () => void;
       ask?: (target: SamplerTarget, action: SamplerAction, ticket: string, affected: number) => void };
 
 export function useSamplerTiming() {

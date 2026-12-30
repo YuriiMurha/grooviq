@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  blockState, gridPlan, hitStarts, predictRecut, previewShape, reduceBlocks, sliceForKey, sliceNumber, sliceUndo, tighten,
+  blockState, gridPlan, hitStarts, predictRecut, previewShape, reduceBlocks, shapeMove, sliceForKey, sliceNumber, sliceUndo, tighten,
   type BlockGesture, type BlockSound, type BlockState,
 } from "./blocks";
 
@@ -129,6 +129,18 @@ describe("Blocks selection and gestures", () => {
 });
 
 describe("Slice settings", () => {
+  it("uses the current precision for just the distance since the last move", () => {
+    const start = { y: 200, scale: 10, delta: 0 };
+    expect(shapeMove(start, 197, false, false)).toBe(start);
+    const coarse = shapeMove(start, 169, false, false);
+    expect(coarse.delta).toBe(300);
+    const fine = shapeMove(coarse, 159, true, false);
+    expect(fine.delta).toBe(310);
+    expect(shapeMove(fine, 149, false, false).delta).toBe(410);
+    expect(shapeMove(fine, 160, true, false).delta).toBe(309);
+    const level = shapeMove({ ...start, scale: 0.01 }, 188, false, true);
+    expect(shapeMove(level, 190, true, true).delta).toBe(0.1);
+  });
   it("previews the same bounded settings as the queued gesture and preserves the accepted map", () => {
     const preview = previewShape(sound, second, true, { type: "adjust", field: "cents", delta: 300 });
     expect(preview.slices.map(s => s.cents)).toEqual([-50, 1200, 50]);
@@ -174,6 +186,7 @@ describe("Chop timing", () => {
     expect(frames).toEqual([0, 5300, 6000, 18000, 20000, 23999]);
     expect(skipped).toEqual(["101", "104", "105"]);
     expect(tighten(map([0, 5800, 6200])).frames).toEqual([0, 6000, 6200]);
+    expect(tighten(map([0, 2900, 6100]))).toEqual({ frames: [0, 2900, 6000], skipped: ["101"], changed: [6000] });
     expect(reduceBlocks(blockState(input), { type: "tighten" }).commands[0].change).toEqual({ type: "triggers", frames });
     expect(reduceBlocks(blockState(map(frames)), { type: "tighten" }).commands).toEqual([]);
     expect(reduceBlocks(blockState(map([0])), { type: "tighten" }).commands).toEqual([]);
