@@ -577,7 +577,7 @@ mod tests {
                 if missing {
                     assert_eq!(
                         original.as_deref().unwrap_err(),
-                        "Audio is missing; relink it"
+                        "Audio is missing. Choose Find file…"
                     );
                 } else {
                     assert!(original.is_ok());

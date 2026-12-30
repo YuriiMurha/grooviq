@@ -72,7 +72,7 @@ impl Session {
     pub fn media_warnings(&self) -> Vec<String> {
         self.project.arrangement.audio_assets.iter().filter_map(|a|match self.decoded.get(&a.id){
         Some(sample) if sample.rate!=a.source_rate as f32||sample.len() as u64!=a.source_frames=>Some(format!("Audio asset {}: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent.",a.id)),
-        None=>Some(format!("Audio asset {} is missing; relink it to hear its clips.",a.id)),_=>None}).collect()
+        None=>Some(format!("Audio asset {} is missing. Select a clip and choose Find file… to hear it.",a.id)),_=>None}).collect()
     }
     pub fn pending_media_requests(&self) -> Vec<u64> {
         self.media_requests.values().map(|t| t.request).collect()
@@ -337,7 +337,7 @@ impl Session {
                     .audio_assets
                     .iter_mut()
                     .find(|a| a.id == *asset)
-                    .ok_or("Relink asset removed")?;
+                    .ok_or("The missing audio was removed.")?;
                 a.sample = SampleRef {
                     path: prepared.original.name.clone().into(),
                     file: None,
@@ -398,7 +398,7 @@ impl Session {
             self.decoded
                 .get(&asset)
                 .cloned()
-                .ok_or("Audio is missing; relink it")?,
+                .ok_or("Audio is missing. Choose Find file…")?,
             self.media_peaks.get(&asset).cloned(),
         ))
     }

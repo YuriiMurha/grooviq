@@ -363,7 +363,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       const result = current() && !modalIsOpen() ? await model.relinkAudio(snapshot, missingAsset, path) : null;
       if (replacements === projectGeneration() &&
           (!result || result.status === "blocked" || result.status === "stale" || result.status === "unsettled")) {
-        report("The audio couldn’t be relinked. Try again.");
+        report("The audio couldn’t be loaded. Choose Find file… to try again.");
       }
     } catch (error) {
       if (current()) report(errorText(error));
@@ -920,11 +920,11 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   ].filter(Boolean).join(". ") : "";
   let status = `${snapshot?.total ?? 0} clips`;
   if (state.media === "import") status = "Importing audio…";
-  else if (state.media === "relink") status = "Relinking audio…";
+  else if (state.media === "relink") status = "Loading audio…";
   else if (state.busy) status = "Updating playlist…";
   else if (placementText) status = placementText;
   else if (state.cancelledMedia === "import") status = "Audio import cancelled";
-  else if (state.cancelledMedia === "relink") status = "Audio relink cancelled";
+  else if (state.cancelledMedia === "relink") status = "File loading cancelled";
   const toggleLoop = () => {
     if (!snapshot?.loopRegion || busy || isProjectReplacing() || modalIsOpen()) return;
     cancel(); void commit(snapshot, [{ kind: "setLoop", region: { ...snapshot.loopRegion, enabled: !snapshot.loopRegion.enabled } }], false);
@@ -964,7 +964,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     add("reverse", (inspectedAudio?.content.reverse ? "Restore audio" : "Reverse audio") + (inspectedAudio ? " · " + selected : ""),
       reverse, () => at(reverse)?.click(), !inspectedAudio || !selectedAsset ? "Select an audio clip first." :
         inspectorDisabled ? "Wait for the Playlist to finish." : undefined, true);
-    add("relink", "Relink missing audio", ".playlist-relink", () => void relink(),
+    add("relink", "Find file for missing audio", ".playlist-relink", () => void relink(),
       missingAsset === null ? "Select a missing audio clip first." : inspectorDisabled ? "Wait for the Playlist to finish." : undefined, true);
     add("settings", "Automation settings", ".automation-settings select", () => at(".automation-settings select")?.focus(),
       !inspectedAutomation ? "Select an automation clip first." : !automationCurve.points ? "Wait for automation to load." : undefined);
@@ -1035,7 +1035,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         : "Select: modifier-click toggles, drag empty space to box-select. Drag moves, Alt-drag copies. Esc cancels."}</span>
       <span aria-live="polite">{selectedIds.length} selected</span>
       <span role="status">{status}</span>
-      {state.media && <button type="button" disabled={state.cancelRequested} aria-label={state.media === "import" ? "Cancel audio import" : "Cancel audio relink"} onClick={event => {
+      {state.media && <button type="button" disabled={state.cancelRequested} aria-label={state.media === "import" ? "Cancel audio import" : "Cancel loading audio"} onClick={event => {
         restoreCancelFocus.current = event.detail === 0;
         void model.cancelMedia();
       }}>Cancel</button>}
@@ -1055,7 +1055,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       />
       <button type="button" aria-label={`${unmuteSelection ? "Unmute" : "Mute"} selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("mute"); }}>{unmuteSelection ? "Unmute" : "Mute"}</button>
       <button type="button" disabled={busy || !makeUniqueClip} onClick={() => { void selectedAction("makeUnique"); }}>Make unique</button>
-      {missingAsset !== null && <button type="button" className="playlist-relink" disabled={inspectorDisabled} onClick={() => { void relink(); }}>Relink missing audio</button>}
+      {missingAsset !== null && <button type="button" className="playlist-relink" disabled={inspectorDisabled} onClick={() => { void relink(); }}>Find file…</button>}
       <button type="button" aria-label={`Delete selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("delete"); }}>Delete</button>
     </div>
     {snapshot && inspectedAudio && selectedAsset && <AudioClipInspector key={`${snapshot.generation}:${inspectedAudio.id}`}

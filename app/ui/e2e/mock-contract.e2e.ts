@@ -983,7 +983,7 @@ test.describe("arrangement media contract", () => {
     const missing = await view(app);
     expect(missing.audioAssets).toEqual([{ ...provenance, missing: true }]);
     const request = { generation: missing.generation, asset: 2, request: 777, start: 1, end: 7, bins: 2 };
-    expect(await refusal(app, "arrangement_waveform", request)).toBe("Audio is missing; relink it");
+    expect(await refusal(app, "arrangement_waveform", request)).toBe("Audio is missing. Choose Find file…");
 
     await mock.registerAudio(path, generatedWav());
     await mock.holdAudio(path);
@@ -1027,6 +1027,6 @@ test.describe("arrangement media contract", () => {
     const undone = await view(app);
     expect(undone.audioAssets).toEqual(missing.audioAssets);
     expect(undone.warnings).toEqual(missing.warnings);
-    expect(await refusal(app, "arrangement_waveform", request)).toBe("Audio is missing; relink it");
+    expect(await refusal(app, "arrangement_waveform", request)).toBe("Audio is missing. Choose Find file…");
   });
 });

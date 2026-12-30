@@ -298,7 +298,7 @@ export class PlaylistController {
             const cancelledMessage = requiresRefresh ? `The project changed during the audio ${kind}. Refresh the playlist.` : null;
             this.set({ ...this.value, requiresRefresh,
               cancelledMedia: cancelled ? kind : null,
-              message: cancelled ? cancelledMessage : reply.message ?? (kind === "import" ? "The audio import was refused" : "The audio relink was refused") });
+              message: cancelled ? cancelledMessage : reply.message ?? (kind === "import" ? "The audio import was refused" : "The audio file couldn’t be loaded") });
             return { status: cancelled ? "cancelled" : "refused", reply };
           }
           if (reply.status !== "applied" || !reply.changed || reply.revision <= stamp.revision) throw new Error("Invalid native audio outcome");

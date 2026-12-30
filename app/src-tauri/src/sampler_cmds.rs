@@ -204,7 +204,7 @@ impl Editor {
         }
         let source = s
             .sample(target.channel)
-            .ok_or("Relink this sample first.")?;
+            .ok_or("Choose Find file… for this sound first.")?;
         let row = s
             .project()
             .channels
@@ -583,7 +583,7 @@ impl SamplerState {
             let s = lock(&self.session);
             target.check(&s)?;
             s.sample(target.channel)
-                .ok_or("Relink this sample first.")?
+                .ok_or("Choose Find file… for this sound first.")?
         };
         if start >= end
             || end as usize > source.len()
