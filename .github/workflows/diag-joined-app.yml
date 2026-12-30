@@ -1,0 +1,30 @@
+name: Linux joined app check
+on:
+  push:
+    branches: [diag/joined-t9]
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libasound2-dev libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev libssl-dev
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39
+        with:
+          tool: cargo-nextest@0.9.151
+      - run: mkdir -p app/ui/dist && [ -f app/ui/dist/index.html ] || echo '<!doctype html>' > app/ui/dist/index.html
+      - run: cargo nextest run --locked --no-fail-fast -p grooviq-app --all-features
+      - if: always()
+        run: cargo run --locked -p grooviq-app --features ipc-contract --example ipc-contract -- check
+      - if: always()
+        run: cargo clippy --locked -p grooviq-app --all-features --lib --tests -- -D warnings
+      - if: always()
+        run: git diff --stat --exit-code
