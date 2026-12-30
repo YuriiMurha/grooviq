@@ -22,7 +22,7 @@ const notices: Record<LibraryError, string> = {
   otherInstance: "Change sound folders in the other Grooviq window or restart this one.",
   cacheCleanup: "Some old sound lists couldn’t be cleared.",
   unknownFolder: removedNotice,
-  invalidFolder: "Grooviq couldn’t open that folder. Choose a folder you can open on this computer.",
+  invalidFolder: "Grooviq couldn’t open that folder. Choose another folder with your sounds.",
   tooManyFolders: "Remove a folder before adding more.",
   invalidQuery: "Shorten the search and try again.",
   invalidId: "Choose the sound again.",
