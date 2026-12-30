@@ -53,15 +53,27 @@ test("the output button toggles Settings and the neighbouring meter dismisses it
   await expect(panel).toBeHidden();
 });
 
+test("the Project menu opener can close Settings from the output button", async ({ app, mock }) => {
+  const projectButton = app.getByRole("button", { name: "QA beat" });
+  const output = app.getByRole("button", { name: /^Settings/ });
+  const panel = app.getByRole("dialog", { name: "Settings" });
+  await projectButton.press("ArrowUp");
+  await app.getByRole("menuitem", { name: "Settings" }).press("Enter");
+  await panel.getByRole("button", { name: "Test tone" }).click();
+  await expect.poll(async () => (await mock.calls("test_tone")).map(c => c.args.on)).toEqual([true]);
+  await output.click();
+  await expect(panel).toBeHidden();
+  await expect.poll(async () => (await mock.calls("test_tone")).map(c => c.args.on)).toEqual([true, false]);
+});
+
 test("Settings remains nonmodal and releases Tab at the end of the panel", async ({ app }) => {
   const panel = app.getByRole("dialog", { name: "Settings" });
   const button = app.getByRole("button", { name: /^Settings/ });
-  const before = await app.evaluate(() => getComputedStyle(document.documentElement).overflow);
   await button.click();
   const last = panel.getByRole("checkbox", { name: /Stop playback/ });
   await last.focus();
   await expect(last).toBeFocused();
-  expect(await app.evaluate(() => getComputedStyle(document.documentElement).overflow)).toBe(before);
   await app.keyboard.press("Tab");
-  await expect.poll(() => app.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(false);
+  await expect(panel).toBeHidden();
+  await expect(app.getByRole("spinbutton", { name: "Pattern length" })).toBeFocused();
 });

@@ -180,3 +180,20 @@ test("Shift+Tab from the first Settings control returns to the button that opene
     await expect(panel).toBeHidden();
   }
 });
+
+test("Settings stays open below the Save changes prompt", async ({ app, mock }) => {
+  await app.getByRole("button", { name: "Mute Kick" }).click();
+  await expect.poll(async () => (await mock.view()).dirty).toBe(true);
+  const output = app.getByRole("button", { name: /^Settings/ });
+  const panel = app.getByRole("dialog", { name: "Settings" });
+  const system = panel.getByRole("radio", { name: /System default/ });
+  await output.click();
+  await expect(system).toBeFocused();
+  await mock.eval("m => m.requestClose()");
+  const prompt = app.getByRole("dialog", { name: "Save changes?" });
+  await expect(prompt).toBeVisible();
+  await prompt.getByRole("button", { name: "Cancel" }).click();
+  await expect(prompt).toBeHidden();
+  await expect(panel).toBeVisible();
+  await expect(system).toBeFocused();
+});

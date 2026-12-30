@@ -1,6 +1,6 @@
 import { Popover as Base } from "@base-ui/react/popover";
 import type { ReactNode, Ref, RefObject } from "react";
-import { moveTab } from "./focus";
+import { modalIsOpen, moveTab } from "./focus";
 import "./popover.css";
 
 interface Props {
@@ -16,8 +16,11 @@ interface Props {
 export function Popover({ anchor, label, panel, initialFocus, onClose, children }: Props) {
   return (
     <Base.Root open modal={false} onOpenChange={(open, details) => {
-      // The anchor owns its click. Closing on pointerdown would make that click reopen it.
-      if (open || (details.reason === "outside-press" && anchor.current?.contains(details.event.target as Node))) return;
+      if (open || modalIsOpen()) return;
+      // Press and focus can both precede the anchor's click, which owns the toggle.
+      const target = details.reason === "outside-press" ? details.event.target
+        : details.reason === "focus-out" && details.event instanceof FocusEvent ? details.event.relatedTarget : null;
+      if (target instanceof Node && anchor.current?.contains(target)) return;
       onClose();
     }}>
       <Base.Portal>
