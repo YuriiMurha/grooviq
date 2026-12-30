@@ -9,6 +9,7 @@ permissions:
   contents: read
 
 env:
+  PYTHONUTF8: '1'
   GIT_HTTP_LOW_SPEED_LIMIT: '1000'
   GIT_HTTP_LOW_SPEED_TIME: '15'
 
@@ -52,3 +53,35 @@ jobs:
             exit 1
           fi
           echo "Dist golden tests passed: $passed (song_m3: $song)"
+
+  # The scheduled full Mac job checks its own platform-specific inventory.
+  windows-inventory:
+    if: github.repository_id == '1459356589' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - shell: bash
+        run: echo "RUST_CACHE_ROOT_MANIFEST=${{ hashFiles('Cargo.toml') }}" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - uses: ./.github/actions/setup-ui-node
+      - run: npm ci
+        working-directory: app/ui
+      - run: npm run build
+        working-directory: app/ui
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39
+        with:
+          tool: cargo-nextest@0.9.151
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: python -B scripts/group_tests.py --compare

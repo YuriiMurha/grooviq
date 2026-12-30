@@ -171,8 +171,9 @@ if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs"
     "scripts/quiet_host.py", "scripts/test_quiet_host.py"].includes(path)))
   step("quiet-host guard tests", "make", ["test-quiet-host"]);
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
+    "scripts/group_tests.py", "scripts/test_nextest_groups.py",
     "scripts/verify_nextest_replays.py", "scripts/test_verify_nextest_replays.py"].includes(path)))
-  step("native replay report verifier tests", "make", ["test-verify-nextest-replays"]);
+  step("Nextest grouping and replay tests", "make", ["test-verify-nextest-replays"]);
 if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs",
     "scripts/windows_python_policy.rb", "scripts/test_windows_python_policy.rb",
     "scripts/test_windows_python_utf8.py"].includes(path)))
