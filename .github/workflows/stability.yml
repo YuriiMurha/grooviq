@@ -168,7 +168,7 @@ jobs:
           STABILITY_REPEATS: ${{ inputs.repeats }}
           STABILITY_GREP: ${{ inputs.grep }}
           BROWSER: ${{ matrix.browser }}
-          PWTEST_SHARD_WEIGHTS: ${{ matrix.browser == 'webkit' && '35:40:25' || '' }}
+          PWTEST_SHARD_WEIGHTS: ${{ matrix.browser == 'webkit' && '30:43:27' || '' }}
           SHARD: ${{ matrix.shard }}
           TOTAL: ${{ matrix.total }}
         shell: bash
