@@ -155,7 +155,7 @@ async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
       const message = error?.response?.data?.message;
       const line = typeof message === 'string' && message.split(/[\r\n]/, 1)[0];
       const safe = line && !/authorization\s*:|(?:bearer|token)\s+|gh[pousr]_|github_pat_/i.test(line);
-      if (Number.isInteger(status)) apiError = `. GitHub ${status}${safe ? `: ${line}` : ''}`;
+      if (Number.isInteger(status)) apiError = `. Last GitHub error: ${status}${safe ? `: ${line}` : ''}.`;
       throw failure(signal.aborted ? 'GitHub request aborted after 10 s' : 'GitHub request failed');
     }
   }
@@ -255,7 +255,7 @@ async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
     if (run.run_attempt !== attempt + 1) throw failure('Batch retry not confirmed');
     cancelPending = false;
     log(`${context()}: ${outcome}. Now on attempt ${run.run_attempt}.`);
-    if (remaining() < 2) return ceiling();
+    if (now() >= end || remaining() < 2) return ceiling();
     await sleep(10000);
   }
   return stop('not a current batch CI push');

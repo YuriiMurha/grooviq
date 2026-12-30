@@ -119,7 +119,7 @@ test('batch pilot bounds refused writes and identifies the stranded cancellation
   assert.deepEqual(writes, [['cancel', 1, 45000]]);
   assert.equal(calls.filter(c => c.name === 'reRunJobForWorkflowRun').length, 18);
   const late = [];
-  await assert.rejects(pilot({ calls: late, refuseFrom: 8 }), /attempt 8.*job 800.*cancelled: yes.*403.*Repeat refused$/);
+  await assert.rejects(pilot({ calls: late, refuseFrom: 8 }), /attempt 8.*job 800.*cancelled: yes.*403: Repeat refused\.$/);
   assert.ok(late.length >= 146 && late.length <= 150);
 });
 
@@ -165,8 +165,9 @@ test('batch pilot stops silently when a retry acquires its runner', async () => 
 });
 
 test('batch pilot reconciles lost writes and finishes an in-flight cancellation past the deadline', async () => {
-  const { writes } = await pilot({ lost: true, delay: 790000 });
+  const { writes, calls } = await pilot({ lost: true, delay: 790000 });
   assert.deepEqual(writes, [['cancel', 1, 835000], ['retry', 100]]);
+  assert.equal(calls.at(-1).name, 'getWorkflowRun');
   const all = await pilot();
   assert.equal(all.writes.length, 16);
   assert.deepEqual(all.writes.at(-1), ['retry', 800]);
@@ -180,12 +181,35 @@ test('batch pilot stops quietly after cancellation only for a moved head or exte
   }
 });
 
-for (const { name, change, attempt = 8, tick = 100, delay, error, reads, repeats = 0 } of [
+for (const { name, change, attempt = 8, tick = 100, delay, error, reads, repeats = 0,
+  cancels = repeats || 1, requests, refuseFrom } of [
   { name: 'rejects a changed run', change: s => { s.current.check_suite_id++; }, error: /identity changed/ },
   { name: 'requires evidence of a moved head', change: s => { s.sha = undefined; }, error: /invalid batch head/ },
   { name: 'omits credentials in a refusal', change: () => {
     throw { status: 401, response: { data: { message: 'Authorization: Bearer private' } } };
-  }, error: /not confirmed\. GitHub 401$/ },
+  }, error: /not confirmed\. Last GitHub error: 401\.$/ },
+  { name: 'stops the last error at a carriage return', change: (s, n) => {
+    if (n === 3) throw { status: 502, response: { data: { message: 'Server Error\rghs_private' } } };
+    s.current.status = 'queued';
+  }, error: /not confirmed\. Last GitHub error: 502: Server Error\.$/ },
+  { name: 'omits a line containing a GitHub token', change: () => {
+    throw { status: 401, response: { data: { message: 'Rejected ghs_private' } } };
+  }, error: /Last GitHub error: 401\.$/ },
+  { name: 'reports a 403 without a message', change: () => {
+    throw { status: 403 };
+  }, error: /Last GitHub error: 403\.$/ },
+  { name: 'drops an old refusal on the next attempt', change: (s, n) => {
+    if (n === 3) throw { status: 502 };
+    if (n === 5) s.jobs.pop();
+    if (n === 6) throw Error('unavailable');
+  }, repeats: 1, error: /attempt 9.*GitHub request failed$/ },
+  { name: 'stops quietly with one request left', attempt: 1, change: (s, n) => {
+    // Ten inconsistent job lists each on attempts one and eight cost 60 extra calls.
+    if (n <= 12 || (n >= 34 && n <= 43)) s.total++;
+  }, repeats: 8, requests: 149 },
+  { name: 'reserves the final read with four requests left', attempt: 1, refuseFrom: 8, change: (s, n) => {
+    if (n <= 4) s.current.status = 'queued';
+  }, repeats: 22, cancels: 8, requests: 147, reads: 41, error: /attempt 8.*not confirmed/ },
   { name: 'rejects a changed Mac', change: s => { s.jobs[0].id += 100; },
     error: /Mac job changed/ },
   { name: 'rejects a failed Mac', change: s => { s.jobs[0].conclusion = 'failure'; }, error: /without cancellation/ },
@@ -211,12 +235,13 @@ for (const { name, change, attempt = 8, tick = 100, delay, error, reads, repeats
 ]) {
   test(`batch pilot after cancellation: ${name}`, async () => {
     const calls = [], writes = [];
-    const result = pilot({ attempt, tick, delay, calls, writes, change: (s, n) => { if (n >= 3) change(s, n); } });
+    const result = pilot({ attempt, tick, delay, calls, writes, refuseFrom, change: (s, n) => { if (n >= 3) change(s, n); } });
     if (error) await assert.rejects(result, error);
     else assert.match((await result).receipts.at(-1), /attempt 9: ceiling/);
     if (reads) assert.equal(calls.filter(c => c.name === 'getWorkflowRun').length, reads);
+    if (requests) assert.equal(calls.length, requests);
     assert.equal(calls.filter(c => c.name === 'reRunJobForWorkflowRun').length, repeats);
-    assert.equal(writes.filter(([action]) => action === 'cancel').length, repeats || 1);
+    assert.equal(writes.filter(([action]) => action === 'cancel').length, cancels);
   });
 }
 
