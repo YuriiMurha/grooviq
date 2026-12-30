@@ -162,7 +162,7 @@ color: number,
 /**
  * The available file name, falling back to the stored reference basename.
  */
-sampleName: string | null, sampleNameBasis: SampleNameBasis | null, sampleReference: string | null,
+sampleName: string | null, sampleNameBasis: SampleNameBasis | null, sampleReference: string | null, sampleRevision?: string,
 /**
  * The channel has a sample, but it is not loaded (not in the file, or it did not decode):
  * it is silent until relinked.
@@ -486,9 +486,9 @@ arrangementRevision: number,
  */
 playlistChangedAt?: number | null, selected: number, patterns: Array<PatternSummary>, view: ProjectView, };
 
-export type PlacementDestination = { "kind": "append", } | { "kind": "hit", pattern: number, step: number, } | { "kind": "clip", track: number, startTick: number, };
+export type PlacementDestination = { "kind": "append", } | { "kind": "swap", channel: number, sampleRevision: string, confirmed: number, } | { "kind": "hit", pattern: number, step: number, } | { "kind": "clip", track: number, startTick: number, };
 
-export type PlacementFailure = { "kind": "library", reason: LibraryError, } | { "kind": "projectChanged" } | { "kind": "patternChanged" } | { "kind": "trackChanged" } | { "kind": "rackFull" } | { "kind": "patternFull" } | { "kind": "tooLarge" } | { "kind": "tooLong", message: string, } | { "kind": "driveUnresponsive" } | { "kind": "cancelled" } | { "kind": "expired" } | { "kind": "invalidTicket" } | { "kind": "refused", message: string, };
+export type PlacementFailure = { "kind": "library", reason: LibraryError, } | { "kind": "projectChanged" } | { "kind": "samplerChanged" } | { "kind": "confirmSwap", notes: number, } | { "kind": "patternChanged" } | { "kind": "trackChanged" } | { "kind": "rackFull" } | { "kind": "patternFull" } | { "kind": "tooLarge" } | { "kind": "tooLong", message: string, } | { "kind": "driveUnresponsive" } | { "kind": "cancelled" } | { "kind": "expired" } | { "kind": "invalidTicket" } | { "kind": "refused", message: string, };
 
 export type PlacementReply = { "kind": "sampler", view: ProjectView, pattern: PatternSummary | null, undo: HistoryHead | null, } | { "kind": "clip", arrangement: ArrangementReply, undo: HistoryHead | null, };
 

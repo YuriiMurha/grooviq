@@ -1,7 +1,6 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { channelSetSample, errorText, type ChannelView } from "../api/project";
 import type { ProjectContextValue } from "../project/context";
-import { sampleReplaced } from "./sampleRevision";
 
 /** The sample formats the loader reads. */
 export const AUDIO_EXTENSIONS = ["wav", "aif", "aiff", "flac", "mp3", "ogg"];
@@ -32,12 +31,7 @@ export function relinkChannel(
   pickSound(`Find the sample for ${channel.name}`).then(
     (path) => {
       if (path === null) return;
-      void project.runFor(at, async (g) => {
-        const view = await channelSetSample(channel.id, path, g);
-        // Before the view lands, so what is drawn from the old file is fetched again once.
-        sampleReplaced(channel.id);
-        return view;
-      });
+      void project.runFor(at, g => channelSetSample(channel.id, path, g));
     },
     (e: unknown) => onError(errorText(e)),
   );

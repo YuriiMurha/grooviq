@@ -39,6 +39,7 @@ interface Props {
   onDuplicate: (trigger: HTMLElement | null) => void;
   /** Asks whether to remove the channel. */
   onRemove: () => void;
+  onSwap?: () => void;
 }
 
 /** The note a synth channel's name plays while held (C4). */
@@ -47,12 +48,12 @@ const PREVIEW_KEY = 60;
 /** One channel of the rack: mute, the name (press to hear it), volume, pan and solo. The steps
  * are drawn by the step grid beside the rows. Pressing a row selects it; Delete on a focused row
  * or its context menu asks to remove it. */
-export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onDuplicate, onRemove }: Props) {
+export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onDuplicate, onRemove, onSwap }: Props) {
   /** The preview sounding now (its press), while the name is held. */
   const previewing = useRef<{ press: Press; off: (press: number) => Promise<unknown> } | null>(null);
   const pointer = useRef<number | null>(null);
   const keyboard = useRef(false);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; swap?: () => void } | null>(null);
   const duplicateItem = useRef<HTMLButtonElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const { id, name } = channel;
@@ -154,7 +155,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
     menuTrigger.current = (e.target as Element).closest<HTMLElement>("button, [tabindex]") ??
       e.currentTarget.querySelector<HTMLElement>(".channel-name");
     onSelect();
-    setMenu({ x: e.clientX, y: e.clientY });
+    setMenu({ x: e.clientX, y: e.clientY, swap: onSwap });
   };
   const closeMenu = () => {
     setMenu(null);
@@ -180,7 +181,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
       e.preventDefault();
       menuTrigger.current = e.target as HTMLElement;
       const rect = menuTrigger.current.getBoundingClientRect();
-      setMenu({ x: rect.left, y: rect.bottom });
+      setMenu({ x: rect.left, y: rect.bottom, swap: onSwap });
       return;
     }
     if ((e.key === "Delete" || e.key === "Backspace") && !e.repeat && !isTypingTarget(e.target)) {
@@ -255,6 +256,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
         <button
           type="button"
           className="channel-name"
+          data-channel={id}
           title={showDetail || (draw && detail !== name) ? `${name} · ${detail}` : name}
           aria-label={`${name} ${detail}`}
           onDoubleClick={onExpand}
@@ -358,6 +360,11 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
           >
             Duplicate channel
           </button>
+          {menu.swap && onSwap && (
+            <button type="button" role="menuitem" className="menu-item" tabIndex={-1}
+              data-hint={`Swap the sound of ${name}.`}
+              onClick={() => { closeMenu(); menu.swap?.(); }}>Use waiting sound</button>
+          )}
           {onNotes && (
             <button type="button" role="menuitem" className="menu-item" tabIndex={-1} data-hint={notesHint}
               onClick={() => { closeMenu(); onNotes(); }}>{after ? "Close notes" : "Open notes"}</button>

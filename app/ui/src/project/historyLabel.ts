@@ -43,7 +43,7 @@ const pastTense: Record<string, string> = {
   Add: "Added", Remove: "Removed", Move: "Moved", Resize: "Resized", Edit: "Edited",
   Change: "Changed", Copy: "Copied", Delete: "Deleted", Place: "Placed", Trim: "Trimmed",
   Mute: "Muted", Unmute: "Unmuted", Solo: "Soloed", Unsolo: "Unsoloed", Record: "Recorded",
-  Rename: "Renamed", Make: "Made",
+  Rename: "Renamed", Make: "Made", Swap: "Swapped",
 };
 
 /** The action and the destination of Undo can describe opposite values. Use the

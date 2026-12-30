@@ -56,7 +56,7 @@ export function useSession(onError: (message: string) => void) {
   /** Commands that change the project, sent or queued, whose view is not in yet. */
   const unanswered = useRef(0);
 
-  const adopt = useCallback((view: ProjectView, readback = false) => {
+  const adopt = useCallback((view: ProjectView, readback = false, repaired?: number) => {
     const prev = latest.current;
     if (prev.view === view) return;
     // A late reply about a project that was replaced since: the open one is drawn, not it.
@@ -67,6 +67,15 @@ export function useSession(onError: (message: string) => void) {
     latest.current = { view, cleanSince: becameClean ? Date.now() : prev.cleanSince };
     exitInput.current?.refresh();
     setState(latest.current);
+    if (prev.view?.generation === view.generation) {
+      const prior = new Map(prev.view.channels.map(c => [c.id, c]));
+      for (const channel of view.channels) {
+        const old = prior.get(channel.id);
+        // Repair expires a pending drop, but its own editor still owns Undo reset.
+        if (old && ((channel.id !== repaired && old.sampleRevision !== channel.sampleRevision) ||
+          old.sampleReference !== channel.sampleReference)) sampleReplaced(channel.id);
+      }
+    }
     if (!readback || !echoesView(prev.view, view)) undoLine.publish(view);
   }, [undoLine]);
 
@@ -153,7 +162,7 @@ export function useSession(onError: (message: string) => void) {
         if (action.kind !== "view" && reply.status === "applied" && reply.changed) {
           const view = await projectView();
           if (!still()) return null;
-          adopt(view);
+          adopt(view, false, channel);
         }
         return reply;
       });
@@ -183,16 +192,7 @@ export function useSession(onError: (message: string) => void) {
         current: () => still() && !isProjectReplacementPending() && projectGeneration() === captured.replacements &&
           latest.current.view?.generation === captured.generation,
         readView: projectView, readPatterns: patternList, invalidate, publishArrangement,
-        adopt: view => {
-          const previous = latest.current.view;
-          adopt(view);
-          if (!previous || latest.current.view !== view) return;
-          // Undo can swap two different files with the same displayed name.
-          const paths = new Map(previous.channels.map(c => [c.id, c.sampleReference]));
-          for (const channel of view.channels) {
-            if (paths.has(channel.id) && paths.get(channel.id) !== channel.sampleReference) sampleReplaced(channel.id);
-          }
-        },
+        adopt: view => adopt(view),
       });
     } finally { unanswered.current--; }
   }, [enqueueMutation, adopt]);

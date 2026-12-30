@@ -232,3 +232,17 @@ test("only a changed revision of the dragged folder retires the drop, once", () 
   expect(drag.preview).toBeNull();
   expect(drag.release(away, source, clip)).toBeNull();
 });
+
+test("releasing an outlined sampler cannot append or retarget after replacement", () => {
+  const swap = { layout: 6, destination: { kind: "swap" as const, channel: 8, sampleRevision: "1:8:12", name: "Kick" } };
+  for (const hit of [null, fixture().append, { ...swap, layout: 7 },
+    { ...swap, destination: { ...swap.destination, channel: 9 } },
+    { ...swap, destination: { ...swap.destination, sampleRevision: "1:8:13" } }]) {
+    const { drag, source, away } = fixture();
+    drag.move(away, source, swap);
+    expect(drag.release(away, source, hit)).toEqual({ kind: "moved" });
+  }
+  const { drag, source, away } = fixture();
+  drag.move(away, source, swap);
+  expect(drag.release(away, source, swap)).toMatchObject({ kind: "place", request: { destination: swap.destination } });
+});

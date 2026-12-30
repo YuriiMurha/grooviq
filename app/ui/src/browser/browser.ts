@@ -3,7 +3,7 @@ import { isSoundUndo, pendingSound, soundIsNext, type PendingSound } from "./pla
 import { soundSlot, type NoticeSound, type SoundResult } from "./notices";
 import { Details } from "./details";
 import { completionNotice, folderNotice, placementProblem, sameProject, unreadableNotice, type RecoveredPlacement } from "./placementFlow";
-import { copyDestination, type Placement } from "./placement";
+import { copyDestination, type Placement, type Swap } from "./placement";
 
 export const categories = ["All", "Drums", "Bass", "Loops", "Voices", "Effects"] as const;
 export type Category = typeof categories[number];
@@ -160,6 +160,23 @@ export class BrowserModel {
   get playing() { return !!this.voice; }
   get card() { return this.selected ?? this.voice; }
   private placements: PendingPlacement[] = [];
+  private swaps: { channel: number; from: string; to: string }[] = [];
+
+  // Only receipts from this queue can advance a captured plate. A relink or
+  // Undo gives the sampler a new revision with no link from the old one.
+  acceptedSwap(target: Pick<Swap, "channel" | "sampleRevision">, revision: string) {
+    this.swaps.push({ channel: target.channel, from: target.sampleRevision, to: revision });
+    if (this.swaps.length > maxWaiting + 1) this.swaps.shift();
+  }
+
+  resolveSwap = (swap: Swap): Swap => {
+    let revision = swap.sampleRevision;
+    for (const link of this.swaps) {
+      if (link.channel === swap.channel && link.from === revision) revision = link.to;
+    }
+    return { ...swap, sampleRevision: revision };
+  };
+
   readonly pendingUndo = soundSlot<PendingSound>();
   private receipt?: { id: string; token: string };
   get placingSound() { return this.placements[0]?.source; }
@@ -268,12 +285,15 @@ export class BrowserModel {
   retirePlacements() {
     const retired = this.placements;
     this.placements = [];
+    this.swaps = [];
     this.pendingUndo.show(null);
     this.receipt = undefined;
     this.host.cancelPlacement?.(true);
     this.finishProgress?.();
     for (const item of retired) item.done();
-    return retired.length > 1 ? retired.length + " sounds" : retired[0]?.source.name;
+    if (retired.length > 1) return placementProblem("notAdded", retired.length + " sounds").message;
+    const sound = retired[0]?.source;
+    return sound && placementProblem("notAdded", sound.name, sound.swap).message;
   }
 
   private refreshSelection(sound: Sound, revision: number) {
@@ -494,7 +514,7 @@ export class BrowserModel {
   }
 
   private refuse(reason: unknown, sound?: NoticeSound) {
-    const { message } = placementProblem(reason, sound?.name || undefined);
+    const { message } = placementProblem(reason, sound?.name || undefined, sound?.swap);
     if (!message) return;
     this.message = message;
     this.host.report({ kind: "refused", text: message, sound });
@@ -509,7 +529,8 @@ export class BrowserModel {
     if (!sound) return this.refuse("gone");
     const picked = this.isSelected(sound);
     const name = soundName(sound.name ?? (picked ? this.selected?.name : undefined) ?? "");
-    const source = { root: sound.root, id: sound.id, name };
+    const swap = request?.destination.kind === "swap" ? request.destination.name : undefined;
+    const source = { root: sound.root, id: sound.id, name, swap };
     const detail = picked ? this.selectedDetail : this.details.get(sound);
     if (typeof detail === "string") return this.refuse(detail, source);
     if (picked && this.unavailable) return this.refuse(this.selectedFolder?.status === "missing" ? "missing" : "stale", source);
@@ -536,7 +557,7 @@ export class BrowserModel {
     this.placements.push(entry);
     if (this.host.undoHead) {
       finishAdjustments();
-      const undo = pendingSound(name);
+      const undo = pendingSound(name, swap);
       entry.undo = undo;
       entry.reading = this.host.undoHead().then(token => {
         // An earlier placement may already have supplied a fresher head.
@@ -613,7 +634,8 @@ export class BrowserModel {
       item.done();
     }
     this.pendingUndo.show(this.placements.at(-1)?.undo ?? null);
-    this.host.report({ kind: "cancelled", text: (item.source.name || "The sound") + " wasn’t added." });
+    this.host.report({ kind: "cancelled", text: item.source.swap
+      ? item.source.swap + " keeps its sound." : (item.source.name || "The sound") + " wasn’t added." });
     return null;
   }
 
@@ -623,7 +645,9 @@ export class BrowserModel {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const show = () => {
       if (this.placements[0] !== item || !sameProject(this.host.current(), item.request.project)) return;
-      hide = this.host.progress?.(item.source.name ? "Adding " + item.source.name + "…" : "Adding sound…");
+      const target = item.request.destination;
+      hide = this.host.progress?.(target.kind === "swap" ? "Swapping the sound of " + target.name + "…" :
+        item.source.name ? "Adding " + item.source.name + "…" : "Adding sound…");
     };
     this.finishProgress = () => {
       clearTimeout(timer);
@@ -645,7 +669,8 @@ export class BrowserModel {
         const detail = this.isSelected(sound) ? this.selectedDetail : this.details.get(sound);
         if (typeof detail === "string") throw detail;
         this.showProgress(queue[0]);
-        const result = await this.host.place(sound, { project, destination });
+        const result = await this.host.place(sound, { project,
+          destination: destination.kind === "swap" ? this.resolveSwap(destination) : destination });
         if (queue !== this.placements) return;
         if (result) {
           this.acceptedPlacement();

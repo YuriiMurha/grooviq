@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useSyncExternalStore } from "react";
 import type { UndoProps } from "../hint/UndoButton";
+import { ConfirmDialog } from "../project/ConfirmDialog";
 import { HintBar } from "../hint/HintBar";
 import { isProjectReplacing } from "../project/replacement";
 import { modalIsOpen } from "../project/shortcuts";
@@ -7,11 +8,12 @@ import { soundForUndo } from "./placementUndo";
 import { noticeLifetime } from "./notices";
 import type { SoundPlacement } from "./useSoundPlacement";
 
-type Props = Pick<SoundPlacement, "notices" | "preview" | "model"> & {
+type Props = Pick<SoundPlacement, "question" | "notices" | "preview" | "model"> & {
   history: UndoProps;
 };
 
-export function SoundAction({ model, notices, preview: drag, history }: Props) {
+export function SoundAction({ model, notices, preview: drag, history, question }: Props) {
+  const swap = useSyncExternalStore(question.subscribe, question.snapshot);
   const preview = useSyncExternalStore(drag.subscribe, drag.snapshot)?.text;
   const notice = useSyncExternalStore(notices.subscribe, notices.snapshot);
   const line = useRef<HTMLSpanElement>(null);
@@ -28,6 +30,15 @@ export function SoundAction({ model, notices, preview: drag, history }: Props) {
   return <div className={message ? "hintbar sound-action" : "sound-idle"}>
     <span role="status" aria-atomic="true" className="visually-hidden">{notice?.text}</span>
     {message && <span ref={line} className="sound-message">{message}</span>}
+    {swap && <ConfirmDialog title={"Swap the sound of " + swap.name + "?"}
+      message={swap.notes === 1
+        ? "One note uses slices of this sound. After the swap, it plays the whole new sound."
+        : swap.notes + " notes use slices of this sound. After the swap, each plays the whole new sound."}
+      onDismiss={() => swap.answer(false)}
+      actions={[
+        { label: "Cancel", primary: true, hint: "Keep the current sound and its slices.", onSelect: () => swap.answer(false) },
+        { label: "Swap sound", hint: "Keep the notes and replace the sound.", onSelect: () => swap.answer(true) },
+      ]} />}
     <HintBar history={{ ...history, pendingSound }} />
   </div>;
 }

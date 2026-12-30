@@ -1,4 +1,4 @@
-export type NoticeSound = { root: number; id: string; name: string };
+export type NoticeSound = { root: number; id: string; name: string; swap?: string };
 export type SoundResult = { kind: "added" | "refused" | "cancelled"; text: string; sound?: NoticeSound; token?: string };
 type Notice = SoundResult | { kind: "hint"; text: string; token?: never };
 
@@ -50,7 +50,8 @@ export function soundNotices() {
     else if (refused && refused.root === next.sound?.root && refused.id === next.sound.id) refused = undefined;
     else if (refused?.name) {
       const name = refused.name === next.sound?.name ? "the other " + refused.name : refused.name;
-      slot.show({ ...next, text: next.text + " Couldn’t add " + name + "." });
+      const failure = refused.swap ? "Couldn’t swap the sound of " + refused.swap : "Couldn’t add " + name;
+      slot.show({ ...next, text: next.text + " " + failure + "." });
       return;
     }
     slot.show(next);

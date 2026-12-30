@@ -805,6 +805,10 @@ input[type="checkbox"] {
   background: var(--raised);
 }
 
+.channel-name[data-swap] {
+  outline: 2px solid var(--select);
+  outline-offset: -2px;
+}
 .channel-plate:has(.channel-name:active) {
   background: var(--raised);
 }

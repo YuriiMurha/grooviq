@@ -2,21 +2,28 @@ import { flushSync } from "react-dom";
 import type { ProjectView } from "../api/project";
 import { registerGestureCancellation } from "../project/pending";
 import { onProjectReplacing } from "../project/replacement";
+import { placementProblem } from "./placementFlow";
 import { soundName, type BrowserModel, type Sound } from "./browser";
-import { PlacementDrag, type DropHit } from "./placement";
+import { PlacementDrag, swapTarget, type Swap, type DropHit } from "./placement";
 import { createDropLayout, hitPlaylistSoundDrop, hitStepGridDrop, previewPlaylistSoundDrop } from "./soundDropTargets";
 
-export type DragPreview = { sound: Sound; step?: number; clip?: { track: number; startTick: number; trackName?: string; reason?: string }; offTrack?: boolean };
+export type DragPreview = { sound: Sound; swap?: Swap; step?: number; clip?: { track: number; startTick: number; trackName?: string; reason?: string }; offTrack?: boolean };
 export type StartDrag = (event: PointerEvent, host: HTMLElement, sound: Sound, collapse?: () => void) => void;
 
 function rackTarget(view: ProjectView, element: Element, layout: ReturnType<typeof createDropLayout>): DropHit {
   const rack = element.closest(".rack");
   if (!rack) return null;
   const cell = element.closest<HTMLElement>("[data-waiting-step]");
-  const plate = element.closest(".channel-name");
+  const plate = element.closest<HTMLElement>(".channel-name");
   if (plate) {
-    const index = Array.from(rack.querySelectorAll(".channel-name")).indexOf(plate);
-    if (view.channels[index]?.kind !== "synth") return null;
+    const channel = view.channels.find(c => String(c.id) === plate.dataset.channel);
+    if (!channel) return null;
+    if (channel.kind === "sampler") {
+      const destination = swapTarget(channel);
+      if (!destination) return null;
+      const rect = plate.getBoundingClientRect();
+      return { layout: layout(plate, rect.left, rect.top, rect.width, rect.height), destination };
+    }
   } else if (element.closest('.step-grid, [role="menu"], [role="dialog"]')) {
     return null;
   }
@@ -39,7 +46,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     const initial = source();
     if (!initial) return;
     const point = (e: PointerEvent) => ({ pointerId: e.pointerId, x: e.clientX, y: e.clientY });
-    const drag = new PlacementDrag(point(event), initial);
+    const drag = new PlacementDrag(point(event), initial, model.resolveSwap);
     const layout = createDropLayout();
     const id = event.pointerId;
     const events = new AbortController();
@@ -54,6 +61,16 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
         sound: { root: sound.root, id: sound.id, name: soundName(sound.name) } });
     });
     let shown: DragPreview | null = null;
+    let outlined: Element | null = null;
+    function stalePlate() {
+      const swap = shown?.swap;
+      return swap && (!outlined?.isConnected || !view()?.channels.some(c =>
+        c.id === swap.channel && c.sampleRevision === model.resolveSwap(swap).sampleRevision));
+    }
+    function changedSampler() {
+      stop();
+      model.host.report({ kind: "refused", text: placementProblem("samplerChanged").message });
+    }
     let last = event;
     let frame = 0;
     function hit(e: PointerEvent) {
@@ -63,10 +80,13 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       return hitStepGridDrop(point(e)) ?? hitPlaylistSoundDrop(point(e)) ?? rackTarget(project, target, layout);
     }
     function preview(target: DropHit) {
-      const detail = target?.destination.kind === "clip" ? model.details.get(sound) : undefined;
-      return previewPlaylistSoundDrop(target, soundName(sound.name), typeof detail === "object" ? detail.seconds : undefined);
+      if (target?.destination.kind !== "clip") return previewPlaylistSoundDrop(null);
+      const detail = model.details.get(sound);
+      return previewPlaylistSoundDrop({ layout: target.layout, destination: target.destination },
+        soundName(sound.name), typeof detail === "object" ? detail.seconds : undefined);
     }
     function stop() {
+      outlined?.removeAttribute("data-swap");
       drag.cancel();
       events.abort();
       cancelAnimationFrame(frame);
@@ -81,6 +101,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     cancel = stop;
     function move(e: PointerEvent) {
       if (e.pointerId !== id) return;
+      if (stalePlate()) return changedSampler();
       last = e;
       const now = source();
       if (!now) return stop();
@@ -93,21 +114,28 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
         if (collapse) flushSync(collapse);
       }
       // Mount the dashed row before resolving a drop on the Add footer.
-      if ((!shown || shown.offTrack || shown.clip) && document.elementFromPoint(e.clientX, e.clientY)?.closest(".rack-foot")) {
+      if ((!shown || shown.offTrack || shown.clip || shown.swap) && document.elementFromPoint(e.clientX, e.clientY)?.closest(".rack-foot")) {
         shown = { sound };
         flushSync(() => show({ sound }));
       }
       const target = hit(e);
       drag.move(point(e), now, target);
       const feedback = preview(target);
+      const swap = target?.destination.kind === "swap" ? target.destination : undefined;
+      const plate = swap ? document.elementFromPoint(e.clientX, e.clientY)?.closest(".channel-name") ?? null : null;
+      if (outlined !== plate) {
+        outlined?.removeAttribute("data-swap");
+        outlined = plate;
+        outlined?.setAttribute("data-swap", "");
+      }
       const step = target?.destination.kind === "hit" ? target.destination.step : undefined;
       // Keep the requested track in the ticket. The final row depends on occupancy at commit.
       const clip: DragPreview["clip"] = target?.destination.kind === "clip" ? { ...target.destination, ...feedback } : undefined;
       const offTrack = !target && !!document.elementFromPoint(e.clientX, e.clientY)?.closest(".playlist, .panel-mixer");
-      if (!!shown !== (!!target || offTrack) || shown?.step !== step || !!shown?.offTrack !== offTrack ||
+      if (!!shown !== (!!target || offTrack) || shown?.step !== step || shown?.swap?.channel !== swap?.channel || !!shown?.offTrack !== offTrack ||
           shown?.clip?.track !== clip?.track || shown?.clip?.startTick !== clip?.startTick ||
           shown?.clip?.trackName !== clip?.trackName || shown?.clip?.reason !== clip?.reason) {
-        shown = target || offTrack ? { sound, step, clip, offTrack } : null;
+        shown = target || offTrack ? { sound, step, swap, clip, offTrack } : null;
         show(shown);
       }
     }
@@ -127,6 +155,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     window.addEventListener("wheel", refresh, { ...options, passive: true });
     window.addEventListener("pointerup", e => {
       if (e.pointerId !== id) return;
+      if (stalePlate()) return changedSampler();
       const target = drag.dragging ? hit(e) : null;
       const result = drag.release(point(e), source(), target);
       // A duration can arrive after the last frame and before pointerup.
