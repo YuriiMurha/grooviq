@@ -1,3 +1,4 @@
+import { staleArrangement, playlistChanged } from "./refusal";
 import { damagedAudio } from "../rack/audioFiles";
 import { audioInspectorEdit, type InspectorResize, type SliderField } from "./audio/inspector";
 import { applyClipPatch } from "./clipPatch";
@@ -91,6 +92,7 @@ const mediaCancellationReasons = new Set([
 ]);
 const stampEquals = (a: ArrangementStamp, b: ArrangementStamp) => a.generation === b.generation && a.revision === b.revision;
 const integer = (n: number, maximum = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= 0 && n <= maximum;
+const UNIQUE_UNCONFIRMED = "Grooviq couldn’t confirm Make unique. Check which pattern the clip uses now.";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 function requireStamp(stamp: ArrangementStamp): void {
   if (!integer(stamp.generation) || !integer(stamp.revision)) throw new Error("Invalid native arrangement stamp");
@@ -295,6 +297,10 @@ export class PlaylistController {
           if (reply.generation !== stamp.generation || reply.revision < stamp.revision) throw new Error("Invalid native audio acknowledgement");
           if (reply.status === "refused") {
             const cancelled = flight.cancelRequested && mediaCancellationReasons.has(reply.message ?? "");
+            if (!cancelled && reply.message === staleArrangement) {
+              await this.recover(playlistChanged);
+              return { status: "refused", reply };
+            }
             const requiresRefresh = reply.reload && reply.revision !== stamp.revision;
             const cancelledMessage = requiresRefresh ? "The project changed while loading audio. Refresh the Playlist." : null;
             this.set({ ...this.value, requiresRefresh,
@@ -392,7 +398,7 @@ export class PlaylistController {
         snapshot.generation !== reply.generation || snapshot.revision !== reply.revision ||
         target?.content.type !== "pattern" || target.content.pattern !== pattern ||
         Object.hasOwn(this.value.snapshot?.sourcePeriods ?? {}, pattern)) {
-      throw new Error("The unique pattern could not be confirmed. Refresh the playlist.");
+      throw new Error(UNIQUE_UNCONFIRMED);
     }
     const selection = await this.adapter.selectPattern(patterns, pattern);
     requireProject(current);
@@ -401,7 +407,7 @@ export class PlaylistController {
     if (selected.generation !== reply.generation || selected.selected !== pattern ||
         selected.view.generation !== reply.generation || selected.view.pattern.id !== pattern ||
         selected.arrangementRevision < snapshot.revision) {
-      throw new Error("The unique pattern selection could not be confirmed. Refresh the playlist.");
+      throw new Error(UNIQUE_UNCONFIRMED);
     }
     return { pattern, revision: selected.arrangementRevision };
   }
@@ -418,7 +424,18 @@ export class PlaylistController {
 
   reload = () => this.refresh("full");
 
-  private async refresh(mode: "full" | "check" | "inLane" | "afterRefusal"): Promise<boolean> {
+  // Called inside the current queue entry. Keep the refusal visible after a successful read.
+  private async recover(message: string) {
+    const { busy } = this.value;
+    this.set({ ...this.value, busy: true, requiresRefresh: true, message });
+    const origin = this.adapter.origin(), epoch = this.epoch;
+    const ok = await this.refresh("recover");
+    if (this.current(origin, epoch)) {
+      this.set({ ...this.value, busy, message: ok ? message : message + " " + this.value.message });
+    }
+  }
+
+  private async refresh(mode: "full" | "check" | "inLane" | "afterRefusal" | "recover"): Promise<boolean> {
     this.publishedView = null;
     const checkMarker = mode === "check" || mode === "inLane";
     if ((mode === "full" || mode === "check") && (this.value.busy || this.adapter.blocked())) return false;
@@ -454,13 +471,14 @@ export class PlaylistController {
           requireProject(current);
           if (view.generation !== origin.generation || !this.adapter.publishProject(view, origin)) throw new Error("The playlist view could not be published");
           observed = view;
+          if (mode === "recover") this.publishedView = view;
         }
         this.set({ ...this.value, snapshot, busy: true, requiresRefresh: false, message: null, cancelledMedia: null,
           media: this.mediaFlight?.kind ?? null, cancelRequested: this.mediaFlight?.cancelRequested ?? false, waveformVersions: this.waveformVersions }, observed);
         return true;
       };
       // The caller already owns the Session queue. Enqueuing behind it would wait on itself.
-      return await (mode === "inLane" ? read() : this.adapter.enqueueRead(read));
+      return await (mode === "inLane" || mode === "recover" ? read() : this.adapter.enqueueRead(read));
     } catch (error) {
       // A failed observation invalidates editing, but does not invent unsaved native work.
       // An existing unpublished-edit obligation remains latched in requiresRefresh.
@@ -494,7 +512,8 @@ export class PlaylistController {
         const reply = await this.adapter.seek(sent, tick);
         if (!current()) return;
         if (reply.status === "refused") {
-          this.set({ ...this.value, message: reply.message ?? "Seek refused" });
+          if (reply.message === staleArrangement) await this.recover(playlistChanged);
+          else this.set({ ...this.value, message: reply.message ?? "Seek refused" });
           return;
         }
         requireStamp(reply);
@@ -623,7 +642,8 @@ export class PlaylistController {
           requireStamp(reply);
           if (reply.generation !== captured.generation || reply.revision < captured.revision) throw new Error("Invalid native playlist acknowledgement");
           if (reply.status === "refused") {
-            this.set({ ...this.value, requiresRefresh: reply.reload, message: reply.message ?? "The playlist edit was refused" });
+            if (reply.message === staleArrangement) await this.recover(playlistChanged);
+            else this.set({ ...this.value, requiresRefresh: reply.reload, message: reply.message ?? "The playlist edit was refused" });
             throw new PlaylistOutcome({ status: "refused", reply });
           }
           if (reply.status !== "applied" || (reply.changed && reply.revision === captured.revision)) throw new Error("Invalid native playlist outcome");
@@ -637,7 +657,7 @@ export class PlaylistController {
             const view = patch ? patch.view : await this.adapter.readProject();
             if (!current()) throw new PlaylistOutcome({ status: "stale" });
             if (selection && (snapshot.revision !== selection.revision || view.pattern.id !== selection.pattern)) {
-              throw new Error("The unique pattern changed before publication. Refresh the playlist.");
+              throw new Error(UNIQUE_UNCONFIRMED);
             }
             if (view.generation !== origin.generation || !this.adapter.publishProject(view, origin)) throw new Error("The accepted playlist edit could not be published");
             this.set({ ...this.value, snapshot, busy: true, requiresRefresh: false, message: null, waveformVersions: this.waveformVersions });
@@ -649,7 +669,8 @@ export class PlaylistController {
             // The clone already committed. Let its explicit readback resolve the obligation
             // instead of recording a second, unrelated refusal in the shared command queue.
             const message = messageOf(error);
-            this.set({ ...this.value, requiresRefresh: true, message });
+            if (message === UNIQUE_UNCONFIRMED) await this.recover(message);
+            else this.set({ ...this.value, requiresRefresh: true, message });
             return { status: "unpublished", native: "applied", message };
           }
         });
@@ -681,7 +702,9 @@ export class PlaylistController {
         this.slider = null;
         if (first.status === "refused") {
           refusal = this.value.message;
-          if (!await this.refresh("afterRefusal") || !slider.current()) return first;
+          if (first.reply.message === staleArrangement) {
+            if (this.value.requiresRefresh) return first;
+          } else if (!await this.refresh("afterRefusal") || !slider.current()) return first;
         } else if (first.status !== "applied") return first;
         const base = this.value.snapshot;
         if (!base) return first;
