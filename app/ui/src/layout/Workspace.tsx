@@ -172,6 +172,7 @@ interface Props {
   playlist?: ReactNode;
   latest: RefObject<LiveFrame | null>;
   sampleRate: number;
+  outputId?: string;
   playMode: PlayMode | null;
   songReader?: SongReader;
   onError: (message: string) => void;
@@ -182,7 +183,7 @@ interface Props {
 }
 
 /** The rack and optional notes sit above one lower panel, Playlist or Mixer. */
-export function Workspace({ sounds, latest, sampleRate, playMode, songReader, onError, keyboard, releaseKeys, panelControls, playlist }: Props) {
+export function Workspace({ sounds, latest, sampleRate, outputId, playMode, songReader, onError, keyboard, releaseKeys, panelControls, playlist }: Props) {
   const project = useProject();
   const { view, runFor, stamp } = project;
   const [editor, setEditor] = useState(project);
@@ -396,7 +397,7 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
           )}
           <div id={mixerId} className="mx-workspace-mixer" hidden={!mixerVisible}>
             {mixerVisible && <ErrorArea inline name="The mixer" resetKey={generation}>
-              <MixerPanel key={view.generation} openingChannel={channel} availableHeight={layout?.lower} focusRef={mixerFocus} latestLive={latest}
+              <MixerPanel key={view.generation} outputId={outputId} sampleRate={sampleRate} openingChannel={channel} availableHeight={layout?.lower} focusRef={mixerFocus} latestLive={latest}
                 reveal={panels.mixerTarget}
                 renderInsertEditor={(editor, trackName) =>
                   renderBuiltinInsertEditor(editor, { trackName, bpm: view.bpm, timeSignature: view.timeSignature, sampleRate, latestLive: latest })} />

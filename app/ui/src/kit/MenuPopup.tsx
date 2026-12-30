@@ -1,11 +1,13 @@
 import { Menu as Base } from "@base-ui/react/menu";
-import { useMemo, type ReactNode, type RefObject } from "react";
+import { useId, useMemo, type ReactNode, type RefObject } from "react";
 import { Icon } from "./icons";
 import type { MenuEntry } from "./Menu";
 import "./menu.css";
 
 interface Props {
   label: string;
+  heading?: string;
+  notes?: readonly string[];
   button: HTMLElement;
   context?: boolean;
   continueTyping?: (key: string) => number;
@@ -17,7 +19,8 @@ interface Props {
   onClose: () => void;
 }
 
-export default function MenuPopup({ label, button, popup, initialIndex, items, onClose, point, context, sideFallback, continueTyping }: Props) {
+export default function MenuPopup({ label, heading, notes, button, popup, initialIndex, items, onClose, point, context, sideFallback, continueTyping }: Props) {
+  const notesId = useId();
   // A body portal would sit behind a native dialog and outside the toolbar.
   const layer = button.closest<HTMLDialogElement>("dialog[open]") ?? (context ? document.body : button.parentElement);
   const anchor = useMemo(() => point ? { getBoundingClientRect: () => new DOMRect(point.x, point.y) } : button, [point, button]);
@@ -43,6 +46,7 @@ export default function MenuPopup({ label, button, popup, initialIndex, items, o
         }}>
         <Icon name={item.checked?.value ? "check" : item.icon} />
         <span>{item.label}</span>
+        {item.detail && <span className="kit-menu-detail">{item.detail}</span>}
         {item.shortcut && <kbd aria-hidden>{item.shortcut}</kbd>}
       </Base.Item>
     );
@@ -56,7 +60,7 @@ export default function MenuPopup({ label, button, popup, initialIndex, items, o
       <Base.Portal container={layer}>
         <Base.Positioner anchor={anchor} className="kit-menu-position" positionMethod="fixed" align="start"
           sideOffset={point ? 0 : 6} collisionAvoidance={sideFallback || context ? { fallbackAxisSide: "end" } : undefined}>
-          <Base.Popup ref={popup} className={`menu kit-menu${sideFallback ? " add-menu" : context ? " row-menu" : ""}`} aria-label={label} finalFocus={false}
+          <Base.Popup ref={popup} className={`menu kit-menu${sideFallback ? " add-menu" : context ? " row-menu" : ""}`} aria-label={label} aria-describedby={notes?.length ? notesId : undefined} finalFocus={false}
             onContextMenu={event => event.preventDefault()}
             onKeyDownCapture={event => {
               if (event.key.length !== 1 || event.key === " " || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
@@ -66,12 +70,14 @@ export default function MenuPopup({ label, button, popup, initialIndex, items, o
               event.stopPropagation();
               event.currentTarget.querySelectorAll<HTMLElement>(".menu-item")[next]?.focus();
             }}>
+            {heading && <strong className="kit-menu-heading">{heading}</strong>}
             {groups.map(({ label, entries }) => label ? (
               <Base.Group key={label}>
                 <Base.GroupLabel className="menu-label">{label}</Base.GroupLabel>
                 {entries}
               </Base.Group>
             ) : entries)}
+            {!!notes?.length && <div id={notesId} className="kit-menu-note">{notes.join(" ")}</div>}
           </Base.Popup>
         </Base.Positioner>
       </Base.Portal>

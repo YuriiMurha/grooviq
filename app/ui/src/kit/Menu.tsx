@@ -19,12 +19,15 @@ export interface MenuEntry<Action extends string> {
   /** Starts a labelled group that continues to the next label or end of the menu. */
   group?: string;
   dialog?: boolean;
+  detail?: string;
   disabled?: boolean;
   checked?: { kind: "radio" | "checkbox"; value: boolean };
 }
 
 interface Props<Action extends string> {
   label: string;
+  heading?: string;
+  notes?: readonly string[];
   triggerClass: string;
   title?: string;
   triggerRef?: Ref<HTMLButtonElement>;
@@ -148,7 +151,7 @@ export function ContextMenu({ label, button, point, items, onClose, onError }: C
     context point={point} items={items} onClose={onClose} />;
 }
 
-export function Menu<Action extends string>({ label, triggerClass, triggerRef, openRef, sideFallback, title, hint, children, items, onAction, onError }: Props<Action>) {
+export function Menu<Action extends string>({ label, heading, notes, triggerClass, triggerRef, openRef, sideFallback, title, hint, children, items, onAction, onError }: Props<Action>) {
   const [button, setButton] = useState<HTMLButtonElement | null>(null);
 
   const entries = button ? items.map(item => ({ ...item, pick: () => onAction(item.action) })) : [];
@@ -190,7 +193,7 @@ export function Menu<Action extends string>({ label, triggerClass, triggerRef, o
         {!sideFallback && <Icon name="chevron-down" size={10} />}
       </button>
       {button && Popup && (
-        <Popup sideFallback={sideFallback} initialIndex={initialIndex} label={label} button={button} popup={popup} onClose={() => setButton(null)}
+        <Popup heading={heading} notes={notes} sideFallback={sideFallback} initialIndex={initialIndex} label={label} button={button} popup={popup} onClose={() => setButton(null)}
           continueTyping={continueTyping} items={entries} />
       )}
     </>

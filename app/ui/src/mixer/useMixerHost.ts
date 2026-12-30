@@ -115,6 +115,7 @@ export function useMixerHost(options: MixerHostOptions = {}) {
   };
   return {
     props,
+    binding,
     routing,
     loading: state.binding === null && state.error === null,
     pending: state.pending,

@@ -1,4 +1,4 @@
-import { memo, Profiler, useCallback, useContext, useMemo, useSyncExternalStore, type CSSProperties, type KeyboardEvent } from "react";
+import { memo, Profiler, useCallback, useContext, useMemo, useSyncExternalStore, type CSSProperties, type ReactNode, type KeyboardEvent } from "react";
 import { Knob } from "../devices/controls/Knob";
 import type { ParamControl } from "../devices/controls/gesture";
 import { Fader } from "./Fader";
@@ -33,6 +33,7 @@ interface StripProps {
   meters?: MeterSource;
   unsupported: MixerProps["unsupported"];
   masterOutput?: string;
+  delayMenu?: ReactNode;
   index?: number;
   level: number;
   pan: number;
@@ -52,7 +53,7 @@ const TICKS = [0, -15, -30, -45, -60];
 const NO_CLIP_SUBSCRIPTION = () => () => {};
 
 /** One vertical channel strip. Values come from the host (or a gesture in flight). */
-export const TrackStrip = memo(function TrackStrip({ track, travel, actions, nodes, meters, unsupported, masterOutput, index, level, pan, selected, tabStop, left, routeTarget }: StripProps) {
+export const TrackStrip = memo(function TrackStrip({ track, travel, actions, nodes, meters, unsupported, masterOutput, delayMenu, index, level, pan, selected, tabStop, left, routeTarget }: StripProps) {
   const { id, name, pending } = track;
   const master = masterOutput !== undefined;
   const levelControl = useMemo(() => control(actions.gestures, { kind: "level", nodeId: id }), [actions, id]);
@@ -130,7 +131,7 @@ export const TrackStrip = memo(function TrackStrip({ track, travel, actions, nod
           format={formatPan} does="Places the track between left and right." variant="field" row />
       </div>
       <div className="mx-out">
-        {master ? <><Icon name="arrow" /><span title={masterOutput}>{masterOutput}</span></> : <>
+        {master ? <><div className="mx-master-route"><Icon name="arrow" />{delayMenu}</div><span title={masterOutput}>{masterOutput}</span></> : <>
           <RouteHandle track={track} routing={actions.routing} />
           <OutputChoice track={track} nodes={nodes} command={actions.command} compact />
         </>}

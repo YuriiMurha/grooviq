@@ -16,6 +16,7 @@ type SourceOption = Readonly<MixerOption & { destinationId: string }>;
 export type MixerBinding = Readonly<{
   props: Pick<MixerProps, "tracks" | "master" | "effects" | "unsupported">;
   stamp: ArrangementStamp;
+  slotKey: (id: number) => string;
   resolveTrack: (nodeId: string) => number | undefined;
   ownsParamTarget: (target: ParamTarget) => boolean;
   translate: (command: MixerCommand) => MixerIntent;
@@ -341,6 +342,7 @@ export function bindMixerSnapshot(snapshot: MixerSnapshot): MixerBinding {
       unsupported: snapshot.unsupported,
     },
     stamp,
+    slotKey,
     resolveTrack: (id) => tracksByNode.get(id)?.id,
     ownsParamTarget: (target) => {
       const track = tracksByNode.get(target.nodeId);
