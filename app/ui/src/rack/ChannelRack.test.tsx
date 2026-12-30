@@ -201,8 +201,8 @@ describe("ChannelRack", () => {
     setup(project([channel(1, "Kick", { missing: true, sampleName: "Punchy 03" }), SNARE]));
     await rack();
     const row = screen.getByRole("group", { name: "Kick" });
-    expect(within(row).getByText("Missing")).toBeTruthy();
-    expect(within(screen.getByRole("group", { name: "Snare" })).queryByText("Missing")).toBeNull();
+    expect(within(row).getByText("Missing sound")).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "Snare" })).queryByText("Missing sound")).toBeNull();
   });
 
   it("swing_and_pattern_length_send_their_edits", async () => {
