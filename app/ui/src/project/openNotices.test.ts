@@ -19,3 +19,12 @@ it("groups only missing and undecodable assets, retaining the native explanation
   expect(result.detail).toEqual([asset, decode].join(" "));
   expect(result.notices).toEqual([{ message: expect.stringContaining("Kick"), detail: channel }, { message: other }]);
 });
+
+it("recognizes channel and file names containing Unicode line separators", () => {
+  const name = "Kick\u2028Take";
+  const channel = warnings.channel.replace("Kick", name);
+  const decode = warnings.decode.replace("broken", name);
+  const result = openNotices([channel, decode]);
+  expect(result.notices).toEqual([{ message: expect.stringContaining(name), detail: channel }]);
+  expect(result.assets).toEqual(new Set([2]));
+});

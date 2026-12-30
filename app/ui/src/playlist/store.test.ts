@@ -1786,6 +1786,8 @@ describe("audio inspector follow-up", () => {
     expect(r.sent).toHaveLength(1);
   });
 
+  const staleNotice = "The Playlist changed just before your edit, so it wasn’t applied. Try again.";
+
   it.each(["First refused", staleArrangement])("applies the newer slider value after %s", async reason => {
     const r = await held();
     const next = r.controller.adjustAudio(at, 12, fade);
@@ -1803,9 +1805,26 @@ describe("audio inspector follow-up", () => {
     r.second.resolve(reply(11));
     expect((await r.result).status).toBe("refused");
     expect(await next).toMatchObject({ status: "applied", afterRefusal: true });
-    expect(r.controller.state).toMatchObject({ busy: false, message: reason === staleArrangement ? null : reason, requiresRefresh: false });
+    expect(r.controller.state).toMatchObject({ busy: false, message: reason === staleArrangement ? staleNotice : reason, requiresRefresh: false });
     expect(await settleProjectEdits()).toBe(false);
     expect(await settleProjectEdits()).toBe(true);
+  });
+
+  it.each([true, false])("a newer Gain clears stale Gain only after success (applied: %s)", async applied => {
+    const r = await held();
+    const next = r.controller.adjustAudio(at, 12, { field: "gain", value: 1.2 });
+    r.update(10, [row]);
+    r.first.resolve(reply(10, staleArrangement));
+    await r.following.promise;
+    expect(r.sent.map(s => s.batch)).toMatchObject([
+      [{ content: { gain: 1.5 } }], [{ content: { gain: 1.2 } }],
+    ]);
+    if (applied) r.update(11, [{ ...row, content: { ...initial, gain: 1.2 } }]);
+    r.second.resolve(applied ? reply(11) : reply(10, "Gain refused"));
+    expect((await r.result).status).toBe("refused");
+    expect((await next).status).toBe(applied ? "applied" : "refused");
+    expect(r.controller.state.message).toBe(applied ? null : staleNotice + " Gain refused");
+    expect(r.controller.state.snapshot?.clips[0].content).toMatchObject({ gain: applied ? 1.2 : 1 });
   });
 
   it.each(["removed", "replaced", "unpublished", "duplicate"])("does not send a %s follow-up", async reason => {
