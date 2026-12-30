@@ -123,6 +123,17 @@ test("a switch reply from a different project cannot start a readback", async ()
   expect(s.mode()).toBe("pattern");
 });
 
+test("a stale switch reads the current mode without repeating the write", async () => {
+  const s = session();
+  const calls = vi.mocked(invoke);
+  calls.mockClear();
+  calls.mockResolvedValueOnce({ generation: 7, revision: 1, playMode: "pattern" })
+    .mockResolvedValueOnce({ generation: 7, status: "refused", message: "Stale arrangement revision; reload arrangement" });
+  await expect(s.change("song")).rejects.toThrow();
+  expect(s.mode()).toBe("pattern");
+  expect(calls.mock.calls.map(([cmd]) => cmd)).toEqual(["arrangement_view", "arrangement_mode", "arrangement_view"]);
+});
+
 test("a refused switch does not start recovery or change the selection", async () => {
   const s = session();
   vi.mocked(invoke).mockResolvedValueOnce({ generation: 7, revision: 1, playMode: "pattern" })

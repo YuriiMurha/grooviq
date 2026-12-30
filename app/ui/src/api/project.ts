@@ -14,9 +14,13 @@ export type { ExportFormat, ExportRequest as ExportOptions, ExportResult } from 
 
 export type { RecoveryView as RecoveryStatus, AutosaveStatus } from "./generated/contract";
 
+export const changedPattern = "The pattern changed and your edit wasn’t applied. Check the selected pattern, then try again.";
+
 /** The sentence to show for a rejected command (they reject with a string; code may throw). */
 export function errorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
+  const message = e instanceof Error ? e.message : String(e);
+  return message === "The pattern changed before this note edit arrived. Reload its notes." ||
+    message === "The pattern changed before this gesture finished. Reload its notes." ? changedPattern : message;
 }
 
 export const BPM_MIN = IPC_LIMITS.bpmMin;
