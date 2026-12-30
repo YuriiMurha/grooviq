@@ -1373,6 +1373,31 @@ impl Controller {
             .ok_or(ControlError::UnknownChannel)
     }
 
+    /// Returned timelines and retained note storage, without draining the queue.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn returned_timelines(&mut self) -> (usize, usize) {
+        let count = self.trash.slots();
+        let chunk = self.trash.read_chunk(count).unwrap();
+        let (a, b) = chunk.as_slices();
+        a.iter()
+            .chain(b)
+            .filter_map(|item| match item {
+                Trash::Sources(t) => t.timeline.as_ref().map(|t| &t.update.song),
+                Trash::Timeline(t) => Some(&t.update.song),
+                Trash::Song(song, _) => Some(song),
+                _ => None,
+            })
+            .fold((0, 0), |(n, bytes), song| {
+                (
+                    n + 1,
+                    bytes
+                        + song.arrangement.notes.capacity()
+                            * std::mem::size_of::<crate::SongNote>(),
+                )
+            })
+    }
+
     fn push(&mut self, msg: Msg) -> Result<(), ControlError> {
         // A callback can drain the entire channel fade before push returns.
         // This is the only producer, so a free slot guarantees admission.
