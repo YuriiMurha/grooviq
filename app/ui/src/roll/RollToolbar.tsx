@@ -118,7 +118,7 @@ export function RollToolbar(p: Props) {
         does="Adjust the feel of the next operation from low to high." />
     ))}
   </div>;
-  const feelControl = <FeelPopover icons={p.icons} cancel={cancelAmounts}>{amounts}</FeelPopover>;
+  const moreButton = useRef<HTMLButtonElement>(null);
   const modes = TOOL_BUTTONS.map(t => action(t.label, modeIcons[t.tool], t.hint, () => p.onTool(t.tool), p.tool === t.tool));
   if (p.onAlign) modes.push(action("Align notes with steps", "align-horizontal-space-between",
     "Match notes to the step grid and follow its scroll position.", p.onAlign, undefined, p.aligned));
@@ -139,7 +139,7 @@ export function RollToolbar(p: Props) {
       () => setDetail("Chord"), !!p.chord)] },
     { id: "strum", controls: strum.map(button), commands: strum },
     control(action("Humanize", "dices", "Vary the timing and velocity of the selected notes.", p.onHumanize)),
-    { id: "feel", controls: feelControl, commands: [action("Feel", "sliders-horizontal", "Adjust strum and humanize amounts.",
+    { id: "feel", controls: null, commands: [action("Feel", "sliders-horizontal", "Adjust strum and humanize amounts.",
       () => setDetail("Feel"))] },
   ];
 
@@ -186,10 +186,13 @@ export function RollToolbar(p: Props) {
       {groups.map(({ id, controls }, i) => (
         <div key={id} className={id === "modes" ? "roll-group mode-tools" : "roll-group"}
           data-feel-overflow={(id === "feel" && i >= visible) || undefined}
-          inert={id !== "feel" && i >= visible}>{controls}</div>
+          inert={id !== "feel" && i >= visible}>
+          {id === "feel" ? <FeelPopover icons={p.icons} overflow={i >= visible ? moreButton : undefined}
+            cancel={cancelAmounts}>{amounts}</FeelPopover> : controls}
+        </div>
       ))}
       {p.icons && <div className="more-note-tools" data-tooltip={moreTitle} inert={!hidden.length}>
-        <Menu key={String(hidden.length > 0)} label="More note tools" triggerClass="roll-tool more-note-button" hint={moreTitle}
+        <Menu triggerRef={moreButton} key={String(hidden.length > 0)} label="More note tools" triggerClass="roll-tool more-note-button" hint={moreTitle}
           items={hidden.map(item => ({ ...item, shortcut: item.active ? "On" : undefined }))}
           onAction={id => hidden.find(item => item.action === id)?.run()}>
           <Icon name="ellipsis" /><span>More</span>
