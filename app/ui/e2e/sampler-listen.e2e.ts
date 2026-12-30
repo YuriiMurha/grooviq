@@ -213,3 +213,84 @@ test.describe("a gap before the moved flag", () => {
     expect(await stops(mock)).toHaveLength(2);
   });
 });
+
+test.describe("Original keys", () => {
+  const song = seed();
+  song.project.channels[0].recipe = editor.gestures.recipes.one;
+  test.use({ seed: song });
+
+  test("a key supersedes the last token without changing the One assignment or entering notes", async ({ app, mock }) => {
+    const { original, repeat, play, stop } = await open(app);
+    await original.click();
+    await repeat.click();
+    const before = await mock.eval("m => m.state.project");
+    await app.keyboard.down("q");
+    await expect.poll(() => starts(mock)).toEqual([[{ kind: "originalKey", key: 60 }, false]]);
+    await app.keyboard.down("z");
+    await expect.poll(() => starts(mock)).toEqual([
+      [{ kind: "originalKey", key: 60 }, false], [{ kind: "originalKey", key: 48 }, false],
+    ]);
+    await app.keyboard.up("q");
+    await nextFrame(app);
+    await expect(stop).toBeVisible();
+    expect(await stops(mock)).toHaveLength(1);
+    await app.keyboard.up("z");
+    await expect(play).toBeVisible();
+    await expect.poll(async () => new Set(await stops(mock)).size).toBe(2);
+    expect(await mock.calls("channel_note")).toEqual([]);
+    expect(await mock.eval("m => m.state.project")).toEqual(before);
+    expect(await mock.view()).toMatchObject({ projectCanUndo: false });
+  });
+
+  test("each key keeps its release when switching the audition source", async ({ app, mock }) => {
+    const { original, radio, play, stop } = await open(app);
+    await app.keyboard.down("q");
+    await original.click();
+    await app.keyboard.up("q");
+    await expect.poll(async () => (await mock.calls("channel_note")).map(c => [c.args.key, c.args.on]))
+      .toEqual([[60, true], [60, false]]);
+    await app.keyboard.down("w");
+    await expect(stop).toBeVisible();
+    await radio("Edited").click();
+    await expect(play).toBeVisible();
+    await play.click();
+    await app.keyboard.up("w");
+    await expect.poll(() => starts(mock)).toEqual([[{ kind: "originalKey", key: 62 }, false], [{ kind: "edited" }, false]]);
+    await nextFrame(app);
+    expect(await stops(mock)).toHaveLength(1);
+    expect(await mock.calls("channel_note")).toHaveLength(2);
+    await expect(stop).toBeVisible();
+  });
+
+  test("a late start is released on blur and closing restores channel notes", async ({ app, mock }) => {
+    const { original, button } = await open(app);
+    await original.click();
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    await app.keyboard.down("q");
+    await expect.poll(() => starts(mock)).toHaveLength(1);
+    await app.evaluate(() => window.dispatchEvent(new Event("blur")));
+    await app.keyboard.up("q");
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await expect.poll(() => stops(mock)).toHaveLength(1);
+    expect(await mock.calls("channel_note")).toEqual([]);
+    await button("Close the Loop sampler").click();
+    await app.keyboard.press("z");
+    await expect.poll(async () => (await mock.calls("channel_note")).map(c => [c.args.key, c.args.on]))
+      .toEqual([[48, true], [48, false]]);
+  });
+});
+
+test.describe("muted channel", () => {
+  const song = seed();
+  song.project.channels[0].mute = true;
+  test.use({ seed: song });
+
+  test("a muted Original key never falls through to a recorded note", async ({ app, mock }) => {
+    const { original, dialog } = await open(app);
+    await original.click();
+    await app.keyboard.press("q");
+    await expect(dialog.getByRole("status").filter({ hasText: /channel is muted/i })).toBeVisible();
+    expect(await starts(mock)).toEqual([]);
+    expect(await mock.calls("channel_note")).toEqual([]);
+  });
+});
