@@ -881,6 +881,63 @@ fn parameter_readback_is_read_only_and_fenced_across_reused_channel_ids() {
     }
 }
 
+#[test]
+fn ordering_rejects_unknown_and_non_automation_ids_without_partial_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(project(), dir.path());
+    let copy = edit(
+        &mut s,
+        vec![Op::Copy {
+            clip: CLIP,
+            track: 2,
+            start_tick: 0,
+        }],
+    )
+    .unwrap()[0];
+    let before = s.project().clone();
+    let stamp = s.arrangement_version();
+    let undo = s.history_head(true);
+    for invalid in [5, u32::MAX] {
+        // Pattern clip, then an unknown ID.
+        for op in [
+            Op::BringAutomationToFront {
+                clips: vec![CLIP, invalid],
+            },
+            Op::SendAutomationToBack {
+                clips: vec![invalid, copy],
+            },
+        ] {
+            assert!(edit(&mut s, vec![op]).is_err());
+            assert_eq!(s.project(), &before);
+            assert_eq!(s.arrangement_version(), stamp);
+            assert_eq!(s.history_head(true), undo);
+        }
+    }
+}
+
+#[test]
+fn ordering_reads_only_bounded_numeric_clip_ids() {
+    let batch = |ids: &str| format!(r#"[{{"kind":"sendAutomationToBack","clips":[{ids}]}}]"#);
+    let ids = "3,".repeat(MAX_CLIPS - 1) + "3";
+    let ops = parse_batch(&batch(&ids)).unwrap();
+    assert!(
+        matches!(ops.as_slice(), [Op::SendAutomationToBack { clips }] if clips.len() == MAX_CLIPS)
+    );
+    assert!(parse_batch(&batch(&(ids + ",3"))).is_err());
+    for invalid in ["-1", "4294967296", "[3]", "{}", "null"] {
+        assert!(parse_batch(&batch(invalid)).is_err());
+    }
+}
+
+#[test]
+fn bounded_project_records_still_require_named_fields() {
+    assert!(serde_json::from_str::<Arrangement>(r#"{"tracks":[[2,"Lane",0,false]]}"#).is_err());
+    assert!(
+        parse_batch(r#"[{"kind":"setAutomationPoints","clip":3,"points":[[10,1.0,"hold"]]}]"#)
+            .is_err()
+    );
+}
+
 fn rank(c: &Clip) -> u32 {
     let ClipContent::Automation { priority, .. } = c.content else {
         panic!()
