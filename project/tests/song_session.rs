@@ -894,3 +894,52 @@ fn copying_a_later_audio_clip_preserves_elapsed_frames_through_history() {
 fn changing_gain_preserves_elapsed_frames_through_history() {
     edit_after_tempo_change(true);
 }
+
+#[test]
+fn undo_before_the_next_render_cancels_the_trim_release_and_redo_fades_once() {
+    let (mut s, _, mut p, _d) = rig(10);
+    let (reference, _, mut base, _rd) = rig(10);
+    for (session, audio) in [(&s, &mut p), (&reference, &mut base)] {
+        session.play().unwrap();
+        audio.process(&mut [0.; 8192], 2);
+    }
+    let mut content = s
+        .project()
+        .arrangement
+        .clips
+        .iter()
+        .find(|c| c.id == 5)
+        .unwrap()
+        .content
+        .clone();
+    let ClipContent::Audio { source_end, .. } = &mut content else {
+        unreachable!()
+    };
+    *source_end = 2000;
+    let at = s.arrangement_version();
+    let op = arrangement_edit::ArrangementEdit::Resize {
+        clip: 5,
+        start_tick: 1,
+        content,
+    };
+    assert!(
+        s.edit_arrangement(at.generation, at.revision, vec![op], Instant::now())
+            .unwrap()
+            .changed
+    );
+    let mut actual = [0.; 4 * engine::BLOCK];
+    let mut expected = actual;
+    for undo in [true, false] {
+        assert!(step(&mut s, undo, Instant::now()).unwrap().is_some());
+        p.process(&mut actual, 2);
+        base.process(&mut expected, 2);
+        assert!(expected[0] > 0.);
+        if !undo {
+            for (i, x) in expected.iter_mut().enumerate() {
+                let last = engine::BLOCK - 1;
+                *x *= last.saturating_sub(i / 2) as f32 / last as f32;
+            }
+        }
+        assert_eq!(actual, expected);
+    }
+}

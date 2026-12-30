@@ -57,6 +57,8 @@ pub(crate) struct Graph {
     sequencer: Sequencer,
     song: Box<crate::SongData>,
     audio: crate::audio_clip::AudioRuntime,
+    releases: crate::audio_clip::Releases,
+    audio_block: bool,
     audio_l: [f32; BLOCK],
     audio_r: [f32; BLOCK],
     song_sequencer: crate::song::SongSequencer,
@@ -121,6 +123,8 @@ impl Graph {
             sequencer: Sequencer::new(),
             song: Box::default(),
             audio: Default::default(),
+            releases: crate::audio_clip::Releases::new(sample_rate),
+            audio_block: false,
             audio_l: [0.0; BLOCK],
             audio_r: [0.0; BLOCK],
             song_sequencer: crate::song::SongSequencer::new(),
@@ -730,7 +734,9 @@ impl Graph {
         self.audio_r.fill(0.0);
         // Song audio accumulates here. Otherwise defer clearing until we know
         // whether this block needs the general-purpose source buffers at all.
-        if self.playback_mode == crate::PlaybackMode::Song && !self.song.audio.is_empty() {
+        self.audio_block = self.playback_mode == crate::PlaybackMode::Song
+            && (!self.song.audio.is_empty() || self.audio.edited());
+        if self.audio_block {
             if let Some(mix) = &mut self.mix {
                 mix.sources.clear(BLOCK);
             }
@@ -740,6 +746,7 @@ impl Graph {
                     self.song_loop,
                     clock,
                     f0,
+                    &mut self.releases,
                     &mut crate::audio_clip::Direct(&mut self.audio_l, &mut self.audio_r),
                 ),
                 Some(mix) => self.audio.render(
@@ -747,8 +754,8 @@ impl Graph {
                     self.song_loop,
                     clock,
                     f0,
+                    &mut self.releases,
                     &mut crate::audio_clip::Routed {
-                        schedule: &self.song.audio,
                         sources: &mut mix.sources,
                     },
                 ),
@@ -786,7 +793,8 @@ impl Graph {
     ) {
         self.host_epoch = self.host_epoch.wrapping_add(1);
         self.song_sequencer.reconcile(notes, remaps);
-        self.audio.exchange(&self.song.audio, &song.audio, remaps);
+        self.audio
+            .exchange(&self.song.audio, &song.audio, remaps, &mut self.releases);
         std::mem::swap(&mut self.song, song);
     }
 
@@ -811,7 +819,8 @@ impl Graph {
                 Msg::Sources(t) if let Some(timeline) = &t.timeline => &timeline.update.song.audio,
                 _ => continue,
             };
-            self.audio.exchange(previous, next, &mut budget);
+            self.audio
+                .exchange(previous, next, &mut budget, &mut self.releases);
             previous = next;
         }
         if !previous.shares_bank(&self.song.audio) {
@@ -917,7 +926,7 @@ impl Graph {
         history: Option<&crate::mixer::clock::ClockHistory>,
     ) -> (u32, bool) {
         if let Some(mix) = &mut self.mix {
-            if self.playback_mode != crate::PlaybackMode::Song || self.song.audio.is_empty() {
+            if !self.audio_block {
                 if self.mix_transition.is_none()
                     && self.pending_main_fade.is_none()
                     && mix.kernel.available()
@@ -1030,7 +1039,7 @@ impl Graph {
             }
             mix_in(l, r, node_l, node_r);
         }
-        if !self.song.audio.is_empty() && self.playback_mode == crate::PlaybackMode::Song {
+        if self.audio_block {
             if guard(&mut self.audio_l, &mut self.audio_r) {
                 silenced += 1;
             }
