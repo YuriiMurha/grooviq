@@ -16,7 +16,7 @@ export function AnchoredPanel({ trigger, container, onDismiss, ...position }: Pr
       if (details.reason !== "escape-key" && target instanceof Node && trigger.current?.contains(target)) return;
       onDismiss(details.reason === "escape-key");
     }}>
-      <Base.Portal container={container}>
+      <Base.Portal container={container} style={{ display: "contents" }}>
         <Base.Positioner positionMethod="fixed" align="start" sideOffset={6} collisionPadding={8}
           collisionBoundary={[]} collisionAvoidance={{ align: "shift" }} {...position} />
       </Base.Portal>
