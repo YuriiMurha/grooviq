@@ -206,11 +206,11 @@ impl Session {
                     let file = self
                         .files
                         .get(&row.id)
-                        .ok_or_else(|| invalid("Relink this sample first."))?;
+                        .ok_or_else(|| invalid("Choose Find file… for this sound first."))?;
                     let pcm = self
                         .decoded
                         .get(&row.id)
-                        .ok_or_else(|| invalid("Relink this sample first."))?;
+                        .ok_or_else(|| invalid("Choose Find file… for this sound first."))?;
                     let frames = pcm.len() as u64;
                     let mut edit = SamplerEdit::new(file, pcm.rate as u32, frames)
                         .map_err(|_| invalid("Cannot edit this sample."))?;

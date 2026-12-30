@@ -235,7 +235,7 @@
       }
     },
     {
-      "error": "Audio is missing; relink it"
+      "error": "Audio is missing. Choose Find file…"
     },
     {
       "ok": {

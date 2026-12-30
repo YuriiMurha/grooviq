@@ -167,7 +167,7 @@ impl Control {
             Self::Sample(id, sides) => {
                 let name = match sides[1].action {
                     SampleAction::Edit(name) => name,
-                    SampleAction::Relink => "Relink sample",
+                    SampleAction::Relink => "Find file",
                     SampleAction::Replace => "Swap the sound",
                 };
                 (*id, name.into())

@@ -484,7 +484,7 @@ fn decode_samples_inner(
             Err(e) => {
                 out.missing.insert(id);
                 out.warnings.push(format!(
-                    "{}: its sample \"{}\" could not be decoded ({e}). Relink it to hear the channel.",
+                    "{}: its sample \"{}\" could not be decoded ({e}). Choose Find file… to hear it.",
                     label, crate::model::warning_label(&file.name)
                 ));
             }
