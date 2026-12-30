@@ -50,13 +50,14 @@ export default function MenuPopup({ label, button, popup, initialIndex, items, o
 
   return (
     <Base.Root open modal={false} onOpenChange={(open, details) => {
-      if (open || ((!context || button.matches('[aria-haspopup="menu"]')) && button.contains(details.event.target as Node))) return;
-      onClose();
+      // useSurface already handles outside presses, including the trigger toggle.
+      if (!open && details.reason !== "outside-press") onClose();
     }}>
       <Base.Portal container={layer}>
         <Base.Positioner anchor={anchor} className="kit-menu-position" positionMethod="fixed" align="start"
           sideOffset={point ? 0 : 6} collisionAvoidance={sideFallback || context ? { fallbackAxisSide: "end" } : undefined}>
           <Base.Popup ref={popup} className={`menu kit-menu${sideFallback ? " add-menu" : context ? " row-menu" : ""}`} aria-label={label} finalFocus={false}
+            onContextMenu={event => event.preventDefault()}
             onKeyDownCapture={event => {
               if (event.key.length !== 1 || event.key === " " || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
               const next = continueTyping?.(event.key) ?? -1;

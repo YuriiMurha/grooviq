@@ -3,11 +3,11 @@ import { useEffect, useState, type RefObject } from "react";
 type Tip = typeof import("./TooltipPopup").default;
 
 /** Delegate from the list. A hundred rows still have just one timer and one floating anchor. */
-export function SharedTooltip({ root, disabled }: { root: RefObject<HTMLElement | null>; disabled: boolean }) {
+export function SharedTooltip({ root }: { root: RefObject<HTMLElement | null> }) {
   const [tip, setTip] = useState<{ anchor: HTMLElement; Popup: Tip } | null>(null);
   useEffect(() => {
     const list = root.current;
-    if (!list || disabled) return;
+    if (!list) return;
     let pending: HTMLElement | null = null;
     let timer: number | undefined;
     function hide() {
@@ -49,6 +49,6 @@ export function SharedTooltip({ root, disabled }: { root: RefObject<HTMLElement 
       window.removeEventListener("keydown", hide, true);
       window.removeEventListener("scroll", hide, true);
     };
-  }, [root, disabled]);
-  return !disabled && tip ? <tip.Popup anchor={tip.anchor} /> : null;
+  }, [root]);
+  return tip ? <tip.Popup anchor={tip.anchor} /> : null;
 }

@@ -1,9 +1,12 @@
-import { expect, grid, gridCells, project, soundsFor, test } from "./fixture";
+import type { Page } from "@playwright/test";
+import { openLibrary, type Host } from "./soundLibrary";
+import { expect, presetValues, project, soundsFor, test } from "./fixture";
 
 const names = Array.from({ length: 100 }, (_, i) => "Beat " + (i + 1));
 test.use({ seed: { project: project(names), files: soundsFor(names), audioLog: [] } });
 
 test("one tooltip follows the pointer, leaves its row clear and yields to menus and paint", async ({ app }) => {
+  await app.clock.install();
   const buttons = app.locator(".channel-name");
   await buttons.first().hover();
   const tip = app.getByRole("tooltip");
@@ -16,17 +19,15 @@ test("one tooltip follows the pointer, leaves its row clear and yields to menus 
   await buttons.nth(1).click({ button: "right" });
   await expect(tip).toHaveCount(0);
   await expect(app.getByRole("menuitem").first()).toBeFocused();
-  await buttons.first().hover();
-  await app.waitForTimeout(650);
-  await expect(tip).toHaveCount(0);
+  const hover = async (buttonsDown: number) => {
+    await buttons.first().dispatchEvent("pointerover", { buttons: buttonsDown, pointerType: "mouse" });
+    await app.clock.runFor(550);
+    await expect(tip).toHaveCount(0);
+  };
+  await hover(0);
   await app.keyboard.press("Escape");
   await expect(buttons.nth(1)).toBeFocused();
-  await grid(app).hover({ position: (await gridCells(app))(0, 0) });
-  await app.mouse.down();
-  await buttons.first().hover();
-  await app.waitForTimeout(650);
-  await expect(tip).toHaveCount(0);
-  await app.mouse.up();
+  await hover(1);
 });
 
 test("the row button opens its own menu and a changed rack retires its target", async ({ app, mock }) => {
@@ -62,18 +63,86 @@ test("typing a preset after opening Add channel selects it without playing a not
   expect(await mock.calls("channel_note")).toHaveLength(0);
 });
 
-test("Add channel keeps a typed prefix through a delayed first open", async ({ startupPage: page }) => {
+async function delayMenu(page: Page) {
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   await page.route(/\/assets\/MenuPopup-[^/]+\.js$/, async route => { await gate; await route.continue(); });
   await page.goto("/");
+  return release;
+}
+
+test("Add channel continues a prefix when the menu takes focus between letters", async ({ startupPage: page }) => {
+  const release = await delayMenu(page);
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   try {
     await page.getByRole("button", { name: "+ Add channel" }).click();
-    await page.keyboard.type("dar");
+    await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+    await page.keyboard.type("da");
   } finally {
     release();
   }
-  await expect(page.getByRole("menuitem", { name: "Dark Pad" })).toBeFocused();
+  const pad = page.getByRole("menuitem", { name: "Dark Pad" });
+  await expect(pad).toBeFocused();
+  await page.keyboard.press("r");
+  await page.clock.runFor(50);
+  await expect(pad).toBeFocused();
+});
+
+test("a delayed channel menu runs the second action once before loading", async ({ startupPage: page }) => {
+  const release = await delayMenu(page);
+  try {
+    await page.locator(".channel-name").first().press("Shift+F10");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.locator(".channel-name")).toHaveCount(names.length);
+});
+
+test("Tab returns to the context opener and right clicks stay in the menu", async ({ app }) => {
+  const name = app.locator(".channel-name").first();
+  await name.click({ button: "right" });
+  const first = app.getByRole("menuitem").first();
+  await expect(first).toBeFocused();
+  await expect(app.getByRole("button", { name: "Channel menu for Beat 1", exact: true })).toHaveAttribute("aria-expanded", "false");
+  expect(await first.evaluate(el => el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })))).toBe(false);
+  await app.keyboard.press("Tab");
+  await expect(app.getByRole("menu")).toHaveCount(0);
+  await expect(name).toBeFocused();
+});
+
+test.describe("waiting sound", () => {
+  const song = project(["Kick", "Bass"]);
+  Object.assign(song.channels[1], { kind: "synth", sample: null, preset: "Init", synth: presetValues("Init") });
+  test.use({ seed: { project: song, files: soundsFor(["Kick", "Bell", "Rim"]) } });
+  test.beforeEach(async ({ app }) => {
+    await openLibrary(app);
+    await app.getByRole("option", { name: /Bell/ }).click();
+    await expect(app.getByRole("button", { name: "Put Bell back" })).toBeVisible();
+  });
+
+  test("only the sampler offers a swap", async ({ app }) => {
+    const swap = app.getByRole("menuitem", { name: "Use waiting sound" });
+    await app.getByRole("button", { name: /^Bass Init/ }).press("Shift+F10");
+    await expect(app.getByRole("menu", { name: "Bass channel" })).toBeVisible();
+    await expect(swap).toHaveCount(0);
+    await app.keyboard.press("Tab");
+    await app.getByRole("button", { name: /^Kick Kick/ }).press("Shift+F10");
+    await expect(swap).toBeVisible();
+  });
+
+  test("replacing the waiting sound retires an open swap without placing it", async ({ app }) => {
+    await app.getByRole("button", { name: /^Kick Kick/ }).press("Shift+F10");
+    await expect(app.getByRole("menuitem", { name: "Use waiting sound" })).toBeVisible();
+    // Update the selection without a pointer press or focus change dismissing the menu.
+    await app.getByRole("listbox", { name: "Sounds" }).dispatchEvent("keydown", { key: "ArrowDown" });
+    await expect(app.getByRole("button", { name: "Put Rim back" })).toBeVisible();
+    await expect(app.getByRole("menu")).toHaveCount(0);
+    expect(await app.evaluate(() => (window as unknown as Host).probe.preparing)).toBe(false);
+  });
 });
 
 test("pressing the same row button again dismisses the menu", async ({ app }) => {
