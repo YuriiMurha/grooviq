@@ -2777,7 +2777,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         const job = analysis;
         if (!job || job.ticket !== request.ticket || job.channel !== channel || job.started ||
             job.source !== source || job.timing !== samplerTiming()) return refused(stale, state);
-        if (!state.trim.frames) return refused("Relink this sample first.", state);
+        if (!state.trim.frames) return refused("Choose Find file… for this sound first.", state);
         job.started = true;
         const held = samplerHolds.get(request.ticket);
         if (held) await held.promise;
@@ -2799,7 +2799,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (action.kind === "original") {
           recipe = null;
         } else if (action.kind === "level") {
-          if (!end) return refused("Relink this sample first.", state);
+          if (!end) return refused("Choose Find file… for this sound first.", state);
           const level = Math.fround(action.gain);
           if (!(level > 0 && level <= 10000)) return refused("Check the sampler settings and One assignment.", state);
           recipe = state.recipe ? { ...state.recipe, level } : {
@@ -2854,11 +2854,11 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         return done({ kind: "applied", view: view() });
       }
       case "preview":
-        if (!state.trim.frames) return refused("Relink this sample first.", state);
+        if (!state.trim.frames) return refused("Choose Find file… for this sound first.", state);
         audition = { channel, token: ticket(), instance: samplerSource(stamp) };
         return done({ kind: "preview", token: audition.token, position: 0 });
       case "peaks":
-        if (!state.trim.frames) return refused("Relink this sample first.", state);
+        if (!state.trim.frames) return refused("Choose Find file… for this sound first.", state);
         if (request.start >= request.end || request.end > state.trim.frames || request.bins < 1 ||
             request.bins > 4096 || request.bins > request.end - request.start) {
           return refused("Invalid sampler waveform range or bin count.", state);
