@@ -9,6 +9,7 @@ use std::fmt;
 use std::io::{Cursor, ErrorKind};
 use std::path::Path;
 use std::sync::Arc;
+use symphonia::core::audio::{Audio, GenericAudioBufferRef, layouts::CHANNEL_LAYOUT_STEREO};
 use symphonia::core::checksum::Crc32;
 use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
@@ -411,16 +412,32 @@ fn decode_sample_inner(
                 s.resize(wanted.max(retained)).map_err(media_error)?;
             }
         }
-        buf.copy_to_vecs_planar::<f32>(&mut planes);
-        match planes.as_slice() {
-            [] => {}
-            [mono] => {
-                l.extend_from_slice(mono);
-                r.extend_from_slice(mono);
+        if let GenericAudioBufferRef::F32(audio) = &buf
+            && audio.spec().channels() == &CHANNEL_LAYOUT_STEREO
+            && let Some((left, right)) = audio.plane_pair(0, 1)
+        {
+            // The next packet's quota includes retained scratch capacity.
+            // Match Symphonia's growth even for a shorter final packet.
+            if quota.is_some() {
+                planes.resize(2, Vec::new());
+                for plane in &mut planes {
+                    plane.resize(audio.frames(), 0.);
+                }
             }
-            [left, right, ..] => {
-                l.extend_from_slice(left);
-                r.extend_from_slice(right);
+            l.extend_from_slice(left);
+            r.extend_from_slice(right);
+        } else {
+            buf.copy_to_vecs_planar::<f32>(&mut planes);
+            match planes.as_slice() {
+                [] => {}
+                [mono] => {
+                    l.extend_from_slice(mono);
+                    r.extend_from_slice(mono);
+                }
+                [left, right, ..] => {
+                    l.extend_from_slice(left);
+                    r.extend_from_slice(right);
+                }
             }
         }
         // Formats without a frame count in the header: stop as soon as it is too long.

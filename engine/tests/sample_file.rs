@@ -1067,3 +1067,68 @@ fn invalid_pcm_is_refused_on_import_and_repaired_only_for_embedded_audio() {
         }
     }
 }
+
+#[test]
+fn stereo_float_packets_preserve_bits_and_budget_on_a_short_tail() {
+    use grooviq_engine::{
+        decode_project_sample, decode_sample_budgeted, media_budget::MediaBudget,
+    };
+    let mut wav = std::io::Cursor::new(Vec::new());
+    let mut writer = hound::WavWriter::new(
+        &mut wav,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: 48000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    let expected: Vec<_> = (0..10007)
+        .map(|i| match i % 5 {
+            0 => [-0., 1.75],
+            1 => [-2.25, 0.],
+            2 => [0., -0.],
+            3 => [f32::from_bits(1), -0.625],
+            _ => [value(i, 0), value(i, 1)],
+        })
+        .collect();
+    for x in expected.iter().flatten() {
+        writer.write_sample(*x).unwrap();
+    }
+    writer.finalize().unwrap();
+    let bytes = wav.into_inner();
+    let mut unfinished = bytes.clone();
+    let at = unfinished.windows(4).position(|w| w == b"data").unwrap() + 4;
+    unfinished[4..8].fill(0);
+    unfinished[at..at + 4].fill(0);
+    for input in [&bytes, &unfinished] {
+        let budget = MediaBudget::default();
+        let strict = decode_sample_budgeted(input, None, 600., &budget).unwrap();
+        let peak = budget.high_water();
+        let (embedded, repaired) = decode_project_sample(input, Some("wav"), None).unwrap();
+        assert!(!repaired);
+        for audio in [strict, embedded] {
+            assert_eq!(audio.rate, 48000.);
+            assert_eq!(
+                (audio.l.len(), audio.r.len()),
+                (expected.len(), expected.len())
+            );
+            for (i, frame) in expected.iter().enumerate() {
+                assert_eq!(
+                    [audio.l[i], audio.r[i]].map(f32::to_bits),
+                    frame.map(f32::to_bits),
+                    "frame {i}"
+                );
+            }
+        }
+        assert_eq!(budget.used(), 0);
+        let short = MediaBudget::with_limit(peak - 1);
+        assert!(matches!(
+            decode_sample_budgeted(input, None, 600., &short),
+            Err(SampleError::Unreadable(_))
+        ));
+        assert_eq!(short.used(), 0);
+        assert!(decode_sample_budgeted(input, None, 600., &MediaBudget::with_limit(peak)).is_ok());
+    }
+}
