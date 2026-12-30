@@ -30,6 +30,7 @@ interface Props<Action extends string> {
   notes?: readonly string[];
   triggerClass: string;
   title?: string;
+  tooltip?: string;
   triggerRef?: Ref<HTMLButtonElement>;
   openRef?: Ref<(button: HTMLButtonElement, index: number) => void>;
   sideFallback?: boolean;
@@ -151,7 +152,7 @@ export function ContextMenu({ label, button, point, items, onClose, onError }: C
     context point={point} items={items} onClose={onClose} />;
 }
 
-export function Menu<Action extends string>({ label, heading, notes, triggerClass, triggerRef, openRef, sideFallback, title, hint, children, items, onAction, onError }: Props<Action>) {
+export function Menu<Action extends string>({ label, heading, notes, triggerClass, triggerRef, openRef, sideFallback, title, tooltip, hint, children, items, onAction, onError }: Props<Action>) {
   const [button, setButton] = useState<HTMLButtonElement | null>(null);
 
   const entries = button ? items.map(item => ({ ...item, pick: () => onAction(item.action) })) : [];
@@ -165,6 +166,7 @@ export function Menu<Action extends string>({ label, heading, notes, triggerClas
   return (
     <>
       <button ref={triggerRef} type="button" className={triggerClass} title={title} data-hint={hint}
+        data-tooltip={tooltip} aria-label={tooltip}
         aria-haspopup="menu" aria-expanded={!!button}
         onMouseDown={(event) => {
           if (event.button !== 0) return;

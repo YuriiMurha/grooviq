@@ -258,3 +258,19 @@ test.describe("long patterns", () => {
     await expect.poll(offset).toBeCloseTo(450, 1);
   });
 });
+
+test("the More tooltip follows the moved button", async ({ app }, info) => {
+  await openNotes(app, 1280, 800);
+  const tools = app.getByRole("toolbar", { name: "Piano roll tools" });
+  const more = tools.getByRole("button", { name: /^More/ });
+  await more.hover();
+  const tip = app.getByRole("tooltip");
+  await expect(tip).toContainText("More note tools");
+  const button = (await more.boundingBox())!;
+  expect(button.x - (await tools.boundingBox())!.x).toBeGreaterThan(100);
+  await expect.poll(async () => {
+    const box = (await tip.boundingBox())!;
+    return Math.abs(box.x + box.width / 2 - button.x - button.width / 2);
+  }).toBeLessThan(3);
+  await info.attach("more-1280.png", { body: await app.screenshot({ scale: "css" }), contentType: "image/png" });
+});
