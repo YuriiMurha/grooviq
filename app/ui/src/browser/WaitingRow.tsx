@@ -59,14 +59,23 @@ export function WaitingRow({ sounds, view, rows, grid, children }: Props) {
       else element.style.removeProperty("--name-width");
       setWidth(canvas ? canvas.clientWidth - 2 * EDGE : strip.clientWidth);
     };
-    const sync = () => { if (canvas) strip.scrollLeft = canvas.scrollLeft; };
-    const back = () => { if (canvas) canvas.scrollLeft = strip.scrollLeft; };
+    // Each side reports the position it was given later. By then the person can have scrolled on,
+    // so only a position that isn't the shared one counts as a new scroll.
+    let shared = canvas?.scrollLeft ?? 0;
+    const mirror = (from: HTMLElement, to: HTMLElement | null) => {
+      if (!to || from.scrollLeft === shared) return;
+      shared = from.scrollLeft;
+      to.scrollLeft = shared;
+    };
+    const sync = () => { if (canvas) mirror(canvas, strip); };
+    const back = () => mirror(strip, canvas);
     const observer = new ResizeObserver(measure);
     observer.observe(strip);
     if (names) observer.observe(names);
     if (canvas) observer.observe(canvas);
     measure();
-    sync();
+    // Only a measured row can reach the grid's position.
+    if (canvas) strip.scrollLeft = shared;
     canvas?.addEventListener("scroll", sync);
     strip.addEventListener("scroll", back);
     return () => {

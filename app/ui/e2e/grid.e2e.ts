@@ -196,6 +196,33 @@ test.describe("rows line up with the grid (check 2)", () => {
       await expect.poll(left).toBeGreaterThan(0);
     });
 
+    for (const [side, other] of [[".rack-grid", ".waiting-grid"], [".waiting-grid", ".rack-grid"]]) {
+      test(`scrolling ${side} on at once wins over the position both sides still pass on`, async ({ app }) => {
+        await app.locator(side).evaluate(el => new Promise<void>(resolve => {
+          el.addEventListener("scroll", () => {
+            el.scrollLeft = 120;
+            requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+          }, { once: true });
+          el.scrollLeft = 460;
+        }));
+        for (const each of [side, other]) expect(await app.locator(each).evaluate(el => el.scrollLeft)).toBe(120);
+      });
+    }
+
+    test("the last row returns from maximized Notes at the grid's position", async ({ app }) => {
+      const area = app.locator(".rack-grid"), strip = app.locator(".waiting-grid");
+      await app.keyboard.press("F7");
+      await app.getByRole("button", { name: "Maximize notes" }).click();
+      await expect(strip).toBeHidden();
+      const end = await area.evaluate(el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft; });
+      expect(end).toBeGreaterThan(0);
+      await app.keyboard.press("F6");
+      await expect(strip).toBeVisible();
+      await app.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect(await area.evaluate(el => el.scrollLeft)).toBe(end);
+      expect(await strip.evaluate(el => el.scrollLeft)).toBe(end);
+    });
+
     test("rows stay aligned after vertical and horizontal scrolls", async ({ app }, info) => {
       const g = grid(app);
       await g.hover({ position: { x: 40, y: 40 } });
