@@ -1334,6 +1334,8 @@ mod tests {
                 target: AutomationTarget::ChannelPan { channel: 2 },
                 priority: 8,
             },
+            ArrangementEdit::BringAutomationToFront { clips: vec![4, 8] },
+            ArrangementEdit::SendAutomationToBack { clips: vec![4] },
             ArrangementEdit::DeleteClip { clip: 4 },
             ArrangementEdit::MakeUnique { clip: 4 },
             ArrangementEdit::DeleteAudioAsset { asset: 7 },
@@ -1370,6 +1372,8 @@ mod tests {
                 "sourceStart":10,"sourceEnd":48000,"gain":0.75,"reverse":true,"fadeIn":20,"fadeOut":30}},
             {"kind":"setClip","clip":4,"name":"Renamed","muted":true},
             {"kind":"setAutomationClip","clip":4,"target":{"type":"channelPan","channel":2},"priority":8},
+            {"kind":"bringAutomationToFront","clips":[4,8]},
+            {"kind":"sendAutomationToBack","clips":[4]},
             {"kind":"deleteClip","clip":4},
             {"kind":"makeUnique","clip":4},
             {"kind":"deleteAudioAsset","asset":7},
@@ -1394,6 +1398,8 @@ mod tests {
                 ArrangementEdit::SetClip { .. } => "setClip",
                 ArrangementEdit::SetAutomationPoints { .. } => "setAutomationPoints",
                 ArrangementEdit::SetAutomationClip { .. } => "setAutomationClip",
+                ArrangementEdit::BringAutomationToFront { .. } => "bringAutomationToFront",
+                ArrangementEdit::SendAutomationToBack { .. } => "sendAutomationToBack",
                 ArrangementEdit::DeleteClip { .. } => "deleteClip",
                 ArrangementEdit::MakeUnique { .. } => "makeUnique",
                 ArrangementEdit::DeleteAudioAsset { .. } => "deleteAudioAsset",
@@ -1405,6 +1411,7 @@ mod tests {
         }
         // Keep this list independent so paired deletions from the rows above fail.
         let expected_kinds = BTreeSet::from([
+            "bringAutomationToFront",
             "copy",
             "createClip",
             "createClipOnCreatedTrack",
@@ -1416,6 +1423,7 @@ mod tests {
             "makeUnique",
             "move",
             "resize",
+            "sendAutomationToBack",
             "setAutomationClip",
             "setAutomationPoints",
             "setClip",
