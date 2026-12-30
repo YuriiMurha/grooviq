@@ -1,3 +1,6 @@
+import { missingClips } from "../playlist/audio/media";
+import { bindingFor } from "../find/bindings";
+import type { PlaylistModel } from "../playlist/usePlaylist";
 import type { Notify } from "../toast/action";
 import { saveNotice } from "./saveNotice";
 import { beginProjectTransition, finishAdjustments, hasProjectDraft } from "./pending";
@@ -52,6 +55,7 @@ interface Deps {
   adopt: (view: ProjectView) => void;
   enqueue: <T>(fn: () => Promise<T>) => Promise<T>;
   toast: Notify;
+  playlist: PlaylistModel;
   /** Stops the transport if it plays (a project that is replaced must not keep playing). */
   stopIfPlaying: () => Promise<void>;
   /** A change was sent (or queued) and its view is not in yet: the project counts as unsaved. */
@@ -63,7 +67,7 @@ interface Deps {
 
 /** Every project action (new, open, save, save as, export), the "Save changes?" guard, the
  * close request, crash recovery and the autosave clock. It returns the dialogs to render. */
-export function useProjectFlows({ resume, view, adopt, enqueue, toast, stopIfPlaying, unsettled, settle, settleReplacement = settle }: Deps) {
+export function useProjectFlows({ resume, view, adopt, enqueue, toast, playlist, stopIfPlaying, unsettled, settle, settleReplacement = settle }: Deps) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [recovery, setRecovery] = useState<RecoveryStatus | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -84,12 +88,33 @@ export function useProjectFlows({ resume, view, adopt, enqueue, toast, stopIfPla
 
   const fail = useCallback((e: unknown) => toast(errorText(e), true), [toast]);
 
+  const missing = useRef<{ generation: number; assets: Set<number>; detail: string } | null>(null);
+  useEffect(() => {
+    const pending = missing.current;
+    const { state, automationContext } = playlist;
+    if (!pending || (!state.snapshot && !state.message)) return;
+    if (pending.generation !== view?.generation) return;
+    missing.current = null;
+    const current = missingClips(pending.generation, pending.assets, () => automationContext().state.snapshot);
+    if (current()) toast("Audio is missing from the Playlist.", true,
+      { label: "Show Playlist", current, command: () => bindingFor("playlist")?.run() }, pending.detail);
+    else toast("A sound is missing from the project.", true, undefined, pending.detail);
+  }, [playlist, toast, view]);
+
   /** Opens or recovers a project: the view, then one toast per warning. */
   const adoptOpened = useCallback(
     ({ view: opened, warnings }: OpenResult) => {
       adopt(opened);
       setAutosavedAt(null);
-      for (const w of warnings) toast(w, true);
+      const assets = new Set<number>(), details: string[] = [];
+      for (const w of warnings) {
+        const asset = /^Audio asset (\d+): its sample (?:is missing|"[^]*" could not be decoded)/.exec(w);
+        const row = /^Channel "(.*)": its sample is missing from the project file\./.exec(w);
+        if (asset) { assets.add(Number(asset[1])); details.push(w); }
+        else if (row) toast(`The sound for ${row[1]} is missing. Find the file to hear it again.`, true, undefined, w);
+        else toast(w, true);
+      }
+      missing.current = assets.size ? { generation: opened.generation, assets, detail: details.join(" ") } : null;
     },
     [adopt, toast],
   );

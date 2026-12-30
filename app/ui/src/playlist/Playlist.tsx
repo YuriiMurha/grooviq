@@ -1070,6 +1070,6 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         clip={inspectedAutomation} stamp={snapshot} curve={automationCurve} disabled={inspectorDisabled}
         onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }} />}
     {message && !needsReload && <p role="alert" className="playlist-error">{message}</p>}
-    {missingAsset !== null && <p className="playlist-readonly">The audio file for this clip is missing.</p>}
+    {missingAsset !== null && <p className="playlist-readonly">This clip’s audio is missing. Find the file to hear it again.</p>}
   </section>;
 }
