@@ -256,6 +256,7 @@ fn bump_pattern_revision(pattern: &mut Pattern) -> Result<(), String> {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Change {
+    pub action: Option<String>,
     pub single_clip_edit: bool,
     pub pattern_action: Option<&'static str>,
     pub control: Option<Arc<crate::session::control_history::Control>>,
@@ -414,6 +415,9 @@ impl MixerChange {
 
 impl Change {
     pub(crate) fn label(&self) -> String {
+        if let Some(action) = &self.action {
+            return action.clone();
+        }
         if let Some(action) = self.pattern_action {
             return action.into();
         }

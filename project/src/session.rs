@@ -1288,6 +1288,8 @@ impl Session {
                     | Op::Move { .. }
                     | Op::DeleteClip { .. }]
             );
+            let ordering_label =
+                crate::arrangement_edit::ordering_history_label(&ops, &self.project);
             let mut next = self.project.clone();
             let (ids, checked) = crate::arrangement_edit::apply_for_session(&mut next, ops)?;
             let candidate = checked.project();
@@ -1299,6 +1301,7 @@ impl Session {
                 candidate,
                 single_clip_edit,
             );
+            change.action = ordering_label;
             let mut files = self.files.clone();
             let mut decoded = self.decoded.clone();
             let mut peaks = self.media_peaks.clone();
@@ -1594,7 +1597,7 @@ impl Session {
                     change.clip_change(self.arrangement_version(), &self.project, &candidate, undo);
                 // Keep this exhaustive. A new history field needs a page-reuse decision.
                 let mixer_only = matches!(&change, crate::arrangement_history::Change {
-                    mixer: Some(_), pattern_action: None, control: None, channel: None,
+                    action: None, mixer: Some(_), pattern_action: None, control: None, channel: None,
                     added_rows, clips, tracks, patterns, assets, media, region: None, time_signature: None,
                     single_clip_edit: false, order: _,
                 } if added_rows.is_empty() && clips.is_empty() && tracks.is_empty() && patterns.is_empty() &&

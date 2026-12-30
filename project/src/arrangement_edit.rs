@@ -89,6 +89,12 @@ pub enum ArrangementEdit {
         target: AutomationTarget,
         priority: u32,
     },
+    BringAutomationToFront {
+        clips: Vec<u32>,
+    },
+    SendAutomationToBack {
+        clips: Vec<u32>,
+    },
     DeleteClip {
         clip: u32,
     },
@@ -127,6 +133,7 @@ struct EditFields {
     points: Option<crate::arrangement::Points>,
     target: Option<AutomationTarget>,
     priority: Option<u32>,
+    clips: Option<Vec<u32>>,
     #[serde(default, deserialize_with = "read_region")]
     region: Option<Option<LoopRegion>>,
 }
@@ -202,6 +209,12 @@ impl<'de> Deserialize<'de> for ArrangementEdit {
                 clip: need(f.clip, "clip")?,
                 target: need(f.target, "target")?,
                 priority: need(f.priority, "priority")?,
+            },
+            "bringAutomationToFront" => Self::BringAutomationToFront {
+                clips: need(f.clips, "clips")?,
+            },
+            "sendAutomationToBack" => Self::SendAutomationToBack {
+                clips: need(f.clips, "clips")?,
             },
             "deleteClip" => Self::DeleteClip {
                 clip: need(f.clip, "clip")?,
@@ -759,6 +772,12 @@ fn apply_ops(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                 *clip_target = target;
                 *clip_priority = priority;
             }
+            ArrangementEdit::BringAutomationToFront { clips } => {
+                p.arrangement.reorder_automation_layers(&clips, true)?;
+            }
+            ArrangementEdit::SendAutomationToBack { clips } => {
+                p.arrangement.reorder_automation_layers(&clips, false)?;
+            }
             ArrangementEdit::DeleteClip { clip: c } => {
                 let i = clip(p, c)?;
                 p.arrangement.clips.remove(i);
@@ -809,6 +828,34 @@ fn apply_ops(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
         }
     }
     Ok(ids)
+}
+
+pub(crate) fn ordering_history_label(ops: &[ArrangementEdit], project: &Project) -> Option<String> {
+    let (clips, verb) = match ops {
+        [ArrangementEdit::BringAutomationToFront { clips }] => (clips, "Bring"),
+        [ArrangementEdit::SendAutomationToBack { clips }] => (clips, "Send"),
+        _ => return None,
+    };
+    let names: Vec<_> = clips
+        .iter()
+        .filter_map(|id| project.arrangement.clips.iter().find(|clip| clip.id == *id))
+        .map(|clip| clip.name.as_str())
+        .collect();
+    if names.is_empty() {
+        return Some(format!(
+            "{verb} clips to {}",
+            if verb == "Bring" { "front" } else { "back" }
+        ));
+    }
+    let subject = if names.len() == 1 {
+        names[0].to_owned()
+    } else {
+        format!("{} clips", names.len())
+    };
+    Some(format!(
+        "{verb} {subject} to {}",
+        if verb == "Bring" { "front" } else { "back" }
+    ))
 }
 
 #[derive(Clone, Debug, Serialize)]
