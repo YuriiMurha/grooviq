@@ -8,6 +8,7 @@ import { errorText } from "../api/project";
 import { audioRevealKey, dropNotice } from "./audio/media";
 import { createWaveformLoader, packWaveforms, visibleWaveforms } from "./audio/waveforms";
 import { AudioEditGesture } from "./audio/editGesture";
+import { AutomationOrder } from "./automation/AutomationOrder";
 import { AutomationPointEditor } from "./automation/AutomationPointEditor";
 import { selectedAutomationTrack } from "./automation/creation";
 import { useAutomationCreation } from "./automation/creationContext";
@@ -970,6 +971,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       !inspectedAutomation ? "Select an automation clip first." : !automationCurve.points ? "Wait for automation to load." : undefined);
     return rows;
   });
+  const order = snapshot && <AutomationOrder page={snapshot} selection={actionClips}
+    disabled={busy || heldInspector !== null}
+    onEdit={(operation, still) => { cancel(); void commit(snapshot, [operation], false, 1, still); }} />;
   return <section className="playlist" aria-label="Playlist" aria-busy={state.busy || state.media !== null} onKeyDownCapture={trackTab}>
     {displayError && <p role="alert" className="playlist-error">{displayError} <button type="button" onClick={() => {
       setRendererKind("Loading display");
@@ -1026,7 +1030,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         </div>}
         <div className="playlist-labels" aria-hidden="true">{cursorRect && <div className="playlist-draw-cursor" style={{
           left: cursorRect.x, top: cursorRect.y, width: cursorRect.width, height: cursorRect.height,
-        }} />}{selectionRect && <span className="playlist-marquee" style={{ position: "absolute", left: selectionRect.x, top: selectionRect.y, width: selectionRect.width, height: selectionRect.height, border: "1px solid var(--select)", background: "color-mix(in srgb, var(--select) 15%, transparent)" }} />}{snapshot?.tracks.map((track, index) => <span className="playlist-track-name" key={track.id} style={{ left: 4, top: (index - view.scrollTrack) * view.rowHeight + 1 }}>{track.name}</span>)}{visibleLabels.map((clip, index) => <span key={clip.id ?? `preview-${index}`} style={{ left: Math.max(0, (clip.startTick - view.scrollTick) * view.tickWidth) + 6, top: (clip.trackIndex - view.scrollTrack) * view.rowHeight + 21,
+        }} />}{selectionRect && <span className="playlist-marquee" style={{ position: "absolute", left: selectionRect.x, top: selectionRect.y, width: selectionRect.width, height: selectionRect.height, border: "1px solid var(--select)", background: "color-mix(in srgb, var(--select) 15%, transparent)" }} />}{snapshot?.tracks.map((track, index) => <span className="playlist-track-name" key={track.id} style={{ left: 4, top: (index - view.scrollTrack) * view.rowHeight + 1 }}>{track.name}</span>)}{visibleLabels.map((clip, index) => <span className={clip.kind === "automation" ? "automation-label" : undefined} key={clip.id ?? `preview-${index}`} style={{ left: Math.max(0, (clip.startTick - view.scrollTick) * view.tickWidth) + 6, top: (clip.trackIndex - view.scrollTrack) * view.rowHeight + 21,
           maxWidth: Math.max(0, Math.min(clip.lengthTicks * view.tickWidth - 12, view.width)) }}>{clip.name}{clip.kind !== "pattern" ? ` · ${clip.kind}` : ""}</span>)}{sliceGuide && <div className="playlist-slice-guide" style={{ left: (sliceGuide.tick - view.scrollTick) * view.tickWidth, top: (sliceGuide.trackIndex - view.scrollTrack) * view.rowHeight + 18, height: Math.min(42, Math.max(1, view.rowHeight - 22)) }} />}</div>
       </div>
     </div></div>
@@ -1060,6 +1064,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       {missingAsset !== null && <button type="button" className="playlist-relink" disabled={inspectorDisabled} onClick={() => { void relink(); }}>Find file…</button>}
       <button type="button" aria-label={`Delete selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("delete"); }}>Delete</button>
     </div>
+    {selectedIds.length > 1 && !heldInspector && order}
     {snapshot && inspectedAudio && selectedAsset && <AudioClipInspector key={`${snapshot.generation}:${inspectedAudio.id}`}
       clip={inspectedAudio} asset={selectedAsset} stamp={snapshot} disabled={inspectorDisabled} bpm={bpm} beats={beats} unit={unit}
       canFollow={stamp => visible && inspectorId === selected && model.canFollowAudio(stamp, inspectedAudio.id)}
@@ -1068,7 +1073,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     {snapshot && inspectedAutomation &&
       <AutomationPointEditor key={`${snapshot.generation}:${inspectedAutomation.id}`}
         clip={inspectedAutomation} stamp={snapshot} curve={automationCurve} disabled={inspectorDisabled}
-        onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }} />}
+        onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }}>{order}</AutomationPointEditor>}
     {message && !needsReload && <p role="alert" className="playlist-error">{message}</p>}
     {missingAsset !== null && <p className="playlist-readonly">This clip’s audio is missing. Find the file to hear it again.</p>}
   </section>;

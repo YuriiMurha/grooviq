@@ -112,29 +112,15 @@
 
 .automation-settings {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content max-content;
+  grid-template-columns: minmax(0, 1fr) max-content;
   justify-items: start;
 }
 .automation-settings label { min-width: 0; }
 .automation-settings label:first-child { width: 100%; }
 .automation-settings select { min-width: 0; flex: 1; text-overflow: ellipsis; }
 
-@media (max-width: 640px) {
-  .automation-settings { grid-template-columns: minmax(0, 1fr) max-content; }
-  .automation-settings label:first-child { grid-column: 1 / -1; }
-}
-
-.automation-settings input {
-  width: 11ch;
-  min-height: 28px;
-  padding-inline: 6px;
-  color: var(--text);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-s);
-  font: inherit;
-}
-
-.automation-settings input[aria-invalid="true"] { border-color: var(--warn); }
-.automation-priority-error { grid-column: 1 / -1; justify-self: end; color: var(--warn); }
-.automation-priority-error:empty { position: absolute; }
+.automation-order { min-width: 0; color: var(--muted); }
+.playlist > .automation-order { padding: 0 8px 6px; }
+.automation-order button { display: inline-flex; align-items: center; gap: 5px; }
+.automation-order span { overflow-wrap: anywhere; }
+.playlist-labels .automation-label { background: var(--panel); }

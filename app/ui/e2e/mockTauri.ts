@@ -2091,7 +2091,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         kind: stringField, name: stringField, color: u8, track: u32, trackOperation: usize,
         mute: booleanField, muted: booleanField, startTick: u64, content: decodeContent, clip: u32,
         tick: u64, audioFirstFrames: u64, asset: u32, points: automationPoints, target: automationTarget,
-        priority: u32, region: decodeRegion,
+        priority: u32, region: decodeRegion, clips: (value: unknown) => {
+          if (!Array.isArray(value) || value.length > 100_000) throw "Invalid clip selection";
+          return value.map(id => u32(id));
+        },
       };
       // Native streams all supplied EditFields before selecting an operation or checking its stamp.
       const decoded = operations.map((rawOperation: unknown, index): ArrangementEdit => {
@@ -2129,6 +2132,9 @@ export function installMockTauri(seed: InstalledMockSeed): void {
             return { kind, clip: required(fields.clip, "clip"), name: required(fields.name, "name"), muted: required(fields.muted, "muted") };
           case "setAutomationPoints":
             return { kind, clip: required(fields.clip, "clip"), points: required(fields.points, "points") };
+          case "bringAutomationToFront":
+          case "sendAutomationToBack":
+            return { kind, clips: required(fields.clips, "clips") };
           case "setAutomationClip":
             return { kind, clip: required(fields.clip, "clip"), target: required(fields.target, "target"),
               priority: required(fields.priority, "priority") };
@@ -2163,7 +2169,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         return { type: "pattern", pattern, offsetTick, lengthTicks };
       };
       const audioContent = (value: ClipContent): AudioContent => {
-        if (value.type !== "audio") throw "Resize must preserve source, target and priority";
+        if (value.type !== "audio") throw "Resize must preserve the source, target and layer";
         return { type: "audio", asset: int(value.asset, 0xffffffff), sourceStart: safeUint(value.sourceStart),
           sourceEnd: safeUint(value.sourceEnd), gain: value.gain, reverse: value.reverse,
           fadeIn: safeUint(value.fadeIn), fadeOut: safeUint(value.fadeOut) };
@@ -2265,14 +2271,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           const source = clip(op.clip);
           if (source.content.type === "audio") {
             const resized = audioContent(op.content);
-            if (resized.asset !== source.content.asset) throw "Resize must preserve source, target and priority";
+            if (resized.asset !== source.content.asset) throw "Resize must preserve the source, target and layer";
             source.content = { ...source.content, ...resized }; source.startTick = safeUint(op.startTick);
           } else if (source.content.type === "automation") {
             const original = source.content;
             const resized = op.content;
-            if (resized.type !== "automation") throw "Resize must preserve source, target and priority";
+            if (resized.type !== "automation") throw "Resize must preserve the source, target and layer";
             if (!sameAutomationTarget(original.target, resized.target) || original.priority !== resized.priority ||
-              !sameCurve(original.points, resized.points)) throw "Resize must preserve source, target and priority";
+              !sameCurve(original.points, resized.points)) throw "Resize must preserve the source, target and layer";
             const startTick = safeUint(op.startTick);
             if (resized.offsetTick !== original.offsetTick + (startTick - source.startTick)) {
               throw "Resize must preserve automation source phase";
@@ -2282,7 +2288,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           } else {
             const content = op.content;
             if (content.type !== "pattern") {
-              throw "Resize must preserve source, target and priority";
+              throw "Resize must preserve the source, target and layer";
             }
             const resized = patternContent(content);
             if (source.content.pattern !== resized.pattern) throw "Resize cannot retarget its source";
@@ -2294,6 +2300,36 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         } else if (op.kind === "setClip") {
           const source = clip(op.clip);
           source.name = op.name; source.muted = op.muted;
+        } else if (op.kind === "bringAutomationToFront" || op.kind === "sendAutomationToBack") {
+          const selected = new Set(op.clips.map(id => {
+            const { content } = clip(id);
+            if (content.type !== "automation") throw "Select existing automation clips to change their order.";
+            return content.priority;
+          }));
+          const rows = arrangement.clips.flatMap(({ content, startTick }) => content.type === "automation"
+            ? [{ content, startTick, end: startTick + content.lengthTicks }] : []);
+          const wins = (rank: number) => selected.has(rank) === (op.kind === "bringAutomationToFront");
+          const targets = new Map<string, typeof rows>();
+          for (const row of rows) {
+            const target = JSON.stringify(row.content.target);
+            const group = targets.get(target) ?? [];
+            group.push(row);
+            targets.set(target, group);
+          }
+          for (const group of targets.values()) {
+            let low = Infinity, high = -Infinity;
+            for (const a of group) for (const b of group) {
+              if (wins(a.content.priority) && !wins(b.content.priority) && a.content.priority < b.content.priority &&
+                  a.startTick < b.end && b.startTick < a.end) {
+                low = Math.min(low, a.content.priority);
+                high = Math.max(high, b.content.priority);
+              }
+            }
+            const slots = [...new Set(group.map(row => row.content.priority).filter(rank => rank >= low && rank <= high))].sort((a, b) => a - b);
+            const order = [...slots].sort((a, b) => Number(wins(a)) - Number(wins(b)));
+            const changes = new Map(order.map((rank, index) => [rank, slots[index]]));
+            for (const { content } of group) content.priority = changes.get(content.priority) ?? content.priority;
+          }
         } else if (op.kind === "setAutomationPoints" || op.kind === "setAutomationClip") {
           const source = clip(op.clip);
           const content = source.content;
@@ -2389,7 +2425,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         fragments.sort((left, right) => left.start - right.start || left.end - right.end);
         if (fragments.some((item, index) => index > 0 &&
           (!sameAutomationTarget(item.target, fragments[index - 1].target) || fragments[index - 1].end > item.start))) {
-          throw "Automation fragments sharing a priority must use one target and remain disjoint; copy to create a new layer.";
+          throw "Cut automation clips must move the same knob and stay apart. Copy a clip to create a new layer.";
         }
       }
       // Like validate_arrangement, check final clip geometry after the whole batch.

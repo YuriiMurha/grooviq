@@ -40,7 +40,7 @@ export function historyLabel(head: HistoryHead, view?: Pick<ProjectView, "channe
 }
 
 const pastTense: Record<string, string> = {
-  Add: "Added", Remove: "Removed", Move: "Moved", Resize: "Resized", Edit: "Edited",
+  Bring: "Brought", Send: "Sent", Add: "Added", Remove: "Removed", Move: "Moved", Resize: "Resized", Edit: "Edited",
   Change: "Changed", Copy: "Copied", Delete: "Deleted", Place: "Placed", Trim: "Trimmed",
   Mute: "Muted", Unmute: "Unmuted", Solo: "Soloed", Unsolo: "Unsoloed", Record: "Recorded",
   Rename: "Renamed", Make: "Made", Swap: "Swapped",
