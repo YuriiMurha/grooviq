@@ -24,10 +24,10 @@ it("reads the highest sounding layer across tracks, excluding empty, muted and t
 it("shares paint order with both pointer and draw cursor and leaves other targets in their slots", () => {
   const other = sweep(2, 50);
   other.content.target = { type: "channelVolume", channel: 1 };
-  const page = { clips: [sweep(1, 40), other, sweep(3, 70, 0, 2), sweep(4, 20)], tracks, audioAssets: [] };
+  const page = { clips: [sweep(1, 40), other, sweep(3, 70, 0, 2), sweep(4, 20), sweep(5, 5, 960)], tracks, audioAssets: [] };
   const { clips, lanes } = projectClips(page, 120);
-  expect(clips.map(c => c.id)).toEqual([4, 2, 3, 1]);
-  expect(page.clips.map(c => c.id)).toEqual([1, 2, 3, 4]);
+  expect(clips.map(c => c.id)).toEqual([4, 2, 3, 1, 5]);
+  expect(page.clips.map(c => c.id)).toEqual([1, 2, 3, 4, 5]);
   expect(hitClip(lanes[0], 24, 35, viewport(800, 200, 0, 0, 192, 3840))?.clip).toBe(clips[3]);
   expect(clipAtDrawCell(lanes[0], { trackIndex: 0, tick: 480 })?.id).toBe(1);
 });

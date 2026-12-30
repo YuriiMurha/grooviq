@@ -2,7 +2,7 @@ import type { ArrangementPage, ClipSummary } from "../../api/arrangement";
 import { automationTargetKey } from "./target";
 
 export type AutomationClip = ClipSummary & { content: Extract<ClipSummary["content"], { type: "automation" }> };
-export const isAutomation = (clip: ClipSummary): clip is AutomationClip => clip.content.type === "automation";
+const isAutomation = (clip: ClipSummary): clip is AutomationClip => clip.content.type === "automation";
 const key = (clip: AutomationClip) => automationTargetKey(clip.content.target);
 const end = (clip: AutomationClip) => clip.startTick + clip.content.lengthTicks;
 const audible = (clip: AutomationClip, muted: Set<number>) =>
@@ -57,10 +57,22 @@ export function automationPaintOrder(input: readonly ClipSummary[]) {
   });
   for (const group of groups.values()) {
     if (group.length < 2) continue;
-    const clips = group.map(row => row.clip);
-    clips.sort((a, b) => Number(!a.muted && a.content.pointCount > 0) - Number(!b.muted && b.content.pointCount > 0)
-      || a.content.priority - b.content.priority);
-    group.forEach(({ index }, i) => { ordered[index] = clips[i]; });
+    // Disjoint runs must keep their original slots relative to other clip kinds.
+    group.sort((a, b) => a.clip.startTick - b.clip.startTick);
+    for (let first = 0; first < group.length;) {
+      let last = first + 1, until = end(group[first].clip);
+      while (last < group.length && group[last].clip.startTick < until) {
+        until = Math.max(until, end(group[last++].clip));
+      }
+      if (last > first + 1) {
+        const run = group.slice(first, last);
+        const slots = run.map(row => row.index).sort((a, b) => a - b);
+        const sounding = (c: AutomationClip) => Number(!c.muted && c.content.pointCount > 0);
+        run.sort(({ clip: a }, { clip: b }) => sounding(a) - sounding(b) || a.content.priority - b.content.priority);
+        run.forEach(({ clip }, i) => { ordered[slots[i]] = clip; });
+      }
+      first = last;
+    }
   }
   return ordered;
 }
