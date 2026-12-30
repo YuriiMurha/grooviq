@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { staleArrangement } from "./refusal";
 import { missingClips } from "./audio/media";
 import { IPC_LIMITS } from "../api/generated/contract";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, ArrangementStamp } from "../api/arrangement";
@@ -980,7 +981,34 @@ it.each([true, false])("reads again after a stale edit, never resending it (read
   expect(r.effects.filter(e => e === "edit" || e === "read-arrangement")).toEqual(["edit", "read-arrangement"]);
   expect(r.controller.state.requiresRefresh).toBe(!succeeds);
   expect(r.controller.state.snapshot?.revision).toBe(succeeds ? 10 : undefined);
-  expect(r.controller.state.message).toBeTruthy();
+  expect(r.controller.state.message).toEqual("The Playlist changed just before your edit, so it wasn’t applied. " +
+    (succeeds ? "Try again." : "offline"));
+  expect(r.views.slice(-2).map(v => v.busy)).toEqual([true, false]);
+  if (succeeds) {
+    await r.controller.projectViewChanged(r.publications[0]);
+    expect(r.effects.filter(e => e === "read-arrangement")).toHaveLength(1);
+  }
+});
+
+it.each(["seek", "import", "relink"])("refreshes a stale %s once and offers the right next step", async kind => {
+  const r = rig();
+  await r.controller.reload();
+  r.effects.length = 0;
+  const refuse = async () => {
+    r.effects.push("send");
+    r.replaceSnapshot({ ...page(), revision: 10 });
+    return { status: "refused" as const, generation: 2, revision: 10, changed: false, createdIds: [], request: 1,
+      warnings: [], reload: true, message: staleArrangement };
+  };
+  r.seekNative(refuse); r.audioImport(refuse); r.relink(refuse);
+  if (kind === "seek") await r.controller.seek(page(), 960);
+  else if (kind === "import") await r.controller.importAudio(page(), { track: 11, startTick: 0, name: "Hat", path: "hat.wav" });
+  else await r.controller.relinkAudio(page(), 1, "hat.wav");
+  expect(r.effects.filter(e => e === "send" || e === "read-arrangement")).toEqual(["send", "read-arrangement"]);
+  expect(r.controller.state.busy).toBe(false);
+  expect(r.controller.state.message).toEqual(kind === "seek" ? "The Playlist just changed. Try again."
+    : kind === "import" ? "The Playlist changed while the sound was loading, so it wasn’t added. Drop it again."
+    : "The Playlist changed while the sound was loading. Choose the file again.");
 });
 
 describe("Make unique through the playlist publication ticket", () => {
@@ -1758,13 +1786,13 @@ describe("audio inspector follow-up", () => {
     expect(r.sent).toHaveLength(1);
   });
 
-  it("keeps a refusal visible and applies the next field to the refreshed clip", async () => {
+  it.each(["First refused", staleArrangement])("applies the newer slider value after %s", async reason => {
     const r = await held();
     const next = r.controller.adjustAudio(at, 12, fade);
     const accepted = { ...row, content: { ...initial, sourceEnd: 70, gain: 0.75 } };
     r.update(10, [accepted]);
     const before = r.views.length;
-    r.first.resolve(reply(10, "First refused"));
+    r.first.resolve(reply(10, reason));
     await r.following.promise;
     expect(r.controller.state.busy).toBe(true);
     expect(r.views.slice(before).every(state => state.busy)).toBe(true);
@@ -1775,7 +1803,7 @@ describe("audio inspector follow-up", () => {
     r.second.resolve(reply(11));
     expect((await r.result).status).toBe("refused");
     expect(await next).toMatchObject({ status: "applied", afterRefusal: true });
-    expect(r.controller.state).toMatchObject({ busy: false, message: "First refused", requiresRefresh: false });
+    expect(r.controller.state).toMatchObject({ busy: false, message: reason === staleArrangement ? null : reason, requiresRefresh: false });
     expect(await settleProjectEdits()).toBe(false);
     expect(await settleProjectEdits()).toBe(true);
   });

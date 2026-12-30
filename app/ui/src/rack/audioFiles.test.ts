@@ -18,7 +18,7 @@ it("a missing sound action follows the sample revision, even if the row and file
 });
 
 it("only a corrupt decoder result offers another file", () => {
-  expect(damagedAudio('"hat.wav": This sample file is damaged (bad header).', "hat.wav")).toBeDefined();
+  expect(damagedAudio('"hat.wav": This sample file is damaged (bad header).', "/folder/hat.wav")).toEqual("“hat.wav” is damaged. Try another copy of the audio file.");
   expect(damagedAudio('Media preparation failed: Decode("This sample file is damaged (EOF).")', "")).toBeDefined();
   for (const reason of ["Cancelled", "Memory", "Decode(large)"]) {
     expect(damagedAudio("Media preparation failed: " + reason, "hat.wav")).toBeUndefined();
