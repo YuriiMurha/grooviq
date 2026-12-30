@@ -84,7 +84,7 @@ for (const roll of [false, true]) {
     await app.keyboard.press('ControlOrMeta+z');
     await mock.eval('(m) => m.addNote({channel:1,tick:2400,length:240,key:70,velocity:0.8})');
     await mock.eval("(m) => m.releaseCommand('arrangement_history')");
-    await expect(app.getByRole('status', {name:'Messages'})).toContainText('The Playlist changed');
+    await expect(app.getByRole('status', {name:'Messages'})).toContainText('The Playlist just changed');
     await expect(app.getByRole('status', {name:'Messages'})).toContainText('Undo didn’t run');
     // Failed settlement aborts the second intent before another native history call.
     expect(await mock.calls('arrangement_history')).toHaveLength(1);

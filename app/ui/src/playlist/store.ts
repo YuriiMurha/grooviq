@@ -1,4 +1,4 @@
-import { staleArrangement, playlistChanged } from "./refusal";
+import { staleArrangement, changed } from "./refusal";
 import { damagedAudio } from "../rack/audioFiles";
 import { audioInspectorEdit, type InspectorResize, type SliderField } from "./audio/inspector";
 import { applyClipPatch } from "./clipPatch";
@@ -92,7 +92,7 @@ const mediaCancellationReasons = new Set([
 ]);
 const stampEquals = (a: ArrangementStamp, b: ArrangementStamp) => a.generation === b.generation && a.revision === b.revision;
 const integer = (n: number, maximum = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= 0 && n <= maximum;
-const UNIQUE_UNCONFIRMED = "Grooviq couldn’t confirm Make unique. Check which pattern the clip uses now.";
+const UNIQUE_UNCONFIRMED = "Grooviq couldn’t confirm Make unique.";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 function requireStamp(stamp: ArrangementStamp): void {
   if (!integer(stamp.generation) || !integer(stamp.revision)) throw new Error("Invalid native arrangement stamp");
@@ -298,7 +298,8 @@ export class PlaylistController {
           if (reply.status === "refused") {
             const cancelled = flight.cancelRequested && mediaCancellationReasons.has(reply.message ?? "");
             if (!cancelled && reply.message === staleArrangement) {
-              await this.recover(playlistChanged);
+              if (kind === "import") await this.recover("The Playlist changed while the sound was loading, so it wasn’t added.", "Drop it again.");
+              else await this.recover("The Playlist changed while the sound was loading.", "Choose the file again.");
               return { status: "refused", reply };
             }
             const requiresRefresh = reply.reload && reply.revision !== stamp.revision;
@@ -425,13 +426,13 @@ export class PlaylistController {
   reload = () => this.refresh("full");
 
   // Called inside the current queue entry. Keep the refusal visible after a successful read.
-  private async recover(message: string) {
+  private async recover(message: string, retry: string) {
     const { busy } = this.value;
     this.set({ ...this.value, busy: true, requiresRefresh: true, message });
     const origin = this.adapter.origin(), epoch = this.epoch;
     const ok = await this.refresh("recover");
     if (this.current(origin, epoch)) {
-      this.set({ ...this.value, busy, message: ok ? message : message + " " + this.value.message });
+      this.set({ ...this.value, busy, message: message + " " + (ok ? retry : this.value.message) });
     }
   }
 
@@ -512,7 +513,7 @@ export class PlaylistController {
         const reply = await this.adapter.seek(sent, tick);
         if (!current()) return;
         if (reply.status === "refused") {
-          if (reply.message === staleArrangement) await this.recover(playlistChanged);
+          if (reply.message === staleArrangement) await this.recover(changed, "Try again.");
           else this.set({ ...this.value, message: reply.message ?? "Seek refused" });
           return;
         }
@@ -642,7 +643,7 @@ export class PlaylistController {
           requireStamp(reply);
           if (reply.generation !== captured.generation || reply.revision < captured.revision) throw new Error("Invalid native playlist acknowledgement");
           if (reply.status === "refused") {
-            if (reply.message === staleArrangement) await this.recover(playlistChanged);
+            if (reply.message === staleArrangement) await this.recover("The Playlist changed just before your edit, so it wasn’t applied.", "Try again.");
             else this.set({ ...this.value, requiresRefresh: reply.reload, message: reply.message ?? "The playlist edit was refused" });
             throw new PlaylistOutcome({ status: "refused", reply });
           }
@@ -669,7 +670,7 @@ export class PlaylistController {
             // The clone already committed. Let its explicit readback resolve the obligation
             // instead of recording a second, unrelated refusal in the shared command queue.
             const message = messageOf(error);
-            if (message === UNIQUE_UNCONFIRMED) await this.recover(message);
+            if (message === UNIQUE_UNCONFIRMED) await this.recover(message, "Check which pattern the clip uses now.");
             else this.set({ ...this.value, requiresRefresh: true, message });
             return { status: "unpublished", native: "applied", message };
           }
@@ -711,7 +712,10 @@ export class PlaylistController {
         const next = sliderResize(base, slider.clip, slider.changes);
         if (next) {
           follow = await send(base, [next]);
-          if (first.status === "refused" && follow.status === "applied") follow = { ...follow, afterRefusal: true };
+          if (first.status === "refused" && follow.status === "applied") {
+            if (first.reply.message === staleArrangement) refusal = null;
+            follow = { ...follow, afterRefusal: true };
+          }
         } else if (next === undefined) follow = { status: "blocked" };
         return first;
       } catch (error) {

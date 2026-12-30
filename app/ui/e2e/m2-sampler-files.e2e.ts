@@ -35,6 +35,16 @@ test("missing sample preserves rack geometry and recovery stays inside its sampl
   await app.screenshot({ path: info.outputPath("sampler-files.png") });
 });
 
+test("double clicking a missing rack sound opens one picker and makes one replacement", async ({ app, mock }) => {
+  await mock.eval("m => { m.queueDialog('/qa/sounds/Recovered.wav'); m.holdCommand('plugin:dialog|open'); }");
+  try {
+    await app.getByRole("button", { name: /^Missing Snare Missing sound/ }).dblclick();
+    expect(await mock.calls("plugin:dialog|open")).toHaveLength(1);
+  } finally { await mock.eval("m => m.releaseCommand('plugin:dialog|open')"); }
+  await expect.poll(() => mock.eval("m => m.view().channels[1].sampleName")).toBe("Recovered.wav");
+  expect(await mock.calls("channel_set_sample")).toHaveLength(1);
+});
+
 test("late sampler picker cannot relink a replacement project", async ({ app, mock }) => {
   await app.getByRole("button", { name: "Edit the Missing Snare sampler" }).click();
   await mock.eval("(m) => { m.queueDialog('/qa/sounds/Recovered.wav'); m.holdCommand('plugin:dialog|open'); }");

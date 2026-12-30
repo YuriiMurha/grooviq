@@ -1,3 +1,4 @@
+import { openNotices } from "./openNotices";
 import { missingClips } from "../playlist/audio/media";
 import { bindingFor } from "../find/bindings";
 import type { PlaylistModel } from "../playlist/usePlaylist";
@@ -106,15 +107,9 @@ export function useProjectFlows({ resume, view, adopt, enqueue, toast, playlist,
     ({ view: opened, warnings }: OpenResult) => {
       adopt(opened);
       setAutosavedAt(null);
-      const assets = new Set<number>(), details: string[] = [];
-      for (const w of warnings) {
-        const asset = /^Audio asset (\d+): its sample (?:is missing|"[^]*" could not be decoded)/.exec(w);
-        const row = /^Channel "(.*)": its sample is missing from the project file\./.exec(w);
-        if (asset) { assets.add(Number(asset[1])); details.push(w); }
-        else if (row) toast(`The sound for ${row[1]} is missing. Find the file to hear it again.`, true, undefined, w);
-        else toast(w, true);
-      }
-      missing.current = assets.size ? { generation: opened.generation, assets, detail: details.join(" ") } : null;
+      const { notices, assets, detail } = openNotices(warnings);
+      for (const notice of notices) toast(notice.message, true, undefined, notice.detail);
+      missing.current = assets.size ? { generation: opened.generation, assets, detail } : null;
     },
     [adopt, toast],
   );

@@ -1,0 +1,5 @@
+{
+  "channel": "Channel \"Kick\": its sample is missing from the project file. Choose Find file… to hear it.",
+  "asset": "Audio asset 1: its sample is missing from the project file. Choose Find file… to hear it.",
+  "decode": "Audio asset 2: its sample \"broken.wav\" could not be decoded (This file is not a sound Grooviq can open; use WAV, AIFF, FLAC, MP3 or OGG.). Choose Find file… to hear it."
+}
