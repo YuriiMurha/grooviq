@@ -502,11 +502,16 @@ test.describe("the last two flags", () => {
   seed.project.channels[0].recipe = editor.gestures.recipes.split;
   test.use({ seed });
 
-  test("joining the rightmost slice puts focus on the surviving left flag", async ({ app, mock }) => {
+  test("holding Enter joins once and puts focus on the surviving left flag", async ({ app, mock }) => {
     const dialog = await blocks(app);
-    await dialog.getByRole("button", { name: /Join slice 2 / }).press("Delete");
+    await dialog.getByRole("button", { name: /Join slice 2 / }).focus();
+    await app.keyboard.down("Enter");
     await expect.poll(() => starts(mock)).toEqual([0, 6000]);
     await expect(dialog.getByRole("button", { name: /Join slice 3 / })).toBeFocused();
+    await app.keyboard.down("Enter");
+    await app.keyboard.up("Enter");
+    await nextFrame(app);
+    expect(await edits(mock)).toEqual([{ kind: "recut", starts: [0, 6000] }]);
     await app.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
   });

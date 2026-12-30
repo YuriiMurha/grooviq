@@ -74,6 +74,7 @@ export function useFlags(sound: BlockSound, view: FrameRange, width: number, bus
       onLostPointerCapture: e => finish(e.pointerId),
       onClick: e => { if (!e.detail && !current()) join(); },
       onKeyDown(e) {
+        if (e.key === "Enter" && e.repeat) { e.preventDefault(); return; }
         if (busy || e.altKey || e.ctrlKey || e.metaKey || !["ArrowLeft", "ArrowRight", "Delete"].includes(e.key)) return;
         e.preventDefault();
         e.stopPropagation();

@@ -139,8 +139,8 @@ function heldCuts() {
     calls.push(request);
     return new Promise(resolve => release.push(() => resolve(null)));
   };
-  const editor = renderHook((owner: string) => useCuts(blockSound(state([0, 12000], 1, owner))!, 1, send, vi.fn(), false),
-    { initialProps: source });
+  const editor = renderHook(({ owner, version }) => useCuts(blockSound(state([0, 12000], version, owner))!, 1, send, vi.fn(), false),
+    { initialProps: { owner: source, version: 1 } });
   const start = (frame: number) => { act(() => { void editor.result.current.act({ type: "timing", frame }, "12000"); }); };
   return { ...editor, calls, release, start };
 }
@@ -166,10 +166,18 @@ it("opening a question immediately retires the released overlay", async () => {
   await act(async () => q.release[0]());
 });
 
+it("a newer stamp for the same source keeps a pending timing move", async () => {
+  const q = heldCuts();
+  q.start(13000);
+  q.rerender({ owner: source, version: 2 });
+  expect(q.result.current.released?.gesture).toEqual({ type: "timing", frame: 13000 });
+  await act(async () => q.release[0]());
+});
+
 it("a relink in the same editor drops pending gestures and their overlays", async () => {
   const q = heldCuts();
   q.start(13000);
-  q.rerender("0:9007199254740993:6");
+  q.rerender({ owner: "0:9007199254740993:6", version: 1 });
   expect(q.calls[0].current!()).toBe(false);
   expect(q.result.current.released).toBeNull();
   await act(async () => q.release[0]());
