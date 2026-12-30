@@ -1094,3 +1094,40 @@ fn extending_a_playing_clip_never_restarts_its_current_loop_pass_or_rebases_afte
         compare_blocks(&mut p, &mut reference, 5);
     }
 }
+
+#[test]
+fn an_earlier_loop_pass_cannot_block_a_newly_extended_pass_after_a_tempo_drop() {
+    let asset = ramp();
+    let clip = AudioClip {
+        start_tick: 0,
+        source_end: 16000,
+        ..main_clip()
+    };
+    let region = SongLoop {
+        start_tick: 384,
+        end_tick: 512,
+    };
+    // Play starts at tick 384. At 120 BPM the first wrap at frame 3200
+    // starts a second voice at source frame 9600.
+    let (mut c, mut p) = running(bank(&asset, &[clip]), Some(region), 120., 4800);
+    c.send(Command::SetTempo { bpm: 60. }).unwrap();
+    // The next wrap at frame 8000 would start at source frame 19200,
+    // outside the old clip. Only the voice from the first wrap survives.
+    p.process(&mut [0.; 2 * (8320 - 4800 - BLOCK)], 2);
+    let mut out = [0.; 2 * BLOCK];
+    p.process(&mut out, 2);
+    let sample = |frame: usize| (frame + 1) as f32 / 1_000_000.;
+    assert_eq!(out[0], sample(14720 - BLOCK));
+
+    let extended = AudioClip {
+        source_end: 20000,
+        ..clip
+    };
+    replace(&mut c, bank(&asset, &[extended]));
+    p.process(&mut out, 2);
+    // At frame 8320 the carried voice reads 9600 + 5120, while the
+    // current pass must join it at 19200 + 320.
+    for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
+        assert_eq!(lr[0], sample(14720 + i) + sample(19520 + i), "frame {i}");
+    }
+}

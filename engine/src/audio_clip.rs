@@ -490,6 +490,8 @@ impl Releases {
 pub(crate) struct AudioRuntime {
     voices: [Voice; MAX_AUDIO_VOICES],
     used: usize,
+    #[cfg(test)]
+    resume_comparisons: usize,
     edited_since: Option<u64>,
     next: usize,
     cycle: u64,
@@ -501,6 +503,8 @@ impl Default for AudioRuntime {
         Self {
             voices: [Voice::default(); MAX_AUDIO_VOICES],
             used: 0,
+            #[cfg(test)]
+            resume_comparisons: 0,
             edited_since: None,
             next: 0,
             cycle: 0,
@@ -760,9 +764,13 @@ impl AudioRuntime {
                     // An extension keeps the existing source clock. A voice carried
                     // from an earlier pass cannot stand in for the current pass.
                     if runtime.edited()
-                        && runtime.voices[..runtime.used]
-                            .iter()
-                            .any(|v| v.active && v.entry == lo && v.cycle == runtime.cycle)
+                        && runtime.voices[..runtime.used].iter().any(|v| {
+                            #[cfg(test)]
+                            {
+                                runtime.resume_comparisons += 1;
+                            }
+                            v.active && v.entry == lo && v.cycle == runtime.cycle
+                        })
                     {
                         return;
                     }
@@ -922,6 +930,7 @@ mod tests {
                 &mut Direct(&mut left, &mut right),
             );
             clock.mark_covered((block + 1) * BLOCK as u64);
+            assert_eq!(runtime.resume_comparisons, 65_536);
             assert_eq!(releases.comparisons, 65_536);
             assert!((left[0] - if block == 1 { 0.512 } else { 0.256 }).abs() < 0.00001);
         }
