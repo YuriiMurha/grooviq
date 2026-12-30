@@ -1,3 +1,5 @@
+import { invokeCommand } from "./ipc";
+import type { FaderTarget } from "../mixer/faderPreview";
 import { invoke } from "@tauri-apps/api/core";
 import { validateStamp, type ArrangementStamp } from "./arrangement";
 
@@ -228,6 +230,10 @@ function isCreation(raw: unknown): raw is MixerCreation {
 }
 
 export function decodeMixerEditReply(raw: unknown, expected: ArrangementStamp): MixerEditReply {
+  return decodeEdit(raw, expected.generation, expected.revision);
+}
+
+function decodeEdit(raw: unknown, generation: number, revision?: number): MixerEditReply {
   if (!isRecord(raw)) throw new Error("Invalid mixer edit reply");
   const { state, status, changed, createdIds, message } = raw;
   if (isSnapshot(state) && isArrayOf(createdIds, isCreation)) {
@@ -236,8 +242,8 @@ export function decodeMixerEditReply(raw: unknown, expected: ArrangementStamp): 
       return { status, state, changed, createdIds: [], message };
     }
     if (status === "applied" && typeof changed === "boolean" && message === null
-      && createdIds.length <= (changed ? 1 : 0)
-      && state.generation === expected.generation && state.revision === expected.revision + (changed ? 1 : 0)) {
+      && createdIds.length <= (changed && revision !== undefined ? 1 : 0)
+      && state.generation === generation && (revision === undefined || state.revision === revision + (changed ? 1 : 0))) {
       return { status, state, changed, createdIds, message };
     }
   }
@@ -338,4 +344,14 @@ export async function mixerInsertDetail(target: MixerInsertTarget): Promise<Mixe
   validateStamp(expected);
   if (!isId(track) || !isPositiveId(insert)) throw new Error("Invalid mixer insert target");
   return decodeMixerInsertReply(await invoke<unknown>("mixer_insert_detail", expected), expected);
+}
+
+export async function mixerFaderLive(target: FaderTarget, value: number | null): Promise<void> {
+  await invokeCommand("mixer_fader_live", { ...target, value });
+}
+
+export async function mixerFaderRelease(target: FaderTarget, value: number): Promise<MixerEditReply> {
+  const raw = await invoke<unknown>("mixer_fader_release", { ...target, value });
+  // The session takes the current revision when this field reaches the queue.
+  return decodeEdit(raw, target.generation);
 }

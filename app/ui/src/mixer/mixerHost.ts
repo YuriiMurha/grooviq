@@ -3,6 +3,7 @@ import type { MixerEdit, MixerEditReply, MixerInsertDetail, MixerInsertReply, Mi
 import { errorText, type ProjectView } from "../api/project";
 import type { ProjectContextValue, ProjectStamp } from "../project/context";
 import { bindMixerSnapshot, type MixerBinding } from "./mixerBinding";
+import { FaderPreview, type FaderRelease, type FaderTarget } from "./faderPreview";
 import { targetKey, type MixerCommand, type MixerError, type MixerTrack, type ParamTarget } from "./mixerModel";
 
 /** One explicit rack click. Track is the stable ID, absent for Master. */
@@ -31,6 +32,8 @@ type MixerHostAdapter = Readonly<{
   readProject: () => Promise<ProjectView>;
   readMixer: () => Promise<MixerSnapshot>;
   readInsert: (target: MixerInsertTarget) => Promise<MixerInsertReply>;
+  live: (target: FaderTarget, value: number | null) => Promise<void>;
+  release: (target: FaderTarget, value: number) => Promise<MixerEditReply>;
   edit: (stamp: ArrangementStamp, edit: MixerEdit) => Promise<MixerEditReply>;
   clearClip?: (nodeId: string) => void;
 }>;
@@ -61,9 +64,22 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   let ownView: ProjectView | null = null;
   let read: object | null = null;
   let readAgain = false;
+  let releaseFloor = 0;
   let pendingTrack: MixerTarget | null = null;
   const subscribers = new Set<() => void>();
   const gestures = new Map<string, { target: ParamTarget; stamp: ArrangementStamp | null }>();
+
+  async function sendLive(target: FaderTarget, value: number | null) {
+    try { await adapter.live(target, value); }
+    catch (error) {
+      // A missed move can leave the preceding frame held past release.
+      if (value !== null) await sendLive(target, null);
+      if (active && state.binding?.stamp.generation === target.generation) {
+        update({ error: { nodeId: null, message: errorText(error) } });
+      }
+    }
+  }
+  const faders = new FaderPreview(sendLive);
 
   function update(fields: Partial<MixerHostState>) {
     state = { ...state, ...fields };
@@ -77,7 +93,17 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   }
 
   function invalidateGestures() {
-    for (const gesture of gestures.values()) gesture.stamp = null;
+    for (const gesture of gestures.values()) if (gesture.target.kind === "send") gesture.stamp = null;
+  }
+
+  function cancelHolds() {
+    for (const { target, stamp } of gestures.values()) {
+      const track = state.binding?.resolveTrack(target.nodeId);
+      if (stamp && track !== undefined && target.kind !== "send") {
+        void faders.cancel({ generation: stamp.generation, track, field: target.kind });
+      }
+    }
+    gestures.clear();
   }
 
   function reset() {
@@ -89,8 +115,8 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   }
 
   function retire() {
+    cancelHolds();
     reset();
-    invalidateGestures();
     if (active && state !== EMPTY) {
       state = EMPTY;
       for (const notify of subscribers) notify();
@@ -115,7 +141,13 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     }
   }
 
-  function publish(snapshot: MixerSnapshot, generation: number, error = state.error): boolean {
+  // Only consecutive releases from this host preserve routes, sends and insert banks.
+  function acceptsStamp(base: ArrangementStamp) {
+    const at = state.binding?.stamp;
+    return at?.generation === base.generation && base.revision >= releaseFloor && base.revision <= at.revision;
+  }
+
+  function publish(snapshot: MixerSnapshot, generation: number, error = state.error, released = false): boolean {
     const before = state.binding;
     if (snapshot.generation !== generation || (before && snapshot.revision < before.stamp.revision)) return false;
     if (sameStamp(before?.stamp, snapshot)) {
@@ -123,16 +155,27 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
       return true;
     }
     const binding = bindMixerSnapshot(snapshot);
-    invalidateGestures();
+    const onlyRelease = released && before && snapshot.revision === before.stamp.revision + 1;
+    if (!onlyRelease) {
+      releaseFloor = snapshot.revision;
+      invalidateGestures();
+    }
     for (const [key, gesture] of gestures) {
-      if (!binding.ownsParamTarget(gesture.target)) gestures.delete(key);
+      if (!binding.ownsParamTarget(gesture.target)) {
+        const track = before?.resolveTrack(gesture.target.nodeId);
+        if (gesture.stamp && track !== undefined && gesture.target.kind !== "send") {
+          faders.drop({ generation, track, field: gesture.target.kind });
+        }
+        gestures.delete(key);
+      }
     }
     const previousInsert = state.insert;
     const reopened = previousInsert && binding.translate({
       type: "openInsert", nodeId: previousInsert.nodeId, slotId: previousInsert.slotId,
     });
     // translate resolves both opaque IDs against the current generation and track.
-    const insert = previousInsert && reopened?.kind === "openInsert" ? { ...previousInsert } : null;
+    const checked = onlyRelease && previousInsert?.detail && acceptsStamp(previousInsert.detail);
+    const insert = previousInsert && reopened?.kind === "openInsert" ? (checked ? previousInsert : { ...previousInsert }) : null;
     let selectedId = state.selectedId && binding.resolveTrack(state.selectedId) !== undefined
       ? state.selectedId : binding.props.master.id;
     // The opening channel only supplies the initial selection. Later clicks use requestTrack.
@@ -143,7 +186,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
       }
     }
     update({ binding, selectedId, insert, error });
-    if (insert && reopened?.kind === "openInsert") void openChecked(insert, reopened.target);
+    if (!checked && insert && reopened?.kind === "openInsert") void openChecked(insert, reopened.target);
     return true;
   }
 
@@ -215,25 +258,42 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     }
   }
 
-  async function submit(nodeId: string, base: ArrangementStamp, action: MixerEdit, owner?: OpenInsert): Promise<boolean> {
-    if (state.pending || adapter.blocked() || !sameStamp(state.binding?.stamp, base)) return false;
+  const stale = "The mixer changed. Try again.";
+  async function submit(nodeId: string, base: ArrangementStamp, action: MixerEdit | FaderRelease, owner?: OpenInsert): Promise<boolean> {
+    const release = action.kind === "release";
+    if ((!release && state.pending) || adapter.blocked() || !acceptsStamp(base)) return false;
+    const refusal = release ? (action.target.field === "level"
+      ? "The level didn't change. Try again." : "The pan didn't change. Try again.") : "";
     const origin = adapter.stamp();
     const atEpoch = epoch;
     const current = () => still(origin, atEpoch);
     if (!current() || origin.generation !== base.generation) return false;
     let accepted = false;
-    update({ pending: true, error: null });
+    update(release ? { error: null } : { pending: true, error: null });
     try {
       const ran = await adapter.runFor(origin, async (generation) => {
         let reconciled = false;
-        if (current() && generation === base.generation && sameStamp(state.binding?.stamp, base) && (!owner || state.insert === owner)) {
+        if (release && action.before) await action.before;
+        const binding = state.binding;
+        const present = binding?.resolveTrack(nodeId) !== undefined;
+        const valid = release ? present : acceptsStamp(base);
+        if (!release && !valid && current()) update({ error: { nodeId, message: stale } });
+        if (current() && binding && generation === base.generation && valid && (!owner || state.insert === owner)) {
           try {
-            const reply = await adapter.edit(base, action);
-            const error = reply.status === "refused" ? { nodeId, message: reply.message } : null;
-            reconciled = current() && publish(reply.state, base.generation, error);
+            const reply = release
+              ? await adapter.release(action.target, action.value)
+              : await adapter.edit(binding.stamp, action);
+            if (release) action.answered = true;
+            let error: MixerError | null = null;
+            if (reply.status === "refused") {
+              if (release) {
+                if (reply.state.mixer.tracks.some(t => t.id === action.target.track)) error = { nodeId, message: refusal };
+              } else error = { nodeId, message: sameStamp(binding.stamp, reply.state) ? reply.message : stale };
+            }
+            reconciled = current() && publish(reply.state, base.generation, error, release && reply.changed);
             accepted = reconciled && reply.status === "applied";
           } catch (error) {
-            if (current()) update({ error: { nodeId, message: errorText(error) } });
+            if (current()) update({ error: { nodeId, message: refusal || errorText(error) } });
           }
         }
         // runFor requires a ProjectView result even for a local cancellation at the front of its lane.
@@ -249,10 +309,10 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
       });
       return ran && accepted && current();
     } catch (error) {
-      if (current()) update({ error: { nodeId, message: errorText(error) } });
+      if (current()) update({ error: { nodeId, message: refusal || errorText(error) } });
       return false;
     } finally {
-      if (active && epoch === atEpoch) update({ pending: false });
+      if (!release && active && epoch === atEpoch) update({ pending: false });
     }
   }
 
@@ -261,6 +321,23 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
     const blocked = !active || !binding || adapter.blocked() || adapter.stamp().generation !== binding.stamp.generation;
     if (command.type === "param") {
       const key = targetKey(command.target);
+      if (command.target.kind !== "send") {
+        const track = binding?.resolveTrack(command.target.nodeId);
+        if (!binding || track === undefined) return;
+        const target = { generation: binding.stamp.generation, track, field: command.target.kind };
+        const gesture = gestures.get(key);
+        if (command.phase === "live") {
+          if (!gesture) gestures.set(key, { target: command.target, stamp: blocked ? null : binding.stamp });
+          if (!blocked && gesture?.stamp !== null) faders.move(target, command.value);
+          return;
+        }
+        gestures.delete(key);
+        if (command.phase === "cancel" || blocked || gesture?.stamp === null) {
+          void faders.cancel(target);
+          return;
+        }
+        return faders.release(target, command.value, action => submit(command.target.nodeId, binding.stamp, action));
+      }
       if (command.phase === "live") {
         if (binding?.ownsParamTarget(command.target) && !gestures.has(key)) {
           gestures.set(key, { target: command.target, stamp: blocked || state.pending ? null : binding.stamp });
@@ -269,7 +346,7 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
       }
       const gesture = gestures.get(key);
       gestures.delete(key);
-      if (command.phase === "cancel" || (gesture && (!gesture.stamp || !sameStamp(binding?.stamp, gesture.stamp)))) return;
+      if (command.phase === "cancel" || (gesture && (!gesture.stamp || !acceptsStamp(gesture.stamp)))) return;
     }
     if (blocked) return;
     const intent = binding.translate(command);
@@ -318,10 +395,10 @@ export function createMixerHost(initialAdapter: MixerHostAdapter) {
   return {
     connect(next: Pick<MixerHostAdapter, "stamp" | "runFor" | "clearClip" | "revealSelected">) { adapter = { ...adapter, ...next }; },
     start() { active = true; },
-    stop() { active = false; reset(); gestures.clear(); state = EMPTY; },
+    stop() { active = false; cancelHolds(); reset(); state = EMPTY; },
     current: () => state,
     subscribe(notify: () => void) { subscribers.add(notify); return () => { subscribers.delete(notify); }; },
-    observe, refresh, requestTrack, retire, invalidateGestures, command, applyInsert, assignSource, addTrack,
+    observe, refresh, requestTrack, acceptsStamp, retire, invalidateGestures, command, applyInsert, assignSource, addTrack,
     closeInsert(owner?: OpenInsert) {
       if (state.insert && (!owner || state.insert === owner)) update({ insert: null });
     },

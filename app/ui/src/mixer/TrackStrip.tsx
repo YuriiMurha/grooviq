@@ -107,7 +107,7 @@ export const TrackStrip = memo(function TrackStrip({ track, travel, actions, nod
         </UnsupportedButton>
       </div>
       <div className="mx-bank" style={{ height: travel + 20 }}>
-        <Fader travel={travel} control={levelControl} param={LEVEL} value={level} name={`${name} level`} format={formatDb} disabled={pending} />
+        <Fader travel={travel} control={levelControl} param={LEVEL} value={level} name={`${name} level`} format={formatDb} />
         <div className="mx-scale" aria-hidden="true">
           {TICKS.map((tick) => <span key={tick} style={{ bottom: `${((tick - LEVEL.min) / (LEVEL.max - LEVEL.min)) * 100}%` }}>{tick}</span>)}
         </div>
@@ -125,7 +125,7 @@ export const TrackStrip = memo(function TrackStrip({ track, travel, actions, nod
         />
       </div>
       <output className="mx-db" aria-hidden="true">{formatDb(level)}</output>
-      <div className="mx-pan" style={{ "--pan": (pan + 1) / 2 } as CSSProperties} inert={pending || undefined}>
+      <div className="mx-pan" style={{ "--pan": (pan + 1) / 2 } as CSSProperties}>
         <Knob control={panControl} id={`pan-${id}`} param={PAN} value={pan} label="Pan" name={`${name} pan`}
           format={formatPan} does="Places the track between left and right." variant="field" row />
       </div>

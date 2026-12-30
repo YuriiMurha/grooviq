@@ -49,6 +49,8 @@ mod mixer_workers;
 mod rt_workers;
 #[path = "realtime/saturation.rs"]
 mod saturation;
+#[path = "realtime/strip_gain.rs"]
+mod strip_gain;
 #[path = "realtime/worker_publication.rs"]
 mod worker_publication;
 

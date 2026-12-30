@@ -601,7 +601,7 @@ impl AudioProcessor {
                     ..
                 } => !self.faulted && self.graph.channel_events_full(*channel),
                 Msg::Command {
-                    cmd: Command::AllSoundOff,
+                    cmd: Command::AllSoundOff | Command::SetTrackGain(_),
                     ..
                 } => !self.faulted && self.graph.worker_holds_mix(),
                 Msg::Command { .. } => false,
@@ -905,6 +905,9 @@ impl AudioProcessor {
                                 }
                             }
                         }
+                    }
+                    Command::SetTrackGain(gain) => {
+                        self.with_graph(|g| g.set_track_gain(gain));
                     }
                     Command::SetChannelMix { channel, mix } => {
                         self.with_graph(|g| g.set_channel_mix(channel, mix));
@@ -2720,6 +2723,63 @@ mod tests {
         );
         GATE.release();
         wait_for_worker(|| pool.reclaim_pending_for_test() == 1);
+    }
+
+    #[cfg(not(loom))]
+    #[test]
+    fn strip_gain_waits_for_the_worker_then_applies_in_queue_order() {
+        use crate::mixer::{MASTER, TrackGain, live};
+        static GATE: WorkerGate = WorkerGate::new();
+        let (mut p, mut commands, _trash) = processor();
+        let (mut pool, runner) =
+            live::LiveWorkerPool::start_for_test(SR, None, |job, slot| GATE.job(job, slot))
+                .unwrap();
+        let _release = ReleaseWorker(&GATE);
+        let (old, _) = worker_reroute_pair();
+        p.graph.set_initial_mix(
+            live::prepare_with_workers(
+                &old,
+                SR,
+                std::iter::empty(),
+                &Default::default(),
+                Some(&mut pool),
+            )
+            .unwrap(),
+            1,
+        );
+        p.graph.start_workers(runner);
+        p.graph.set_tone(true, 370., -6.);
+        let mut audio = [0.; BLOCK * 2];
+        GATE.arm();
+        p.process(&mut audio, 2);
+        assert!(GATE.claimed() && p.graph.worker_holds_mix());
+        for left in [0.5, 0.] {
+            assert!(
+                commands
+                    .push(cmd(Command::SetTrackGain(TrackGain {
+                        track: MASTER,
+                        left,
+                        right: 1.
+                    })))
+                    .is_ok()
+            );
+        }
+        assert!(commands.push(cmd(Command::Play)).is_ok());
+        p.process(&mut audio, 2);
+        assert_eq!(commands.slots(), QUEUE_CAPACITY - 3);
+        assert!(!p.transport.playing());
+        GATE.release();
+        wait_for_worker(|| {
+            p.recover_mixer();
+            !p.graph.worker_holds_mix()
+        });
+        for _ in 0..6 {
+            p.process(&mut audio, 2);
+        }
+        assert!(p.transport.playing());
+        assert_eq!(commands.slots(), QUEUE_CAPACITY);
+        assert!(audio.as_chunks::<2>().0.iter().all(|frame| frame[0] == 0.));
+        assert!(audio.iter().any(|sample| sample.abs() > 0.01));
     }
 
     #[cfg(not(loom))]

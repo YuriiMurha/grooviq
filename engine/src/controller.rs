@@ -265,6 +265,12 @@ impl Controller {
         crate::mixer::clock::LiveClock::prepare(&mut self.mixer_memory)
     }
 
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn hold_mixer_headroom(&self) -> impl Drop + use<> {
+        self.mixer_memory.hold_headroom()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_mixer_memory_limit(&mut self, limit: u64) {
         self.mixer_memory.set_limit(limit);
@@ -441,6 +447,9 @@ impl Controller {
             self.state.song.audio.validate_loop(region)?;
         }
         match cmd {
+            Command::SetTrackGain(gain) if !self.state.mix.has_track(gain.track) => {
+                return Err(ControlError::Rejected);
+            }
             Command::Seek { tick }
                 if self.state.playback_mode != crate::PlaybackMode::Song
                     || tick > self.state.song.end_tick =>
@@ -837,7 +846,7 @@ impl Controller {
         use crate::mixer::live;
         self.check_mix_transition()?;
         mix.covers(&self.state.channels, &self.state.song)?;
-        let prepared_mix = with_retiring_strips(&mix, &self.fades);
+        let prepared_mix = with_retiring_strips(&mix, &self.fades, self.prepared_mix());
         let aliases = aliases(&prepared_mix, &self.instances, &self.fades)?;
         let rate = self.sample_rate;
         let prepared = catch_unwind(AssertUnwindSafe(|| {
@@ -1033,7 +1042,7 @@ impl Controller {
                 }
             }
         }
-        let prepared_mix = with_retiring_strips(&mix, &fades);
+        let prepared_mix = with_retiring_strips(&mix, &fades, self.prepared_mix());
         let aliases = aliases(&prepared_mix, &instances, &fades)?;
         let rate = self.sample_rate;
         let ramp = ramp_len(rate);
@@ -1117,6 +1126,10 @@ impl Controller {
         Ok(revision)
     }
 
+    fn prepared_mix(&self) -> &crate::mixer::MixSetup {
+        self.prepared_override.as_ref().unwrap_or(&self.state.mix)
+    }
+
     fn prepare_mix_install(
         &self,
         mix: &crate::mixer::MixSetup,
@@ -1126,7 +1139,7 @@ impl Controller {
         use crate::mixer::live;
         let revision = self.mix_revision + 1;
         let generation = self.generation;
-        let before = self.prepared_override.as_ref().unwrap_or(&self.state.mix);
+        let before = self.prepared_mix();
         let changes = live::plan(before, mix, self.sample_rate, &self.mixer_memory)?;
         let mut install = live::MixInstall {
             base: self.mix_revision,
@@ -1161,6 +1174,15 @@ impl Controller {
         if self.mix_transition == ticket {
             self.mix_transition = None;
         }
+    }
+
+    /// A neutral routed install must finish its return ramp before an ordinary
+    /// edit may switch the project back to its direct sum.
+    pub fn master_ramp_pending(&mut self) -> bool {
+        self.free_trash();
+        self.master_ramp.as_ref().is_some_and(
+            |ramp| !matches!(ramp, MasterRamp::EndsAt(frame) if self.live.frame_clock() >= *frame),
+        )
     }
 
     fn mirror_mix(&mut self, mix: crate::mixer::MixSetup, revision: u64) {
@@ -1907,6 +1929,17 @@ impl Controller {
                     *param = value;
                 }
             }
+            Command::SetTrackGain(gain) => {
+                self.state.mix.mirror_gain(gain);
+                if let Some(prepared) = &mut self.prepared_override {
+                    prepared.mirror_gain(gain);
+                }
+                if gain.track == crate::mixer::MASTER {
+                    // The next accepted install acknowledges this return to unity.
+                    self.master_ramp = (gain.left == 1.0 && gain.right == 1.0)
+                        .then_some(MasterRamp::Pending(self.mix_revision + 1));
+                }
+            }
             Command::SetChannelMix { channel, mix } => {
                 if let Some(c) = self.state.channel_mut(channel) {
                     c.mix = mix;
@@ -2010,6 +2043,7 @@ impl Controller {
 fn with_retiring_strips<'a>(
     mix: &'a crate::mixer::MixSetup,
     fades: &[Fade],
+    previous: &crate::mixer::MixSetup,
 ) -> std::borrow::Cow<'a, crate::mixer::MixSetup> {
     use crate::mixer::{MASTER, MixSetup, Track};
     let mut prepared = std::borrow::Cow::Borrowed(mix);
@@ -2024,6 +2058,13 @@ fn with_retiring_strips<'a>(
                 output: Some(MASTER),
                 inserts: Vec::new(),
             });
+            // A second install during the fade must carry the same target too.
+            if let Some(gain) = previous
+                .routed()
+                .and_then(|m| m.gains.iter().find(|g| g.track == id))
+            {
+                mix.gains.push(*gain);
+            }
         }
     }
     prepared

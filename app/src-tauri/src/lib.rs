@@ -643,6 +643,8 @@ pub fn run() {
             arrangement_cmds::arrangement_seek,
             mixer_cmds::mixer_view,
             mixer_cmds::mixer_edit,
+            mixer_cmds::mixer_fader_live,
+            mixer_cmds::mixer_fader_release,
             mixer_cmds::mixer_insert_detail,
             menu::edit_history_enabled,
             commands::audio_outputs,

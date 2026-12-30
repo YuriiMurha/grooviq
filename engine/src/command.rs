@@ -125,6 +125,8 @@ pub enum Command {
         index: u32,
         value: f32,
     },
+    /// Retargets the two linear fader gains of an existing routed track over 5 ms.
+    SetTrackGain(crate::mixer::TrackGain),
     /// Sets a channel's mix: `volume` clamped to 0..=2, `pan` to -1..=1. The gains ramp over
     /// 5 ms.
     SetChannelMix {
@@ -209,6 +211,9 @@ impl Command {
                     index,
                     value: value.clamp(min, max),
                 })
+            }
+            Self::SetTrackGain(gain) => {
+                (gain.left.is_finite() && gain.right.is_finite()).then_some(self)
             }
             Self::SetChannelMix { channel, mix } => Some(Self::SetChannelMix {
                 channel,
@@ -486,6 +491,7 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
         let cmd = match cmd {
             Command::TestTone { .. }
             | Command::SetSynthParam { .. }
+            | Command::SetTrackGain(_)
             | Command::SetChannelMix { .. }
             | Command::SetSamplerTrim { .. }
             | Command::SetSamplerParam { .. }

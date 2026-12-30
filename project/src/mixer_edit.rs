@@ -23,6 +23,35 @@ pub enum CreatedId {
     Send(u32),
 }
 
+/// One strip field. An absent value ends its live preview without an edit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FaderMove {
+    Level(Option<Level>),
+    Pan(Option<f32>),
+}
+
+/// Temporary engine pressure leaves the edit and the preview untouched.
+/// The caller may retry after giving back the session lock.
+#[derive(Debug)]
+pub enum FaderRelease {
+    Complete(MixerAck),
+    NotYet(grooviq_engine::ControlError, FaderRetry),
+}
+
+/// The first attempt owns the comparison point, even after repeated pressure.
+#[derive(Debug)]
+pub struct FaderRetry {
+    pub(crate) generation: u64,
+    pub(crate) id: u32,
+    pub(crate) movement: FaderMove,
+    pub(crate) stored: FaderMove,
+}
+
+pub(crate) fn valid_fader(level: Level, pan: f32) -> bool {
+    let (min, max) = crate::mixer::LEVEL_DB;
+    !matches!(level, Level::Db(db) if !(db > min && db <= max)) && (-1.0..=1.0).contains(&pan)
+}
+
 #[derive(Clone, Debug)]
 pub enum MixerEdit {
     CreateTrack {
@@ -344,10 +373,7 @@ pub fn apply(
                 pan,
             } => {
                 let at = track(m, track_id(reference)?)?;
-                let (min, max) = crate::mixer::LEVEL_DB;
-                if matches!(level, Level::Db(db) if !(db > min && db <= max))
-                    || !(-1.0..=1.0).contains(&pan)
-                {
+                if !valid_fader(level, pan) {
                     return Err("Invalid mixer level or pan".into());
                 }
                 m.tracks[at].level = level;

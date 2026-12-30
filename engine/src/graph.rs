@@ -186,6 +186,20 @@ impl Graph {
         }
     }
 
+    pub(crate) fn set_track_gain(&mut self, gain: crate::mixer::TrackGain) {
+        if let Some(mix) = &mut self.mix {
+            mix.kernel.set_track_gain(gain);
+        }
+        // Both sides of an audible transition must follow the same gesture.
+        if let Some(outgoing) = self
+            .mix_transition
+            .as_mut()
+            .and_then(|fade| fade.outgoing.as_mut())
+        {
+            outgoing.kernel.set_track_gain(gain);
+        }
+    }
+
     pub(crate) fn worker_holds_mix(&self) -> bool {
         self.mix.as_ref().is_some_and(|mix| !mix.kernel.available())
     }
