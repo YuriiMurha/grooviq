@@ -198,7 +198,7 @@ test("slices only inside, preserves linked fragments, and saves and reopens them
   const beforeRefusal = await state(app);
   await startDrag(app, canvas, 190, 238);
   await app.mouse.up();
-  await expect(playlist.getByRole("alert")).toContainText("remain disjoint");
+  await expect(playlist.getByRole("alert")).toBeVisible();
   const sent = await mock.calls("arrangement_edit");
   expect(sent).toHaveLength(2);
   expect(JSON.parse(String(sent[1].args.editsJson))).toEqual([

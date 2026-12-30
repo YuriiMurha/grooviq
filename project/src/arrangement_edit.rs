@@ -775,10 +775,10 @@ fn apply_ops(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                     }
                 }
                 if priority > p.next_id {
-                    return Err(format!(
-                        "Clip {c}: automation priority {priority} exceeds the next available id {}",
-                        p.next_id
-                    ));
+                    return Err(
+                        "This automation layer is unavailable. Refresh the Playlist and try again."
+                            .into(),
+                    );
                 }
                 // Priorities occupy the same id space as entities and must survive Open verbatim.
                 let priority = if priority == p.next_id {
