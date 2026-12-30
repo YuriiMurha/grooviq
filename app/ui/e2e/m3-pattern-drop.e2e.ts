@@ -20,6 +20,23 @@ async function openPlaylist(page: Page) {
   return { canvas, point: { x: box.x + 70, y: box.y + 40 } };
 }
 
+test("a click through the empty hint places the selected pattern once at narrow width", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 450, height: 720 });
+  await expect(sourceFor(app)).toBeEnabled();
+  await app.keyboard.press("F5");
+  const canvas = canvasFor(app);
+  await expect(canvas).toHaveAttribute("aria-disabled", "false");
+  const hint = app.locator(".playlist-empty");
+  await expect(hint).toBeInViewport();
+  const box = await hint.boundingBox();
+  expect(box!.y).toBeGreaterThanOrEqual((await canvas.boundingBox())!.y);
+  await app.mouse.click(box!.x + 30, box!.y + 8);
+  await expect(app.getByRole("region", { name: "Playlist", exact: true }).getByRole("status")).toHaveText("1 clips");
+  const edits = await mock.calls("arrangement_edit");
+  expect(edits).toHaveLength(1);
+  expect(JSON.parse(String(edits[0].args.editsJson)).at(-1).content).toMatchObject({ type: "pattern", pattern: 0 });
+});
+
 // At 192 px per bar, x=70 snaps back to x=48. The 17-step pattern spans two bars, ending at x=432.
 const samplePoints = [43, 55, 424, 440].map(x => ({ x, y: 55 }));
 const paint = (canvas: Locator) => pixelsAt(canvas.page(), canvas, samplePoints);

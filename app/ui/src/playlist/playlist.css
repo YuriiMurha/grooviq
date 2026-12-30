@@ -46,7 +46,7 @@
 .playlist-selection .list-picker { min-height: 28px; max-width: 320px; flex: 1; }
 .playlist-error { margin: 0; padding: 6px 8px; color: var(--text); background: var(--panel); overflow-wrap: anywhere; }
 .playlist-readonly { margin: 0; padding: 4px 8px; color: var(--muted); font-size: 11px; }
-.playlist-empty { position: absolute; pointer-events: none; top: 24px; left: calc(var(--track-name-width) + 16px); right: 12px; margin: 0; color: var(--muted); }
+.playlist-empty { position: absolute; pointer-events: none; top: 18px; left: calc(var(--track-name-width) + 16px); right: 12px; margin: 0; line-height: 16px; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 @media (max-width: 960px) {
   .playlist-tools { gap: 4px; }
   .playlist-snap { display: none; }
