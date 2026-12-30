@@ -427,3 +427,22 @@ fn pulse_steadiness_and_equal_half_energy_have_inclusive_limits() {
     assert_eq!(half.pulse_bpm, Some(360.));
     assert!(!half.accented_threes);
 }
+
+#[test]
+fn cancellation_interrupts_onset_and_pitch_scans() {
+    use std::cell::Cell;
+    // One second spans 16 onset checkpoints, followed by 10 pitch windows.
+    let pcm = vec![0.1; 48000];
+    for cancel_at in [2, 18] {
+        let calls = Cell::new(0);
+        let result = grooviq_offline::analyse_cancellable(&pcm, &pcm, 48000, || {
+            calls.set(calls.get() + 1);
+            calls.get() == cancel_at
+        });
+        assert!(matches!(
+            result,
+            Err(grooviq_offline::AnalysisError::Cancelled)
+        ));
+        assert_eq!(calls.get(), cancel_at);
+    }
+}

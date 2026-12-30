@@ -1,0 +1,456 @@
+{
+  "name": "Loop 120bpm.wav",
+  "level": 0.5,
+  "wav": [
+    82,
+    73,
+    70,
+    70,
+    68,
+    0,
+    0,
+    0,
+    87,
+    65,
+    86,
+    69,
+    102,
+    109,
+    116,
+    32,
+    16,
+    0,
+    0,
+    0,
+    1,
+    0,
+    1,
+    0,
+    128,
+    187,
+    0,
+    0,
+    0,
+    119,
+    1,
+    0,
+    2,
+    0,
+    16,
+    0,
+    100,
+    97,
+    116,
+    97,
+    32,
+    0,
+    0,
+    0,
+    128,
+    62,
+    128,
+    193,
+    64,
+    31,
+    192,
+    224,
+    128,
+    62,
+    128,
+    193,
+    64,
+    31,
+    192,
+    224,
+    128,
+    62,
+    128,
+    193,
+    64,
+    31,
+    192,
+    224,
+    128,
+    62,
+    128,
+    193,
+    64,
+    31,
+    192,
+    224
+  ],
+  "expected": {
+    "stale": "refused",
+    "stampChanged": true,
+    "revisionPreserved": true,
+    "level": 0.5
+  },
+  "write": {
+    "channel": 1,
+    "mode": "notes",
+    "replacedNotes": 0,
+    "addedNotes": 2,
+    "newChannels": 0,
+    "existingChannels": 0,
+    "confirmation": null,
+    "notes": [
+      {
+        "channel": 1,
+        "key": 60,
+        "tick": 0,
+        "length": 560,
+        "velocity": 0.8,
+        "slide": false
+      },
+      {
+        "channel": 1,
+        "key": 61,
+        "tick": 560,
+        "length": 560,
+        "velocity": 0.8,
+        "slide": false
+      }
+    ]
+  },
+  "editor": {
+    "channel": 1,
+    "cut": {
+      "action": {
+        "kind": "recut",
+        "starts": [
+          0,
+          12000
+        ]
+      },
+      "recipe": {
+        "end": 24000,
+        "fadeIn": 0,
+        "fadeOut": 0,
+        "key": null,
+        "level": 1.0,
+        "mode": {
+          "kind": "slices"
+        },
+        "slices": [
+          {
+            "key": 60,
+            "settings": {
+              "cents": 0,
+              "fadeOut": 0,
+              "gain": 1.0,
+              "muted": false,
+              "reverse": false,
+              "slice": "0"
+            },
+            "start": 0,
+            "trigger": 0
+          },
+          {
+            "key": 61,
+            "settings": {
+              "cents": 0,
+              "fadeOut": 0,
+              "gain": 1.0,
+              "muted": false,
+              "reverse": false,
+              "slice": "1"
+            },
+            "start": 12000,
+            "trigger": 12000
+          }
+        ],
+        "start": 0,
+        "tempo": null
+      }
+    },
+    "frames": 24000,
+    "peaks": {
+      "bins": 16,
+      "end": 24000,
+      "pairs": [
+        [
+          0.1220703125,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.1220703125,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.1220703125,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.1220703125,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.244140625
+        ],
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0
+        ]
+      ],
+      "start": 0
+    },
+    "settings": {
+      "action": {
+        "kind": "settings",
+        "values": [
+          {
+            "cents": 100,
+            "fadeOut": 120,
+            "gain": 0.5,
+            "muted": false,
+            "reverse": true,
+            "slice": "1"
+          }
+        ]
+      },
+      "recipe": {
+        "end": 24000,
+        "fadeIn": 0,
+        "fadeOut": 0,
+        "key": null,
+        "level": 1.0,
+        "mode": {
+          "kind": "slices"
+        },
+        "slices": [
+          {
+            "key": 60,
+            "settings": {
+              "cents": 0,
+              "fadeOut": 0,
+              "gain": 1.0,
+              "muted": false,
+              "reverse": false,
+              "slice": "0"
+            },
+            "start": 0,
+            "trigger": 0
+          },
+          {
+            "key": 61,
+            "settings": {
+              "cents": 100,
+              "fadeOut": 120,
+              "gain": 0.5,
+              "muted": false,
+              "reverse": true,
+              "slice": "1"
+            },
+            "start": 12000,
+            "trigger": 12000
+          }
+        ],
+        "start": 0,
+        "tempo": null
+      }
+    },
+    "trims": [
+      {
+        "action": {
+          "end": 21000,
+          "kind": "trim",
+          "start": 3000
+        },
+        "affectedNotes": 0,
+        "recipe": {
+          "end": 21000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 12000,
+              "trigger": 12000
+            }
+          ],
+          "start": 3000,
+          "tempo": null
+        },
+        "refusal": null,
+        "trim": {
+          "end": 0.875,
+          "start": 0.125
+        }
+      },
+      {
+        "action": {
+          "end": 12000,
+          "kind": "trim",
+          "start": 3000
+        },
+        "affectedNotes": 1,
+        "recipe": {
+          "end": 12000,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "key": null,
+          "level": 1.0,
+          "mode": {
+            "kind": "slices"
+          },
+          "slices": [
+            {
+              "key": 60,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "0"
+              },
+              "start": 0,
+              "trigger": 0
+            },
+            {
+              "key": 61,
+              "settings": {
+                "cents": 0,
+                "fadeOut": 0,
+                "gain": 1.0,
+                "muted": false,
+                "reverse": false,
+                "slice": "1"
+              },
+              "start": 12000,
+              "trigger": 12000
+            }
+          ],
+          "start": 3000,
+          "tempo": null
+        },
+        "refusal": "Confirm the changes first.",
+        "trim": {
+          "end": 0.5,
+          "start": 0.125
+        }
+      }
+    ],
+    "analysis": {
+      "beats": 4,
+      "bpm": 140.0,
+      "filename": "drums 120bpm C minor.wav",
+      "result": {
+        "kind": "analysed",
+        "suggestions": {
+          "hits": [
+            {
+              "frame": 1800,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 6000,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 7800,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 12000,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 13800,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 18000,
+              "strength": 0.037252903
+            },
+            {
+              "frame": 19800,
+              "strength": 0.037252903
+            }
+          ],
+          "key": {
+            "confidence": "high",
+            "origin": "filename",
+            "root": 0,
+            "scale": "minor"
+          },
+          "omitted": 0,
+          "shift": null,
+          "tempo": {
+            "bpm": 120.0,
+            "confidence": "high",
+            "origin": "filename"
+          }
+        }
+      },
+      "unit": 4
+    }
+  }
+}

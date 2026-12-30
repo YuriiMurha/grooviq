@@ -39,6 +39,7 @@ mod patterns_cmds;
 mod project_cmds;
 #[cfg(all(feature = "qa-driver", target_os = "macos"))]
 mod qa_driver;
+mod sampler_cmds;
 mod sampler_trim_cmds;
 mod settings;
 
@@ -552,6 +553,11 @@ pub fn run() {
                     lock(&audio.session).cancel_live_previews();
                 }
             }
+            if webview.label() == "main"
+                && let Some(sampler) = webview.try_state::<sampler_cmds::SamplerState>()
+            {
+                sampler.page_load(load.event());
+            }
         })
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
@@ -581,6 +587,11 @@ pub fn run() {
             app.manage(library_place_cmds::PlacementState::new(Arc::clone(
                 &audio.session,
             )));
+            app.manage(sampler_cmds::SamplerState::new(
+                audio.session.clone(),
+                audio.controller.clone(),
+                audio.output.clone(),
+            ));
             app.manage(audio);
             let private = app
                 .path()
@@ -624,6 +635,7 @@ pub fn run() {
             library_place_cmds::library_clear_placement,
             library_place_cmds::library_commit_placement,
             library_place_cmds::library_prepare_placement,
+            sampler_cmds::sampler_command,
             sampler_trim_cmds::sampler_trim_view,
             sampler_trim_cmds::sampler_trim_reset,
             sampler_trim_cmds::sampler_trim_undo,
@@ -703,6 +715,15 @@ pub fn run() {
         } => {
             if hold_close(app).unwrap_or(true) {
                 api.prevent_close();
+            }
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Destroyed,
+            ..
+        } if label == "main" => {
+            if let Some(sampler) = app.try_state::<sampler_cmds::SamplerState>() {
+                sampler.close();
             }
         }
         RunEvent::ExitRequested { api, .. } => {

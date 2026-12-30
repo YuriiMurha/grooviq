@@ -375,14 +375,24 @@ pub fn suggest(
     song_bpm: f32,
     meter: TimeSignature,
 ) -> Result<Suggestions, AnalysisError> {
+    suggest_cancellable(source, song_bpm, meter, || false)
+}
+
+pub fn suggest_cancellable(
+    source: SourceView<'_>,
+    song_bpm: f32,
+    meter: TimeSignature,
+    cancelled: impl Fn() -> bool,
+) -> Result<Suggestions, AnalysisError> {
     if !valid_bpm(song_bpm) {
         return Err(AnalysisError::Tempo);
     }
     if !(1..=16).contains(&meter.beats) || !matches!(meter.unit, 2 | 4 | 8 | 16) {
         return Err(AnalysisError::Meter);
     }
-    let evidence = grooviq_offline::analyse(source.left, source.right, source.rate)
-        .map_err(AnalysisError::Audio)?;
+    let evidence =
+        grooviq_offline::analyse_cancellable(source.left, source.right, source.rate, cancelled)
+            .map_err(AnalysisError::Audio)?;
     let file = source
         .filename
         .rsplit(['/', '\\'])
