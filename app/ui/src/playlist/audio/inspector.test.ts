@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AudioContent } from "../../api/arrangement";
-import { advanceSliderStamp, audioInspectorEdit, audioInspectorInfo, formatFade, sliderDraftAt, type SliderDraft } from "./inspector";
+import { audioInspectorEdit, audioInspectorInfo, formatFade } from "./inspector";
 
 const content: AudioContent = {
   type: "audio", asset: 4, sourceStart: 22050, sourceEnd: 66150,
@@ -10,24 +10,6 @@ const clip = { id: 5, startTick: 960, content };
 const asset = { sourceRate: 44100, sourceFrames: 88200, originalTempo: 99.5, originalKey: { root: 1, scale: "minor" } };
 
 describe("audio inspector edits", () => {
-  it("carries a later adjustment only over its own accepted revision", () => {
-    const sent = { generation: 1, revision: 3 };
-    const accepted = { ...sent, revision: 4 };
-    expect(advanceSliderStamp(sent, sent, accepted)).toEqual(accepted);
-    expect(advanceSliderStamp(sent, sent, { ...accepted, generation: 2 })).toBe(sent);
-    expect(advanceSliderStamp(sent, accepted, { ...accepted, revision: 5 })).toBe(sent);
-    expect(advanceSliderStamp(accepted, accepted, sent)).toBe(accepted);
-  });
-
-  it("only carries a draft forward for the same slider and arrangement revision", () => {
-    const stamp = { generation: 1, revision: 3 };
-    const draft: SliderDraft = { field: "fadeIn", value: 10, stamp };
-    expect(sliderDraftAt(draft, "fadeIn", stamp)).toBe(draft);
-    expect(sliderDraftAt(draft, "fadeOut", stamp)).toBeNull();
-    expect(sliderDraftAt(draft, "fadeIn", { ...stamp, revision: 4 })).toBeNull();
-    expect(sliderDraftAt(draft, "fadeIn", { ...stamp, generation: 2 })).toBeNull();
-  });
-
   it.each([[1.25, 1.25], [-1, 0], [3, 2]])("maps gain %s to %s, preserving the clip and source bounds", (input, gain) => {
     expect(audioInspectorEdit(clip, { field: "gain", value: input })).toEqual({
       kind: "resize", clip: 5, startTick: 960, content: { ...content, gain },

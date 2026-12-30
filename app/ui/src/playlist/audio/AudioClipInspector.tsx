@@ -8,7 +8,7 @@ import type { ArrangementStamp } from "../../api/arrangement";
 import { registerGestureCancellation } from "../../project/pending";
 import { isProjectReplacing, isProjectReplacementPending } from "../../project/replacement";
 import { modalIsOpen } from "../../project/shortcuts";
-import { advanceSliderStamp, audioInspectorEdit, audioInspectorInfo, clipFrames, formatFade, MAX_GAIN, sameInspectorStamp, sliderDraftAt,
+import { audioInspectorEdit, audioInspectorInfo, clipFrames, formatFade, MAX_GAIN,
   type InspectorAsset, type InspectorClip, type InspectorResize, type SliderDraft, type SliderField } from "./inspector";
 
 type Props = {
@@ -61,24 +61,12 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
   }, [cancel]);
 
   const origin = (): ArrangementStamp => ({ generation: stamp.generation, revision: stamp.revision });
-  const available = (from: ArrangementStamp) => !modalIsOpen() && !isProjectReplacementPending()
-    && sameInspectorStamp(from, stamp) && (canFollow(from) || (!disabled && !isProjectReplacing()));
+  const current = (from: ArrangementStamp) => from === stamp || canFollow(from);
   const sliderDisabled = disabled && !canFollow(stamp);
+  const available = (from: ArrangementStamp) => !modalIsOpen() && !isProjectReplacementPending()
+    && current(from) && (canFollow(stamp) || (!disabled && !isProjectReplacing()));
 
-  const send = async (edit: SliderDraft) => {
-    const result = await onAdjust(edit.stamp, { field: edit.field, value: edit.value });
-    if (result.status !== "applied" || result.afterRefusal) return;
-    const held = drag.current;
-    if (held) held.stamp = advanceSliderStamp(held.stamp, edit.stamp, result.reply);
-    const pending = draft.current;
-    if (pending) {
-      const next = advanceSliderStamp(pending.stamp, edit.stamp, result.reply);
-      if (next !== pending.stamp) {
-        draft.current = { ...pending, stamp: next };
-        setPreview(draft.current);
-      }
-    }
-  };
+  const send = (edit: SliderDraft) => onAdjust(edit.stamp, { field: edit.field, value: edit.value });
   const controls = {
     gain: useSubmittedValue<SliderDraft>({ field: "gain", value: clip.content.gain, stamp }, send),
     fadeIn: useSubmittedValue<SliderDraft>({ field: "fadeIn", value: clip.content.fadeIn, stamp }, send),
@@ -111,7 +99,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
         drag.current = null;
       }
     }, options);
-    drag.current = { stamp: origin(), id, field, keyed: false, listeners };
+    drag.current = { stamp, id, field, keyed: false, listeners };
   };
 
   const info = audioInspectorInfo(clip.content, asset, bpm, beats, unit);
@@ -119,7 +107,8 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
     <div className="playlist-audio-controls">
       {sliders.map(([field, label]) => {
         const gain = field === "gain";
-        const value = (!sliderDisabled ? sliderDraftAt(preview, field, stamp)?.value : undefined) ?? controls[field][0].value;
+        const shown = preview?.field === field ? preview : controls[field][0];
+        const value = !sliderDisabled && current(shown.stamp) ? shown.value : clip.content[field];
         const display = gain ? String(Number(value.toFixed(2))) : formatFade(value, asset.sourceRate);
         return <label key={field}>
           <span>{label}</span><span className="playlist-audio-value" aria-hidden="true">{display}</span>
@@ -127,7 +116,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
             step={gain ? 0.01 : 1} value={value}
             onInput={event => {
               const held = drag.current;
-              const from = held?.stamp ?? sliderDraftAt(draft.current, field, stamp)?.stamp ?? origin();
+              const from = held?.stamp ?? (draft.current?.field === field ? draft.current.stamp : stamp);
               if (held?.listeners.signal.aborted || !available(from)) { cancel(); return; }
               const next: SliderDraft = { field, value: event.currentTarget.valueAsNumber, stamp: from };
               const press = key.current;
@@ -135,7 +124,7 @@ export function AudioClipInspector({ clip, asset, stamp, disabled, bpm, beats, u
                 keys.input(press.name, press.repeat, next.value, () => ({
                   alive: () => draft.current?.field === field,
                   input: value => {
-                    draft.current = { field, stamp: draft.current?.field === field ? draft.current.stamp : from, value };
+                    draft.current = { field, stamp: from, value };
                     setPreview(draft.current);
                     return true;
                   },
