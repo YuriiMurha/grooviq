@@ -1,13 +1,7 @@
+import { useFindBindings } from "../find/bindings";
+import { projectItems } from "../find/commands";
 import { Menu, type MenuEntry } from "../kit/Menu";
 import { shortcutLabel, type MenuAction } from "./shortcuts";
-
-const ITEMS: MenuEntry<MenuAction>[] = [
-  { action: "new", icon: "file-plus", label: "New", hint: "Starts an empty project. It asks first if this one has unsaved changes." },
-  { action: "open", icon: "folder-open", label: "Open…", hint: "Opens a project file. It asks first if this one has unsaved changes." },
-  { action: "save", icon: "save", label: "Save", hint: "Saves the project to its file. A new project asks where." },
-  { action: "saveAs", icon: "save-all", label: "Save as…", hint: "Saves the project to a new file." },
-  { action: "export", icon: "upload", label: "Export WAV…", hint: "Writes the current pattern or whole song to a WAV file." },
-];
 
 interface Props {
   name: string;
@@ -18,15 +12,18 @@ interface Props {
 }
 
 export function ProjectMenu({ name, platform, onAction, onSettings, onError }: Props) {
-  const items: MenuEntry<MenuAction | "settings">[] = [
-    ...ITEMS.map(item => ({ ...item, shortcut: shortcutLabel(item.action, platform) })),
-    { action: "settings", icon: "settings", label: "Settings", hint: "Choose an output, theme and MIDI devices." },
-  ];
+  const items: MenuEntry<MenuAction | "settings">[] = projectItems.map(item => ({
+    ...item, shortcut: item.action === "settings" ? undefined : shortcutLabel(item.action, platform),
+  }));
+  const choose = (action: MenuAction | "settings") => action === "settings" ? onSettings() : onAction(action);
+  useFindBindings(Object.fromEntries(items.map(({ action }) => [action, {
+    run: () => choose(action), anchor: () => document.querySelector<HTMLElement>(".project-name"),
+  }])));
   return (
     <div className="project-anchor">
       <Menu label="Project" triggerClass="project-name" title={name}
         hint="Open the project menu to create, open, save, export or change settings." items={items}
-        onAction={action => action === "settings" ? onSettings() : onAction(action)} onError={onError}>
+        onAction={choose} onError={onError}>
         <svg className="project-mark" viewBox="0 0 1024 1024" fill="none" strokeWidth="120" aria-hidden="true">
           <path d="M741.8 319.2A300 300 0 1 0 812 512" stroke="currentColor" />
           <path d="M872 572H532" stroke="var(--accent)" />

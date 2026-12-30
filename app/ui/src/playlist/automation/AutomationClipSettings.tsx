@@ -102,7 +102,8 @@ export function AutomationClipSettings({ clip, points, stamp, disabled, onEdit }
       onEdit({ kind: "setAutomationClip", clip: clip.id, target: choice.target, priority: next }, still);
     } finally { submitting.current = false; }
   };
-  return <form className="automation-actions automation-settings" aria-label="Automation clip settings" onSubmit={apply} onKeyDown={event => {
+  return <form className="automation-actions automation-settings" aria-label="Automation clip settings"
+    data-find-blocked={draft && changed ? "Apply or cancel the automation settings first." : undefined} onSubmit={apply} onKeyDown={event => {
     if (event.key === "Escape" && draft) {
       event.stopPropagation();
       setDraft(null);

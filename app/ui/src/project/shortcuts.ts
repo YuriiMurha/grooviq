@@ -1,3 +1,5 @@
+import { modActions, modKeys, recordKey, type ModAction } from "../find/commands";
+
 export type Action = "playStop" | "record" | "undo" | "redo" | "new" | "open" | "save" | "saveAs" | "export";
 /** The project actions: the menu's items and what `perform` takes. */
 export type MenuAction = Exclude<Action, "playStop" | "record" | "undo" | "redo">;
@@ -57,7 +59,12 @@ export function printedShortcutLetter(event: Pick<ShortcutEvent, "key" | "code">
   return /^Key([A-Z])$/.exec(event.code ?? "")?.[1]?.toLowerCase() ?? "";
 }
 
-const MOD_KEYS: Record<string, Action> = { n: "new", o: "open", s: "save", r: "export" };
+export function modShortcut(event: ShortcutEvent, platform: string): ModAction | null {
+  if (event.altKey || !(isMac(platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return null;
+  const letter = printedShortcutLetter(event).toUpperCase();
+  if (letter === "Y" && !event.shiftKey && !isMac(platform)) return "redo";
+  return modActions.get((event.shiftKey ? "Shift+" : "") + letter) ?? null;
+}
 
 /** The action a key press asks for, or `null`. Mod is Cmd on macOS and Ctrl elsewhere; the
  * other of the two never counts as Mod. Space (alone, not held down) is play/stop unless the
@@ -66,34 +73,22 @@ const MOD_KEYS: Record<string, Action> = { n: "new", o: "open", s: "save", r: "e
  * in a text field, which undoes its own typing. */
 export function shortcutFor(event: ShortcutEvent, platform: string, typingKeyboard = false): Action | null {
   if (event.altKey) return null;
-  const mac = isMac(platform);
-  const mod = mac ? event.metaKey : event.ctrlKey;
-  const wrongMod = mac ? event.ctrlKey : event.metaKey;
-  if (wrongMod) return null;
-  const key = event.key.toLowerCase();
-
-  if (mod) {
-    const modKey = printedShortcutLetter(event);
-    const redoY = !mac && modKey === "y" && !event.shiftKey;
-    if (modKey === "z" || redoY) {
-      if (isTypingTarget(event.target, "project")) return null;
-      return event.shiftKey || redoY ? "redo" : "undo";
-    }
-    if (modKey === "s" && event.shiftKey) return "saveAs";
-    if (event.shiftKey) return null;
-    return MOD_KEYS[modKey] ?? null;
+  if (event.metaKey || event.ctrlKey) {
+    const action = modShortcut(event, platform);
+    if ((action === "undo" || action === "redo") && isTypingTarget(event.target, "project")) return null;
+    return action === "find" ? null : action;
   }
   if (event.shiftKey || event.repeat || isTypingTarget(event.target)) return null;
-  if (key === " ") return "playStop";
-  if (key === "r" && !typingKeyboard) return "record";
+  if (event.key === " ") return "playStop";
+  if (event.key.toLowerCase() === recordKey.toLowerCase() && !typingKeyboard) return "record";
   return null;
 }
 
 /** How a shortcut is written in the menu: "⌘N" on macOS, "Ctrl+N" elsewhere. */
-export function shortcutLabel(action: MenuAction, platform: string): string {
-  const letter = { new: "N", open: "O", save: "S", saveAs: "S", export: "R" }[action];
-  const shift = action === "saveAs";
-  return isMac(platform) ? `${shift ? "⇧" : ""}⌘${letter}` : `Ctrl+${shift ? "Shift+" : ""}${letter}`;
+export function shortcutLabel(action: ModAction, platform: string): string {
+  const key = modKeys[action];
+  if (!isMac(platform)) return `Ctrl+${key}`;
+  return key.startsWith("Shift+") ? `⇧⌘${key.slice(6)}` : `⌘${key}`;
 }
 
 /** A modal dialog is open: shortcuts, the typing keyboard and dropped files stand aside. */

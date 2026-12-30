@@ -1,3 +1,6 @@
+import { recordKey } from "./find/commands";
+import { useFindBindings, type FindBinding } from "./find/bindings";
+import { flushSync } from "react-dom";
 import { isSoundUndo } from "./browser/placementUndo";
 import { useSoundPlacement } from "./browser/useSoundPlacement";
 import { arrangementHistory, stepHistoryHead } from "./api/arrangement";
@@ -14,7 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listenEvent } from "./api/ipc";
 import { installMenuHistory } from "./project/menuHistory";
 import { isProjectReplacing, isProjectReplacementPending } from "./project/replacement";
-import { finishAdjustments, settleProjectEdits } from "./project/pending";
+import { finishAdjustments, hasPendingInput, settleProjectEdits } from "./project/pending";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -76,6 +79,8 @@ const TOAST_MS = 6000;
 /** When no output is known yet, for the latency shift of the position. */
 const FALLBACK_RATE = 48000;
 
+const at = (selector: string) => () => document.querySelector<HTMLElement>(selector);
+
 export function App() {
   if (import.meta.env.MODE === "e2e") (window as Window & { __grooviqAppRender?: () => void }).__grooviqAppRender?.();
   const [outputs, setOutputs] = useState<Output[]>([]);
@@ -132,7 +137,7 @@ export function App() {
 
   const toast = useCallback((message: string, warn: boolean) => {
     const id = nextToast.current++;
-    setToasts((all) => [...all, { id, message, warn }]);
+    setToasts((all) => [...all.filter(t => t.message !== message), { id, message, warn }]);
     setTimeout(() => setToasts((all) => all.filter((t) => t.id !== id)), TOAST_MS);
   }, []);
 
@@ -479,9 +484,10 @@ export function App() {
     void testSignal.stop(toneFailed);
     setOpen(false);
   }, [testSignal, toneFailed]);
+  const settings = () => { refresh(); setOpen(true); };
   const toggleOpen = () => {
     if (open) close();
-    else { refresh(); setOpen(true); }
+    else settings();
   };
   // A failed change shows why and puts the saved settings back.
   const fail = (e: unknown) => {
@@ -500,6 +506,48 @@ export function App() {
   const sampleRate = current?.sampleRate ?? FALLBACK_RATE;
   const rackError = useCallback((message: string) => toast(message, true), [toast]);
 
+  const control = (selector: string): FindBinding => ({
+    anchor: at(selector),
+    run: () => {
+      const field = at(selector)();
+      if (field instanceof HTMLButtonElement) field.click();
+      else field?.focus();
+    },
+  });
+  const option = (selector: string): FindBinding => ({
+    anchor: () => at(selector)() ?? at(".toolbar-audio .chip")(), reveal: settings,
+    run: () => {
+      flushSync(settings);
+      const target = at(selector)();
+      target?.scrollIntoView({ block: "nearest" });
+      target?.focus({ preventScroll: true });
+    },
+  });
+  const undo = at(".undo-button");
+  useFindBindings({
+    play: { anchor: at(".transport-btn.play"), run: play },
+    stop: { anchor: at('.transport-btn[aria-label="Stop"]'), run: stop },
+    record: { anchor: at(".transport-btn.record"), shortcut: keyboard ? undefined : recordKey,
+      get label() { return (recordPresses.get() ?? recording) ? "Stop recording" : "Record"; },
+      run: () => toggleRecord(recordPresses.get() ?? recording) },
+    undo: { anchor: undo, run: () => undo()?.click(),
+      get label() { return undo()?.getAttribute("aria-label") ?? "Undo"; },
+      get disabled() {
+        if (hasPendingInput()) return "Wait for the last change to save.";
+        if (undo()?.getAttribute("aria-disabled") === "false") return undefined;
+        const state = undoLine.snapshot();
+        if (state === "adjusting" || state === "reading") return "Wait for the last change to save.";
+        return recording ? "Recording…" : "Nothing to undo.";
+      } },
+    redo: { anchor: undo, run: () => stepHistory(true), disabled: view?.projectCanRedo ? undefined : "Nothing to redo." },
+    tempo: control(".bpm-field"), beats: control(".signature-choice:first-of-type button"),
+    unit: control(".signature-choice:last-of-type button"), length: control(".pattern-length input"), swing: control(".swing input"),
+    output: { anchor: at(".toolbar-audio .chip"), run: settings },
+    tone: { ...option(".popover .tone"), label: tone ? "Stop test tone" : "Test tone",
+      run: () => { flushSync(settings); void testSignal.toggle(toneFailed); } },
+    appearance: option(".theme-options input:checked"), midi: option(".popover .midi"), log: option(".popover .log"),
+  });
+
   return (
     <ProjectContext.Provider value={session.context}>
       <AutomationCreation model={playlist} rulerPosition={rulerLive.position}>
@@ -507,7 +555,7 @@ export function App() {
         <header className="toolbar">
           {view && (
             <div className="toolbar-project">
-              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={() => { refresh(); setOpen(true); }} onError={rackError} />
+              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={settings} onError={rackError} />
               <SaveState
                 dirty={view.dirty}
                 untitled={view.path === null}
