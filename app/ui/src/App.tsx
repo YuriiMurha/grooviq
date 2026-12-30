@@ -181,7 +181,7 @@ export function App() {
     }
   }, [releaseHeld]);
   const flows = useProjectFlows({
-    view,
+    view, playlist,
     adopt: session.adopt,
     enqueue: session.enqueue,
     toast,
