@@ -195,6 +195,10 @@ check roll-timing-test: test-quiet-host
 test-quiet-host: ## Test quiet-host admission and snapshots with fake host inputs
 	python3 -B scripts/test_quiet_host.py
 
+.PHONY: bench-warp
+bench-warp: ## Prepare eight stereo bars in each Warp mode on a quiet host
+	$(call LOCAL_BENCH,target/$@.quiet-host.jsonl) $(CARGO) bench --locked -p grooviq-offline --bench warp
+
 bench-song: ## Five warmed production exports of the M3 golden song (local host snapshot in target/)
 	$(call LOCAL_BENCH,target/$@.quiet-host.jsonl) $(CARGO) bench -p grooviq-golden --bench song_export
 

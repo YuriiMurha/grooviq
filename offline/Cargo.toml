@@ -7,8 +7,14 @@ rust-version.workspace = true
 repository.workspace = true
 description = "Offline sample analysis for Grooviq"
 
-[dev-dependencies]
+[dependencies]
 libm = "0.2"
+timestretch = { path = "vendor/timestretch" }
+
+[dev-dependencies]
 rustfft = { path = "vendor/timestretch/rustfft" }
 sha2 = "0.10"
-timestretch = { path = "vendor/timestretch" }
+
+[[bench]]
+name = "warp"
+harness = false

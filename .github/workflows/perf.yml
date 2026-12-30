@@ -215,7 +215,11 @@ jobs:
             cat perf/kernels.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Eight-bar stereo preparation
+        if: runner.os == 'Windows'
+        run: cargo bench --locked --offline -p grooviq-offline --bench warp -- --guard-windows | tee perf/warp.txt
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: perf-${{ matrix.os }}
           path: perf/
