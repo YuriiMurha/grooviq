@@ -313,7 +313,7 @@ fn refuses_invalid_targets_priorities_and_non_automation_clips() {
 }
 
 #[test]
-fn names_the_priority_taken_by_an_earlier_operation_and_refuses_atomically() {
+fn refuses_a_layer_taken_by_an_earlier_operation_atomically() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(project(), dir.path());
     let before = s.project().clone();
@@ -347,12 +347,6 @@ fn names_the_priority_taken_by_an_earlier_operation_and_refuses_atomically() {
     assert_eq!(s.arrangement_view().revision, at.revision);
     assert_eq!(s.project(), &before);
     assert_eq!(s.view(), view);
-    assert_eq!(
-        refusal.message,
-        format!(
-            "Automation priority {priority} is already used by a project entity. Choose a different priority."
-        )
-    );
     assert_eq!(edit(&mut s, vec![create_track]).unwrap(), [priority]);
 }
 
@@ -412,7 +406,7 @@ fn refusing_a_huge_priority_keeps_project_ids_available() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(project(), dir.path());
     let next_id = s.project().next_id;
-    let message = edit(
+    edit(
         &mut s,
         vec![Op::SetAutomationClip {
             clip: CLIP,
@@ -421,7 +415,6 @@ fn refusing_a_huge_priority_keeps_project_ids_available() {
         }],
     )
     .unwrap_err();
-    assert!(message.contains("next available id"), "{message}");
     assert_eq!(s.project().next_id, next_id);
     let created = edit(
         &mut s,

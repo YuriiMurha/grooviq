@@ -506,9 +506,9 @@ impl Project {
                     return bad();
                 }
                 if ids.contains(priority) {
-                    return Err(format!(
-                        "Automation priority {priority} is already used by a project entity. Choose a different priority."
-                    ));
+                    return Err(
+                        "This automation layer conflicts with another item in the project.".into(),
+                    );
                 }
                 if let Some(id) = points.source_id {
                     if id == u32::MAX {

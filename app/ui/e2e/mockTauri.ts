@@ -2365,7 +2365,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
                 throw `Clip ${source.id} shares its automation source with clip ${sibling.id} (${sibling.name}) on a different target; make it unique first.`;
               }
             }
-            if (priority > next) throw `Clip ${source.id}: automation priority ${priority} exceeds the next available id ${next}`;
+            if (priority > next) throw "This automation layer is unavailable. Refresh the Playlist and try again.";
             content.target = target;
             content.priority = priority === next ? allocate() : priority;
             issued.add(content.priority);
@@ -2414,7 +2414,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
           throw "Invalid arrangement: bounds, identity, reference or native parameter range.";
         }
         if (entityIds.has(content.priority)) {
-          throw `Automation priority ${content.priority} is already used by a project entity. Choose a different priority.`;
+          throw "This automation layer conflicts with another item in the project.";
         }
         if (startTick + content.lengthTicks >= 2 ** 64) throw "automation end overflow";
         const fragments = layers.get(content.priority) ?? [];
