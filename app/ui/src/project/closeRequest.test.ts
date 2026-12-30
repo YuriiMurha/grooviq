@@ -90,6 +90,22 @@ it("asks about a changed project without settling edits or reading patterns", ()
   expect(settlePattern).not.toHaveBeenCalled();
 });
 
+it("keeps a close request when recovery Save starts during the check", async () => {
+  vi.useFakeTimers();
+  const ask = vi.fn();
+  const leave = vi.fn(async () => {});
+  vi.mocked(settlePattern, { partial: true, deep: true }).mockResolvedValueOnce({
+    status: "applied", state: { view: { dirty: false } },
+  });
+  const guard = recoveryClose(Promise.resolve(true), ask, leave, vi.fn());
+  guard.request();
+  await guard.save(async () => true);
+  await vi.runAllTimersAsync();
+  expect(leave).toHaveBeenCalledOnce();
+  expect(ask).not.toHaveBeenCalled();
+  guard.stop();
+});
+
 it("recovery waits two seconds for edits and a later close cannot answer the question", async () => {
   vi.useFakeTimers();
   let resolve!: (ok: boolean) => void;
