@@ -203,6 +203,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:1:1",
         "effect": {
           "kind": "arrangement"
         },
@@ -239,6 +240,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:0:1",
         "effect": {
           "kind": "arrangement"
         },
@@ -628,6 +630,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:1:4",
         "effect": {
           "kind": "arrangement"
         },
@@ -811,6 +814,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:0:4",
         "effect": {
           "kind": "arrangement"
         },
@@ -1589,6 +1593,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:1:6",
         "effect": {
           "kind": "arrangement"
         },
@@ -1691,6 +1696,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:0:6",
         "effect": {
           "kind": "arrangement"
         },
@@ -1810,6 +1816,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:1:7",
         "effect": {
           "kind": "arrangement"
         },
@@ -1929,6 +1936,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:1:8",
         "effect": {
           "kind": "arrangement"
         },
@@ -2104,6 +2112,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:1:9",
         "effect": {
           "kind": "arrangement"
         },
@@ -2172,6 +2181,7 @@
     },
     {
       "ok": {
+        "appliedToken": "0:0:9",
         "effect": {
           "kind": "arrangement"
         },
@@ -2650,6 +2660,7 @@
     },
     {
       "ok": {
+        "appliedToken": "2:1:10",
         "effect": {
           "kind": "arrangement"
         },
@@ -2852,6 +2863,7 @@
     },
     {
       "ok": {
+        "appliedToken": "2:0:10",
         "effect": {
           "kind": "arrangement"
         },
@@ -3747,6 +3759,7 @@
     },
     {
       "ok": {
+        "appliedToken": "3:1:13",
         "effect": {
           "kind": "arrangement"
         },
@@ -3857,6 +3870,7 @@
     },
     {
       "ok": {
+        "appliedToken": "3:0:13",
         "effect": {
           "kind": "arrangement"
         },
@@ -4592,6 +4606,7 @@
     },
     {
       "ok": {
+        "appliedToken": "6:1:18",
         "effect": {
           "kind": "arrangement"
         },
@@ -4767,6 +4782,7 @@
     },
     {
       "ok": {
+        "appliedToken": "6:0:18",
         "effect": {
           "kind": "arrangement"
         },
@@ -5695,6 +5711,7 @@
     },
     {
       "ok": {
+        "appliedToken": "6:1:23",
         "effect": {
           "kind": "arrangement"
         },
@@ -5705,6 +5722,7 @@
     },
     {
       "ok": {
+        "appliedToken": "6:0:23",
         "effect": {
           "kind": "arrangement"
         },
@@ -6471,6 +6489,7 @@
     },
     {
       "ok": {
+        "appliedToken": "8:1:30",
         "effect": {
           "kind": "arrangement"
         },
@@ -6554,6 +6573,7 @@
     },
     {
       "ok": {
+        "appliedToken": "8:0:30",
         "effect": {
           "kind": "arrangement"
         },

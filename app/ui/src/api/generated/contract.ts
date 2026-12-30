@@ -502,7 +502,7 @@ export type PlayMode = "pattern" | "song";
 
 export type PlaylistTrack = { id: number, name: string, color: number, mute: boolean, };
 
-export type ProjectHistoryReply = { "status": "applied",
+export type ProjectHistoryReply = { "status": "applied", appliedToken?: string,
 /**
  * JSON range: 0 through 2^53 - 1 project replacements in a JS session.
  */

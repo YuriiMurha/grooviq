@@ -2915,6 +2915,7 @@
       ],
       "reply": {
         "ok": {
+          "appliedToken": "0:1:6",
           "channel": 1,
           "effect": {
             "kind": "notes",
@@ -3084,6 +3085,7 @@
       ],
       "reply": {
         "ok": {
+          "appliedToken": "0:0:6",
           "channel": 1,
           "effect": {
             "kind": "notes",

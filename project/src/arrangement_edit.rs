@@ -863,6 +863,9 @@ pub enum HistoryEffect {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryAck {
+    /// The entry stepped, even if its channel or pattern no longer exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_token: Option<String>,
     /// Surviving targets of the action, including edits outside the current view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<u32>,

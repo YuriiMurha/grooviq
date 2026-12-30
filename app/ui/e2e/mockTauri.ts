@@ -1803,6 +1803,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (token !== undefined && head?.token !== token) throw "The next history action changed. Refresh and try again.";
       const [arrangementSource, arrangementDestination] = undo ? [arrangementUndo, arrangementRedo] : [arrangementRedo, arrangementUndo];
       const targets = () => ({
+        ...(head && { appliedToken: head.token }),
         ...(head?.pattern != null && patternBank.has(head.pattern) && { pattern: head.pattern }),
         ...(head?.channel != null && s.project.channels.some(c => c.id === head.channel) && { channel: head.channel }),
       });
@@ -1881,7 +1882,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (clip.patchIndex !== undefined) {
           const prior = previous.clips.length < candidate.arrangement!.clips.length ? null : previous.clips[clip.patchIndex].id;
           return { status: "applied", generation: s.generation, revision: arrangementRevision, effect,
-            ...clipPatch(clip.patchIndex, previous.clips.length, prior) };
+            ...targets(), ...clipPatch(clip.patchIndex, previous.clips.length, prior) };
         }
       } else if (choice?.kind === "trim") {
         const trim = choice.item;
