@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  blockState, hitStarts, reduceBlocks, sliceForKey, sliceNumber, sliceUndo,
+  blockState, gridPlan, hitStarts, predictRecut, reduceBlocks, sliceForKey, sliceNumber, sliceUndo,
   type BlockGesture, type BlockSound, type BlockState,
 } from "./blocks";
 
@@ -222,9 +222,44 @@ describe("Cut proposals and source trim", () => {
 
   it("drops the same clipped tail from Hits and Grid", () => {
     const shifted = blockState({ ...whole().sound, slices: [sound.slices[0], { ...sound.slices[1], start: 12000, trigger: 30000 }] });
+    expect(reduceBlocks(shifted, { type: "knife", time: 47999, snapFrames: 10 }).commands).toEqual([]);
+    expect(reduceBlocks(shifted, { type: "knife", time: 31000 }).commands[0].change)
+      .toEqual({ type: "recut", starts: [0, 12000, 13000] });
     for (const gesture of [{ type: "hits", starts: [0, 12000, 24000, 36000] }, { type: "grid", division: 8 }] as const) {
       expect(reduceBlocks(shifted, gesture).commands[0].change).toEqual({ type: "recut", starts: [0, 12000, 24000] });
     }
+  });
+
+  // Recorded from SliceMap::recut with no reserved keys at 96,000 frames.
+  it.each([
+    [[0,30000], [0,10000], [0,24000,48000,72000], [0,24000,48000,72000], [60,61,62,63]],
+    [[0,30000], [0,50000], [0,30000,45000,90000,93000], [0,50000,65000,95998,95999], [60,61,62,63,64]],
+    [[0,24000,48000], [0,35000,35001], [0,24000,48000,60000], [0,35000,35001,47001], [60,61,62,63]],
+    [[0,24000,54000], [0,38000,62000], [0,24000,48000,72000], [0,38000,62000,86000], [60,61,62,63]],
+    [[0,24000,48000], [0,16000,60000], [0,24000,30000,48000,94000], [0,16000,22000,60000,95999], [60,61,63,62,64]],
+    [[0,30000], [0,10000], [0,5000,15000,25000], [0,5000,15000,25000], [60,61,62,63]],
+  ])("predicts native trigger positions and survivor keys for %j at %j", (original, triggers, starts, expected, keys) => {
+    const slices = original.map((start, i) => ({ ...sound.slices[i], start, trigger: triggers[i], key: 60 + i }));
+    const rows = predictRecut({ ...sound, frames: 96000, slices }, starts);
+    expect(rows.map(r => r.trigger)).toEqual(expected);
+    expect(rows.map(r => r.key)).toEqual(starts.map((at, i) => original.includes(at) ? keys[i] : undefined));
+  });
+
+  it("brings back starts that were hidden only by a discarded flag", () => {
+    const previous = { ...whole().sound, frames: 96000, slices: [sound.slices[0], { ...sound.slices[1], start: 30000, trigger: 10000 }] };
+    const grid = gridPlan(previous, 4);
+    expect(grid.starts).toEqual([0, 24000, 48000, 72000]);
+    expect(grid.count).toBe(4);
+    const starts = [0, 5000, 15000, 25000];
+    expect(reduceBlocks(blockState(previous), { type: "hits", starts }).commands[0].change).toEqual({ type: "recut", starts });
+  });
+
+  it("keeps adjacent survivors and omits the starts that could only play by displacing them", () => {
+    const previous = { ...whole().sound, frames: 96000, slices: sound.slices.map((s, i) =>
+      ({ ...s, start: [0, 24000, 48000][i], trigger: [0, 35000, 35001][i] })) };
+    const proposed = [0, 24000, 33000, 36000, 48000, 60000];
+    expect(reduceBlocks(blockState(previous), { type: "hits", starts: proposed }).commands[0].change)
+      .toEqual({ type: "recut", starts: [0, 24000, 48000, 60000] });
   });
 
   it("uses absolute grid frames at fractional tempos and never truncates the map", () => {

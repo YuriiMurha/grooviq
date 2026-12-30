@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SamplerView } from "../../api/sampler";
-import { blockSound, initialFace, moveView, peakRange, sourceFrame, timeFrame, visibleBlocks } from "./blockView";
+import { blockSound, initialFace, moveView, peakRanges, sourceFrame, audibleStart, knifeFrame, timeFrame, visibleBlocks } from "./blockView";
 
 const view: SamplerView = {
   channel: 8, name: "Kit", bpm: 120, beats: 4, unit: 4, rate: 48000, pattern: 0, revision: "0", quarantined: false,
@@ -62,8 +62,8 @@ describe("Time and source coordinates", () => {
     }
     const center = { start: 16000, end: 32000 };
     expect(visibleBlocks(sound, center, 820)).toMatchObject([{ left: 0, right: 820, slice: { key: 63 } }]);
-    expect(peakRange(sound, center, 8000)).toEqual({ start: 12000, end: 28000, bins: 4096 });
-    expect(peakRange(sound, { start: 16000.5, end: 16003 }, 820)).toEqual({ start: 12000, end: 12003, bins: 3 });
+    expect(peakRanges(sound, center, 8000)).toEqual([{ start: 12000, end: 28000, bins: 4096 }]);
+    expect(peakRanges(sound, { start: 16000.5, end: 16003 }, 820)).toEqual([{ start: 12000, end: 12003, bins: 3 }]);
   });
 
   it("leaves silence in the slot and requests no peaks when zoomed into just the gap", () => {
@@ -75,15 +75,34 @@ describe("Time and source coordinates", () => {
     ]);
     const silent = { start: 12001, end: 16000 };
     expect(visibleBlocks(sound, silent, 800)).toMatchObject([{ left: 0, right: 800, waveRight: 0 }]);
-    expect(peakRange(sound, silent, 800)).toBeNull();
-    expect(peakRange(sound, { start: 10000, end: 15999 }, 800)).toEqual({ start: 10000, end: 12000, bins: 800 });
+    expect(peakRanges(sound, silent, 800)).toEqual([]);
+    expect(peakRanges(sound, { start: 10000, end: 15999 }, 800)).toEqual([{ start: 10000, end: 12000, bins: 800 }]);
+  });
+
+  it("uses the audible tail of a clipped reversed slice while cuts keep their ruler position", () => {
+    const reversed = { ...sound, slices: sound.slices.map((s, i) => ({ ...s, reverse: i === 1 })) };
+    const [block] = visibleBlocks(reversed, { start: 16000, end: 32000 }, 160);
+    expect(block).toMatchObject({ start: 20000, end: 36000, waveRight: 160 });
+    expect(sourceFrame(reversed, 17000)).toBe(21000);
+    expect(timeFrame(reversed, 21000)).toBe(17000);
+    expect(knifeFrame(reversed, 17000)).toBe(13000);
+    expect(audibleStart(reversed, 13000)).toBe(false);
+    expect(audibleStart(reversed, 21000)).toBe(false);
+    expect(audibleStart(reversed, 36000)).toBe(true);
+    expect(visibleBlocks(reversed, { start: 29000, end: 30000 }, 160)[0]).toMatchObject({ start: 33000, end: 34000 });
+  });
+
+  it("does not spend zoom bins on hidden tails", () => {
+    expect(peakRanges(sound, { start: 31900, end: 32100 }, 800)).toEqual([
+      { start: 27900, end: 28000, bins: 100 }, { start: 36000, end: 36100, bins: 100 },
+    ]);
   });
 
   it("clips giant zoomed blocks to the viewport without losing the source offsets", () => {
     const zoom = { start: 20000, end: 24000 };
     const [block] = visibleBlocks(sound, zoom, 800);
     expect(block).toMatchObject({ left: 0, right: 800, start: 16000, end: 20000 });
-    expect(peakRange(sound, zoom, 800)).toEqual({ start: 16000, end: 20000, bins: 800 });
-    expect(peakRange(sound, { start: 0, end: 48000 }, 800)).toBeNull();
+    expect(peakRanges(sound, zoom, 800)).toEqual([{ start: 16000, end: 20000, bins: 800 }]);
+    expect(peakRanges(sound, { start: 0, end: 48000 }, 800)).toEqual([]);
   });
 });

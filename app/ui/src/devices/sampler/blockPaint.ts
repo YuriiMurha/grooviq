@@ -68,7 +68,7 @@ export function blockColors(canvas: HTMLCanvasElement) {
 }
 
 export function paintBlocks(canvas: HTMLCanvasElement, width: number, height: number, scale: number,
-  ticks: Tick[], blocks: BlockRect[], peaks: Peaks, trim: FrameRange, colors: ReturnType<typeof blockColors>) {
+  ticks: Tick[], blocks: BlockRect[], peaks: Peaks[], trim: FrameRange, colors: ReturnType<typeof blockColors>) {
   if (!width || !height) return;
   const w = Math.round(width * scale), h = Math.round(height * scale);
   if (canvas.width !== w) canvas.width = w;
@@ -130,7 +130,8 @@ export function paintBlocks(canvas: HTMLCanvasElement, width: number, height: nu
       split.addColorStop(1 - gain, stock);
       g.fillStyle = split;
     } else g.fillStyle = gain ? stock : text;
-    if (block.waveRight > left) wave(g, block, peaks, left, block.waveRight - left, scale);
+    const detail = peaks.find(p => p.start <= block.start && p.end >= block.end);
+    if (detail && block.waveRight > left) wave(g, block, detail, left, block.waveRight - left, scale);
     g.restore();
   }
   g.fillStyle = bg;

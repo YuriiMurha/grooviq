@@ -1,6 +1,6 @@
 import type { HistoryHead, SamplerHit } from "../../api/generated/contract";
 import { roundHalfAway } from "../controls/paramDrag";
-import { audibleStart, sourceFrame } from "./blockView";
+import { audibleStart, knifeFrame } from "./blockView";
 
 // Slice IDs are opaque. A recut can change both the index and its relation to the MIDI key.
 type Playback = { mode: "slices" | "whole" } | { mode: "one"; id: string };
@@ -60,7 +60,7 @@ type KeyGesture = {
   ctrlKey?: boolean;
   metaKey?: boolean;
   repeat?: boolean;
-  steps?: number;
+  frames?: number;
 };
 
 export type BlockGesture =
@@ -160,19 +160,47 @@ function adjust(state: BlockState, index: number, field: Control, delta: number)
 }
 
 const sixteenth = (sound: BlockSound) => sound.rate * 15 / sound.bpm;
+export const flagStep = (sound: BlockSound, fine = false) => Math.round(fine ? sound.rate / 1000 : sixteenth(sound));
+
+/** SliceMap::recut joins discarded boundaries first. Only exact survivors
+ * keep their key and offset. Native owns assignment of unused keys. */
+export function predictRecut(sound: BlockSound, starts: readonly number[]) {
+  const saved = new Map(sound.slices.map(s => [s.start, s]));
+  let left = sound.slices[0];
+  const plan = starts.map(start => {
+    const survivor = saved.get(start);
+    if (survivor) left = survivor;
+    return { start, trigger: left.trigger + (start - left.start), key: survivor?.key, hidden: false };
+  });
+  let boundary = sound.frames, limit = boundary;
+  for (let i = plan.length - 1; i >= 0; i--) {
+    const row = plan[i];
+    if (row.key !== undefined) boundary = row.trigger;
+    else {
+      // Do not propose a new hit that would only fit by squeezing it
+      // against a surviving flag. Preserve the native clamp for prediction.
+      row.hidden = row.trigger >= boundary;
+      row.trigger = Math.min(row.trigger, limit - 1);
+    }
+    limit = row.trigger;
+  }
+  return plan;
+}
+
+export const replacementStarts = (sound: BlockSound, starts: readonly number[]) =>
+  predictRecut(sound, starts).filter(row => !row.hidden).map(row => row.start);
 
 export function gridPlan(sound: BlockSound, division: 4 | 8 | 16) {
   const spacing = sixteenth(sound) * (16 / division);
-  const starts = [0];
-  let count = 1;
+  const proposed = [0];
   for (let i = 1; spacing >= 1 && i * spacing < sound.frames; i++) {
     const at = Math.round(i * spacing);
-    if (!audibleStart(sound, at)) continue;
-    count++;
-    // The first overflowing start is enough for the planner to refuse the map.
-    if (starts.length <= MAX_SLICES) starts.push(at);
+    if (at < sound.frames) proposed.push(at);
   }
-  return { starts, count, fits: count > 1 && count <= MAX_SLICES };
+  const starts = replacementStarts(sound, proposed), count = starts.length;
+  const hint = count > MAX_SLICES ? "This grid would exceed 64 slices." : count > 1 ? undefined :
+    proposed.length === 1 ? "Too short for this grid." : "No grid line falls on sound.";
+  return { starts, count, hint };
 }
 
 export function snapFrame(sound: BlockSound, frame: number, { altKey, snapFrames = 0 }: Snap) {
@@ -241,8 +269,7 @@ function keyboard(state: BlockState, index: number, event: KeyGesture): BlockRes
   if (focus === "flag") {
     if (key === "Delete") return event.repeat ? result(state) : reduceBlocks(state, { type: "join" });
     if (!direction) return pass(state);
-    const step = shiftKey ? state.sound.rate / 1000 : sixteenth(state.sound);
-    return result(state, move(state, index, "trigger", direction * Math.round(step) * (event.steps ?? 1), {}));
+    return result(state, move(state, index, "trigger", direction * (event.frames ?? flagStep(state.sound, shiftKey)), {}));
   }
   if (direction) {
     const adjacent = state.sound.slices[index + direction];
@@ -303,8 +330,9 @@ export function reduceBlocks(state: BlockState, gesture: BlockGesture): BlockRes
       return result(state, move(state, index, "trigger", gesture.frame - slices[index].trigger, {}));
     case "knife":
     case "cut": {
-      const at = gesture.type === "knife" ? sourceFrame(sound, snapFrame(sound, gesture.time, gesture)) : gesture.frame;
-      if (!Number.isSafeInteger(at) || at <= 0 || !audibleStart(sound, at) || slices.some(s => s.start === at)) return result(state);
+      const at = gesture.type === "knife" ? knifeFrame(sound, snapFrame(sound, gesture.time, gesture)) : gesture.frame;
+      if (!Number.isSafeInteger(at) || at <= 0 || at >= sound.frames ||
+        (gesture.type === "cut" && !audibleStart(sound, at)) || slices.some(s => s.start === at)) return result(state);
       return recut(state, [...slices.map(s => s.start), at].sort((a, b) => a - b));
     }
     case "join":
@@ -315,7 +343,7 @@ export function reduceBlocks(state: BlockState, gesture: BlockGesture): BlockRes
     case "whole":
       return recut(state, [0], { allowWhole: true });
     case "hits":
-      return recut(state, gesture.starts.filter(at => audibleStart(sound, at)), gesture);
+      return recut(state, replacementStarts(sound, gesture.starts), gesture);
     case "grid":
       return recut(state, gridPlan(sound, gesture.division).starts, gesture);
     default:

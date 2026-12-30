@@ -38,30 +38,65 @@ export function moveView(view: FrameRange, frames: number, pages: number, zoom =
   return { start, end: start + next };
 }
 
-// Off keeps unit speed. A short slot hides the tail. A long slot ends
-// in silence. Both map to the next boundary for the trim grips.
-function convert({ slices, frames }: BlockSound, frame: number, from: "start" | "trigger", to: "start" | "trigger", slot?: number) {
-  let i = slot ?? 0;
-  if (slot === undefined) {
-    if (frame >= frames) return frames;
-    while (i + 1 < slices.length && slices[i + 1][from] <= frame) i++;
-  }
-  const slice = slices[i];
-  return Math.min(slices[i + 1]?.[to] ?? frames, slice[to] + Math.max(0, frame - slice[from]));
+function slotAt(sound: BlockSound, frame: number, field: "trigger" | "start") {
+  let i = 0;
+  while (i + 1 < sound.slices.length && sound.slices[i + 1][field] <= frame) i++;
+  return i;
 }
 
-export const sourceFrame = (sound: BlockSound, time: number, slot?: number) => convert(sound, time, "trigger", "start", slot);
-export const timeFrame = (sound: BlockSound, source: number) => convert(sound, source, "start", "trigger");
-export const audibleStart = (sound: BlockSound, frame: number) =>
-  frame < sound.frames && sourceFrame(sound, timeFrame(sound, frame)) === frame;
+// In Off a reverse voice begins at the far end. Leave the wave in file
+// order, but show the portion it actually plays when the slot is short.
+function heardStart({ slices, frames }: BlockSound, i: number) {
+  const s = slices[i], next = slices[i + 1];
+  const duration = (next?.trigger ?? frames) - s.trigger;
+  return s.reverse ? Math.max(s.start, (next?.start ?? frames) - duration) : s.start;
+}
 
-export function peakRange(sound: BlockSound, view: FrameRange, width: number) {
-  if (!width || (view.start === 0 && view.end === sound.frames)) return null;
-  const audible = visibleBlocks(sound, view, width).filter(b => b.end > b.start);
-  if (!audible.length) return null;
-  const start = Math.floor(audible[0].start);
-  const end = Math.ceil(audible[audible.length - 1].end);
-  return { start, end, bins: Math.min(4096, end - start, Math.ceil(width)) };
+export function sourceFrame(sound: BlockSound, time: number, slot?: number) {
+  if (slot === undefined && time >= sound.frames) return sound.frames;
+  const i = slot ?? slotAt(sound, time, "trigger");
+  return Math.min(sound.slices[i + 1]?.start ?? sound.frames, heardStart(sound, i) + Math.max(0, time - sound.slices[i].trigger));
+}
+
+export function timeFrame(sound: BlockSound, source: number) {
+  if (source >= sound.frames) return sound.frames;
+  const i = slotAt(sound, source, "start");
+  return Math.min(sound.slices[i + 1]?.trigger ?? sound.frames, sound.slices[i].trigger + Math.max(0, source - heardStart(sound, i)));
+}
+
+// A split always inherits its left neighbour's trigger offset.
+export function knifeFrame(sound: BlockSound, time: number) {
+  if (time < 0 || time >= sound.frames) return NaN;
+  const i = slotAt(sound, time, "trigger");
+  const s = sound.slices[i], frame = s.start + time - s.trigger;
+  return frame < (sound.slices[i + 1]?.start ?? sound.frames) ? frame : NaN;
+}
+
+export function audibleStart(sound: BlockSound, frame: number) {
+  const i = slotAt(sound, frame, "start");
+  return heardStart(sound, i) === sound.slices[i].start && knifeFrame(sound, timeFrame(sound, frame)) === frame;
+}
+
+export function peakRanges(sound: BlockSound, view: FrameRange, width: number) {
+  const ranges: (FrameRange & { bins: number })[] = [];
+  if (!width || (view.start === 0 && view.end === sound.frames)) return ranges;
+  for (const block of visibleBlocks(sound, view, width)) {
+    if (block.end <= block.start) continue;
+    const start = Math.floor(block.start), end = Math.ceil(block.end);
+    const last = ranges.at(-1);
+    if (last?.end === start) last.end = end;
+    else ranges.push({ start, end, bins: 0 });
+  }
+  const total = ranges.reduce((sum, r) => sum + r.end - r.start, 0);
+  let bins = Math.min(4096, total, Math.max(ranges.length, Math.ceil(width)));
+  let remaining = total;
+  for (const [i, range] of ranges.entries()) {
+    const length = range.end - range.start;
+    range.bins = Math.max(1, Math.min(bins - (ranges.length - i - 1), Math.round(length * bins / remaining)));
+    remaining -= length;
+    bins -= range.bins;
+  }
+  return ranges;
 }
 
 export type VisibleBlock = FrameRange & { slice: SliceBlock; left: number; right: number; waveRight: number };

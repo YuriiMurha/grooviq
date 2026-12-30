@@ -13,9 +13,9 @@ import { useBoxSize } from "../controls/gesture";
 import { useDeviceScale } from "../deviceScale";
 import { loadDetail } from "./blockPeaks";
 import { blockColors, paintBlocks, pitchLayout, ruler, type Peaks } from "./blockPaint";
-import { audibleStart, moveView, peakRange, sourceFrame, sourceIdentity, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
+import { audibleStart, moveView, peakRanges, sourceFrame, sourceIdentity, timeFrame, visibleBlocks, type FrameRange } from "./blockView";
 import { WaveMarkers, type MarkerControls } from "./WaveformView";
-import { gridPlan, hitStarts, sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
+import { gridPlan, hitStarts, predictRecut, replacementStarts, sliceNumber, type BlockSound, type SliceBlock } from "./blocks";
 import { noteName } from "./samplerLayout";
 import "./blocks.css";
 
@@ -41,19 +41,24 @@ function describe(slice: SliceBlock, reverse: boolean) {
 
 function useDetail(command: Props["command"], channel: number, sound: BlockSound, view: FrameRange, width: number, overview: Float32Array) {
   const { stamp, frames } = sound;
-  const { start, end, bins } = peakRange(sound, view, width) ?? { start: 0, end: frames, bins: 0 };
-  const [detail, setDetail] = useState<(Peaks & { stamp: string; bins: number }) | null>(null);
+  const key = useMemo(() => JSON.stringify(peakRanges(sound, view, width)), [sound, view, width]);
+  const [detail, setDetail] = useState<{ stamp: string; key: string; ranges: Peaks[] } | null>(null);
   useEffect(() => {
-    if (!bins) return;
-    return loadDetail(async () => {
-      const result = (await command({ kind: "peaks", target: { channel, stamp }, start, end, bins }))?.result;
-      if (result?.kind !== "peaks") throw Error("No detail");
-      return new Float32Array(result.pairs.flat());
-    }, data => setDetail(data && { start, end, bins, stamp, data }));
-  }, [channel, stamp, start, end, bins, command]);
-  const whole = useMemo(() => ({ start: 0, end: frames, data: overview }), [frames, overview]);
-  return detail && detail.stamp === stamp && detail.start === start && detail.end === end && detail.bins === bins
-    ? detail : whole;
+    const plan: ReturnType<typeof peakRanges> = JSON.parse(key);
+    if (!plan.length) return;
+    return loadDetail(async live => {
+      const ranges: Peaks[] = [];
+      for (const range of plan) {
+        if (!live()) break;
+        const result = (await command({ kind: "peaks", target: { channel, stamp }, ...range }))?.result;
+        if (result?.kind !== "peaks") throw Error("No detail");
+        ranges.push({ ...range, data: new Float32Array(result.pairs.flat()) });
+      }
+      return ranges;
+    }, ranges => setDetail(ranges && { stamp, key, ranges }));
+  }, [channel, stamp, key, command]);
+  const whole = useMemo(() => [{ start: 0, end: frames, data: overview }], [frames, overview]);
+  return detail && detail.stamp === stamp && detail.key === key ? detail.ranges : whole;
 }
 
 const KeyStrip = memo(function KeyStrip({ slices, selected, assigned, pick, navigate, reverse }: {
@@ -96,21 +101,12 @@ const KeyStrip = memo(function KeyStrip({ slices, selected, assigned, pick, navi
   </div>;
 });
 
-function returnFocus(button: HTMLButtonElement | null) {
-  if (!button) return;
-  return () => {
-    if (document.activeElement !== button) return;
-    const left = button.previousElementSibling;
-    const flag = button.classList.contains("block-flag") && left instanceof HTMLButtonElement ? left : null;
-    (flag ?? button.closest(".block-chart")?.querySelector<HTMLElement>(".block-surface"))?.focus({ preventScroll: true });
-  };
-}
-
-const TimingFlag = memo(function TimingFlag({ slice, rate, left, width, busy, dim, handlers }: {
+const TimingFlag = memo(function TimingFlag({ slice, rate, left, width, busy, dim, handlers, returnFocus }: {
+  returnFocus: React.RefCallback<HTMLButtonElement>;
   dim: boolean;
   slice: SliceBlock; rate: number; left: number; width: number; busy: boolean; handlers: ReturnType<typeof useFlags>["handlers"];
 }) {
-  return <button ref={returnFocus} type="button" className="block-flag" style={{ left, width, opacity: dim ? 0.35 : 1 }}
+  return <button ref={returnFocus} data-flag={slice.id} type="button" className="block-flag" style={{ left, width, opacity: dim ? 0.35 : 1 }}
     aria-label={`Join slice ${sliceNumber(slice)} to the left or drag to move timing, ${seconds(slice.trigger, rate)}`}
     aria-disabled={busy} data-hint="Click to join left. Drag for timing, Alt for free movement. Arrows move, Shift moves 1 ms."
     {...handlers(slice)} />;
@@ -133,8 +129,27 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const { reverse } = controls.region;
   const cuts = useCuts(sound, channel, command, onError, !!controls.busy);
   const surface = useRef<HTMLDivElement>(null);
+  const removed = useRef<{ id?: string; left: Element | null } | null>(null);
+  const returnFocus = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      if (document.activeElement === button) removed.current = { id: button.dataset.flag, left: button.previousElementSibling };
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const old = removed.current;
+    removed.current = null;
+    if (!old || document.activeElement !== document.body) return;
+    const joined = old.id && !slices.some(s => s.id === old.id);
+    const left = joined && old.left instanceof HTMLButtonElement && old.left.isConnected ? old.left : null;
+    (left ?? surface.current)?.focus({ preventScroll: true });
+  });
   const { w, h } = useBoxSize(surface);
-  const hits = useMemo(() => suggestions?.hits.filter(hit => hit.frame > 0 && audibleStart(sound, hit.frame)) ?? [], [suggestions, sound]);
+  const hits = useMemo(() => {
+    const raw = suggestions?.hits ?? [];
+    const kept = new Set(replacementStarts(sound, hitStarts(raw, raw.length)));
+    return raw.filter(hit => hit.frame > 0 && kept.has(hit.frame));
+  }, [suggestions, sound]);
   const total = hits.length;
   const amount = useBlockDrag<{ pointer: number; count: number }>(JSON.stringify([sourceIdentity(sound.stamp), w, total > 1]));
   const current = slices.length - 1;
@@ -142,12 +157,15 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const sent = cuts.released?.gesture;
   const previewCount = amount.draft?.count ?? (sent?.type === "hits" ? sent.starts.length - 1 : undefined);
   const count = Math.min(total, previewCount ?? (matched ? current : total));
-  const proposal = useMemo(() => previewCount !== undefined ? hitStarts(hits, count).slice(1) : null, [hits, previewCount, count]);
-  const marks = proposal ?? hits.map(hit => hit.frame);
+  const proposed = useMemo(() => replacementStarts(sound, hitStarts(hits, count)), [sound, hits, count]);
+  const proposal = previewCount !== undefined ? proposed : null;
+  const marks = proposal ? predictRecut(sound, proposal).slice(1) : hits.map(({ frame }) => ({ start: frame, trigger: null }));
+  const limited = suggestions?.omitted && (suggestions.hits.length > total || hits.some(hit =>
+    !audibleStart(sound, hit.frame) && !slices.some(s => s.start === hit.frame)));
   const grids = useMemo(() => ([4, 8, 16] as const).map(n => {
-    const { count, fits } = gridPlan(sound, n);
+    const { count, hint } = gridPlan(sound, n);
     return { action: String(n), label: `1/${n} · ${count} ${count === 1 ? "slice" : "slices"}`, icon: "grid-2x2" as const,
-      disabled: cuts.busy || !fits, hint: fits ? undefined : count === 1 ? "Too short for this grid." : "This grid would exceed 64 slices." };
+      disabled: cuts.busy || !!hint, hint };
   }), [sound, cuts.busy]);
   const applyHits = (n: number) => cuts.act({ type: "hits", starts: hitStarts(hits, n) });
   const release = (pointer: number) => {
@@ -164,6 +182,11 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const index = slices.indexOf(selected);
   const span = view.end - view.start;
   const flags = useFlags(sound, view, w, cuts.busy || !!amount.draft, cuts.act, cuts.released);
+  const at = flags.follow && flags.picture.slices.find(s => s.id === flags.follow)?.trigger;
+  if (typeof at === "number" && (at < view.start || at >= view.end - span * 18 / Math.max(36, w))) {
+    const next = moveView(view, frames, (at - view.start) / span - 0.5);
+    if (next.start !== view.start) setView(next);
+  }
   const { picture } = flags;
   const zoom = frames / span;
   const { size, center } = useMemo(() => pitchLayout(h), [h]);
@@ -181,7 +204,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
   const a = position(controls.region.start) * w, b = position(controls.region.end) * w;
   const start = Math.min(a, b), end = Math.max(a, b);
   useLayoutEffect(() => {
-    const detail = moving ? { start: 0, end: frames, data: peaks } : loaded;
+    const detail = moving ? [{ start: 0, end: frames, data: peaks }] : loaded;
     const node = canvas.current!;
     const draw = (refresh: boolean) => {
       // Reading computed colours after moving a grip forces synchronous layout.
@@ -237,11 +260,11 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         if ((x < 0 || x >= 1) && flags.held !== slice.id) return null;
         const next = picture.slices[i + 2]?.trigger ?? frames;
         const width = Math.min(18, (next - slice.trigger) * w / span);
-        return <TimingFlag key={slice.id} left={x * w} width={width} slice={slice} rate={rate} busy={cuts.busy}
+        return <TimingFlag key={slice.id} returnFocus={returnFocus} left={x * w} width={width} slice={slice} rate={rate} busy={cuts.busy}
           dim={!!proposal && !proposal.includes(slice.start)} handlers={flags.handlers} />;
       })}
     </div>
-  ), [ticks, w, picture.slices, view.start, span, frames, flags.held, flags.handlers, rate, cuts.busy, proposal]);
+  ), [ticks, w, picture.slices, view.start, span, frames, flags.held, flags.handlers, rate, cuts.busy, proposal, returnFocus]);
   const sliceHits = useMemo(() => blocks.map(({ slice, left, right, top, height }) =>
     <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height}
       selected={selected.id === slice.id} reverse={reverse} pick={pick} />), [blocks, selected.id, reverse, pick]);
@@ -257,7 +280,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         <button type="button" className="dbutton" disabled={!total || cuts.busy}
           data-hint={total ? "Cut at the strongest hits." : "No detected hits. Try Grid or Cut."}
           onClick={() => applyHits(count)}>
-          {suggestions === undefined ? "Finding hits…" : suggestions === null ? "Scan failed" : total ? "Hits " + count : "No hits"}
+          {suggestions === undefined ? "Finding hits…" : suggestions === null ? "Scan failed" : total ? "Hits " + (proposed.length - 1) : "No hits"}
         </button>
         {total > 1 && <Slider min={1} max={total} value={count} aria-label="Hit amount" disabled={cuts.busy}
           data-hint="Choose how many hits to cut. Release to apply."
@@ -313,12 +336,12 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
         <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls}
           busy={cuts.busy || !!flags.held || !!amount.draft} />
-        {marks.map(frame => {
-          const time = timeFrame(picture, frame);
+        {marks.map(({ start: frame, trigger }) => {
+          const time = trigger ?? timeFrame(picture, frame);
           const x = (time - view.start) / span;
-          if (x < 0 || x >= 1 || !audibleStart(picture, frame) || slices.some(s => s.start === frame)) return null;
+          if (x < 0 || x >= 1 || (!proposal && !audibleStart(picture, frame)) || slices.some(s => s.start === frame)) return null;
           return <button key={frame} ref={returnFocus} type="button" className="block-suggestion" style={{ left: x * w }}
-            aria-label={"Cut at " + seconds(time, rate)} aria-disabled={cuts.busy}
+            aria-label={"Cut at " + seconds(time, rate)} aria-disabled={cuts.busy || !!proposal} disabled={!!proposal}
             data-hint="Cut at this hit. The other dashed marks stay suggestions."
             onClick={e => { e.currentTarget.focus(); cuts.act({ type: "cut", frame }); }} />;
         })}
@@ -332,7 +355,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
       <b>Slice {sliceNumber(selected)}</b><strong>{noteName(selected.key)}</strong>
       <span>{seconds(selected.start, rate)} – {seconds(slices[index + 1]?.start ?? frames, rate)}</span>
       <span>{pitch(selected.cents)}</span>{selected.reverse !== reverse && <span>Reversed</span>}{selected.muted && <span>Muted</span>}
-      {!!suggestions?.omitted && <span>Only the 63 strongest hits are marked.</span>}
+      {!!suggestions?.omitted && <span>{limited ? "Some hits aren't marked." : "Only the 63 strongest hits are marked."}</span>}
       {suggestions === null && <span>Couldn't find hits. Cut by hand or use Grid.</span>}
     </div>
     <KeyStrip slices={slices} selected={selected} pick={choose} navigate={key} reverse={reverse}
