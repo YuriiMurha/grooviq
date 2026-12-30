@@ -98,7 +98,9 @@ fn replacing_the_audio_bank_stops_old_voices_and_can_finish() {
     let (baseline, _) = render(Update::None);
     let (updated, playing) = render(Update::EmptyBank);
     assert_eq!(&baseline[..96_000], &updated[..96_000]);
-    assert!(updated[96_000..].iter().all(|sample| *sample == 0.0));
+    for (i, &sample) in updated[96_000..].iter().enumerate() {
+        assert_eq!(sample, baseline[96_000 + i] * release_gain(i / 2));
+    }
     assert!(
         !playing,
         "old voice state must not prevent the new song from finishing"
@@ -324,7 +326,7 @@ fn reversing_at_the_same_source_boundary_restarts_from_transport() {
     let mut out = [0.; 2 * BLOCK];
     p.process(&mut out, 2);
     // At tick 409.6 and 180 BPM the reversed clip is 6,810 frames in.
-    assert!((out[0] - (24000. - 6810.) / 1_000_000.).abs() < 1e-8);
+    check_replacement(&out, 32168., 24000. - 6810., -1.);
 }
 
 #[test]
@@ -402,7 +404,7 @@ fn a_new_buffer_or_a_moved_source_start_uses_the_new_material() {
     );
     let mut out = [0.; 128];
     p.process(&mut out, 2);
-    assert!((out[0] - 6911. / 1_000_000.).abs() < 1e-8);
+    check_replacement(&out, 8168., 6911., 1.);
     // Fresh storage with identical samples must restart from transport,
     // not inherit the old buffer's elapsed time after another tempo change.
     c.send(Command::SetTempo { bpm: 120. }).unwrap();
@@ -419,7 +421,7 @@ fn a_new_buffer_or_a_moved_source_start_uses_the_new_material() {
         ),
     );
     p.process(&mut out, 2);
-    assert!((out[0] - 11436. / 1_000_000.).abs() < 1e-8);
+    check_replacement(&out, 6911. + 64. + 1024., 11436., 1.);
 }
 
 #[test]
@@ -501,4 +503,309 @@ fn a_rate_rebuild_with_a_queued_clip_edit_keeps_elapsed_time() {
     reference.process(&mut expected, 2);
     assert_eq!(actual[0], expected[0]);
     assert_eq!(actual, expected);
+}
+
+fn release_gain(i: usize) -> f32 {
+    (BLOCK - 1).saturating_sub(i) as f32 / (BLOCK - 1) as f32
+}
+
+fn check_replacement(out: &[f32], old: f32, new: f32, direction: f32) {
+    for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
+        let tail = (old + i as f32) / 1_000_000. * release_gain(i);
+        let fresh = (new + direction * i as f32) / 1_000_000.;
+        assert!((lr[0] - (tail + fresh)).abs() < 1e-8, "frame {i}");
+    }
+}
+
+fn trim_step(reverse: bool) {
+    let mut asset = ramp();
+    let samples = Arc::get_mut(asset.decoded.as_mut().unwrap()).unwrap();
+    samples.l.fill(0.5);
+    samples.r.fill(-0.25);
+    let clip = AudioClip {
+        reverse,
+        ..main_clip()
+    };
+    let mut trim = clip;
+    if reverse {
+        trim.source_start = 44000;
+    } else {
+        trim.source_end = 4000;
+    }
+    trim.fade_out = 100;
+    for frames in [64, 1, 512] {
+        let (mut c, mut p) = playing(bank(&asset, &[clip]), None);
+        let mut before = [0.; 2 * BLOCK];
+        p.process(&mut before, 2);
+        assert_eq!(&before[2 * BLOCK - 2..], &[0.5, -0.25]);
+        replace(&mut c, bank(&asset, &[trim]));
+        let mut out = [0.; 1024];
+        for chunk in out.chunks_mut(2 * frames) {
+            p.process(chunk, 2);
+        }
+        let step = out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|lr| lr[0])
+            .scan(0.5_f32, |last, x| {
+                let delta = (x - *last).abs();
+                *last = x;
+                Some(delta)
+            })
+            .fold(0., f32::max);
+        eprintln!("reverse={reverse} callback={frames} max step={step}");
+        assert!(step <= 0.008);
+        assert_eq!(&out[..2], &[0.5, -0.25]);
+        assert!(out[2 * (BLOCK - 1)..].iter().all(|&x| x == 0.));
+    }
+}
+
+#[test]
+fn forward_trim_behind_playback_releases() {
+    trim_step(false);
+}
+
+#[test]
+fn reverse_trim_behind_playback_releases() {
+    trim_step(true);
+}
+
+#[test]
+fn queued_trims_release_the_last_rendered_bounds_gain_and_fades() {
+    for reverse in [false, true] {
+        let asset = ramp();
+        let clip = AudioClip {
+            reverse,
+            gain: 0.625,
+            fade_in: 9000,
+            fade_out: 46000,
+            ..main_clip()
+        };
+        let original = bank(&asset, &[clip]);
+        let (mut c, mut p) = playing(original.clone(), None);
+        let (_rc, mut reference) = playing(original, None);
+        for length in [4000, 12000, 7000] {
+            let mut trim = AudioClip {
+                gain: 0.,
+                fade_in: 0,
+                fade_out: 0,
+                ..clip
+            };
+            if reverse {
+                trim.source_start = 48000 - length;
+            } else {
+                trim.source_end = length;
+            }
+            replace(&mut c, bank(&asset, &[trim]));
+        }
+        let mut actual = [0.; 4 * BLOCK];
+        let mut expected = actual;
+        p.process(&mut actual, 2);
+        reference.process(&mut expected, 2);
+        assert!(expected[0] > 0.);
+        for (i, x) in expected.iter_mut().enumerate() {
+            *x *= release_gain(i / 2);
+        }
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn a_loop_trim_releases_only_passes_beyond_the_new_end() {
+    let asset = ramp();
+    let clip = main_clip();
+    let (mut c, mut p) = playing(
+        bank(&asset, &[clip]),
+        Some(SongLoop {
+            start_tick: 0,
+            end_tick: 160,
+        }),
+    );
+    replace(
+        &mut c,
+        bank(
+            &asset,
+            &[AudioClip {
+                source_end: 3000,
+                ..clip
+            }],
+        ),
+    );
+    let mut out = [0.; 4 * BLOCK];
+    p.process(&mut out, 2);
+    // The three passes began at frames 25, 4025 and 6716.
+    for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
+        let sample = |start| (8192 + i + 1 - start) as f32 / 1_000_000.;
+        let expected = (sample(25) + sample(4025)) * release_gain(i) + sample(6716);
+        assert!(
+            (lr[0] - expected).abs() < 1e-8,
+            "frame {i}: {} vs {expected}",
+            lr[0]
+        );
+    }
+}
+
+#[test]
+fn moving_every_voice_away_leaves_room_for_all_onsets_at_frame_zero() {
+    let mut asset = ramp();
+    Arc::get_mut(asset.decoded.as_mut().unwrap())
+        .unwrap()
+        .l
+        .fill(1. / 1024.);
+    let clips = |start_tick, gain| {
+        (1..=MAX_AUDIO_VOICES as u32)
+            .map(|id| AudioClip {
+                id,
+                start_tick,
+                gain,
+                ..main_clip()
+            })
+            .collect::<Vec<_>>()
+    };
+    let (mut c, mut p) = playing(bank(&asset, &clips(1, 1.)), None);
+    p.process(&mut [0.; 2048], 2);
+    // Moving all 256 clips to tick 471 puts their onsets exactly at frame 9216.
+    replace(&mut c, bank(&asset, &clips(471, 0.5)));
+    let mut out = [0.; 4 * BLOCK];
+    p.process(&mut out, 2);
+    for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
+        assert!((lr[0] - (0.25 * release_gain(i) + 0.125)).abs() < 0.000002);
+    }
+}
+
+#[test]
+fn deleting_the_last_routed_clip_fades_for_five_ms_at_eight_khz() {
+    use grooviq_engine::mixer::*;
+    let strip = MixerTrackId(10);
+    let mix = RoutedMix {
+        mixer: Mixer {
+            tracks: vec![
+                Track {
+                    id: MASTER,
+                    output: None,
+                    inserts: vec![],
+                },
+                Track {
+                    id: strip,
+                    output: Some(MASTER),
+                    inserts: vec![],
+                },
+            ],
+            sources: vec![
+                Source {
+                    id: SourceId::AudioTrack(1),
+                    destination: MASTER,
+                },
+                Source {
+                    id: SourceId::AudioTrack(2),
+                    destination: strip,
+                },
+            ],
+            ..Mixer::default()
+        },
+        gains: vec![TrackGain {
+            track: strip,
+            left: 0.5,
+            right: 1.,
+        }],
+        devices: vec![],
+    };
+    let mut asset = ramp();
+    Arc::get_mut(asset.decoded.as_mut().unwrap())
+        .unwrap()
+        .l
+        .fill(0.5);
+    let clip = main_clip();
+    for delete in [false, true] {
+        let routed =
+            |clip: AudioClip, t| bank(&asset, &[clip]).with_tracks(&[(clip.id, t)]).unwrap();
+        let (mut c, mut p) = engine_with(
+            EngineConfig { sample_rate: 8000. },
+            EngineState {
+                playback_mode: PlaybackMode::Song,
+                song: SongData {
+                    audio: routed(clip, if delete { 2 } else { 1 }),
+                    end_tick: 48000,
+                    ..Default::default()
+                },
+                mix: MixSetup::Routed(mix.clone()),
+                ..Default::default()
+            },
+        );
+        c.send(Command::Play).unwrap();
+        let mut out = [0.; 4 * BLOCK];
+        p.process(&mut out, 2);
+        assert_eq!(out[2 * BLOCK], if delete { 0.25 } else { 0.5 });
+        if delete {
+            replace(&mut c, AudioSchedule::default());
+        } else {
+            let trim = routed(
+                AudioClip {
+                    source_end: 100,
+                    ..clip
+                },
+                1,
+            );
+            replace(&mut c, trim.clone());
+            replace(&mut c, trim.with_tracks(&[(clip.id, 2)]).unwrap());
+        }
+        p.process(&mut out, 2);
+        for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
+            assert_eq!(lr[0], 0.25 * (39usize.saturating_sub(i) as f32 / 39.));
+        }
+    }
+}
+
+#[test]
+fn undoing_removal_before_render_does_not_double_the_restarted_clip() {
+    let asset = ramp();
+    let clip = main_clip();
+    let original = bank(&asset, &[clip]);
+    let (mut c, mut p) = playing(original, None);
+    replace(&mut c, AudioSchedule::default());
+    replace(&mut c, bank(&asset, &[clip]));
+    let mut out = [0.; 4 * BLOCK];
+    p.process(&mut out, 2);
+    // Loss of the mapping restarts at transport, just once.
+    for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
+        assert!(
+            (lr[0] - (6811. + i as f32) / 1_000_000.).abs() < 1e-8,
+            "frame {i}: {}",
+            lr[0]
+        );
+    }
+}
+
+#[test]
+fn a_later_edit_does_not_cancel_a_buffer_replacement_release() {
+    let clip = main_clip();
+    let (mut c, mut p) = playing(bank(&ramp(), &[clip]), None);
+    let replacement = ramp();
+    replace(&mut c, bank(&replacement, &[clip]));
+    let later = AudioClip {
+        id: 3,
+        start_tick: 10000,
+        ..clip
+    };
+    replace(&mut c, bank(&replacement, &[clip, later]));
+    let mut out = [0.; 4 * BLOCK];
+    p.process(&mut out, 2);
+    check_replacement(&out, 8168., 6811., 1.);
+}
+
+#[test]
+fn restoring_the_id_with_different_audio_still_releases_the_old_sound() {
+    let clip = main_clip();
+    let (mut c, mut p) = playing(bank(&ramp(), &[clip]), None);
+    replace(&mut c, AudioSchedule::default());
+    let mut replacement = ramp();
+    Arc::get_mut(replacement.decoded.as_mut().unwrap())
+        .unwrap()
+        .l
+        .fill(-0.25);
+    replace(&mut c, bank(&replacement, &[clip]));
+    let mut out = [0.; 4 * BLOCK];
+    p.process(&mut out, 2);
+    check_replacement(&out, 8168., -250000., 0.);
 }

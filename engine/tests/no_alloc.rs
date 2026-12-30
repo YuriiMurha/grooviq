@@ -1043,7 +1043,7 @@ fn audio_clip_lifetimes_and_transport_are_realtime_safe() {
         l: vec![0.2; 48000],
         r: vec![-0.2; 48000],
     });
-    let build = |gain| {
+    let build = |gain, source_start| {
         AudioSchedule::build(
             vec![AudioAsset {
                 id: 1,
@@ -1055,7 +1055,7 @@ fn audio_clip_lifetimes_and_transport_are_realtime_safe() {
                 id: 1,
                 asset: 1,
                 start_tick: 0,
-                source_start: 0,
+                source_start,
                 source_end: 48000,
                 gain,
                 reverse: true,
@@ -1066,7 +1066,7 @@ fn audio_clip_lifetimes_and_transport_are_realtime_safe() {
         .unwrap()
         .0
     };
-    let audio = build(1.);
+    let audio = build(1., 0);
     let mut state = EngineState {
         playback_mode: PlaybackMode::Song,
         ..EngineState::default()
@@ -1087,8 +1087,24 @@ fn audio_clip_lifetimes_and_transport_are_realtime_safe() {
         }
         if matches!(i, 120 | 121) {
             let mut song = c.state().song.clone();
-            song.audio = build(if i == 120 { 0.5 } else { 1. });
+            song.audio = build(if i == 120 { 0.5 } else { 1. }, 0);
             c.set_song(song).unwrap();
+        }
+        if matches!(i, 125..=129) {
+            let mut song = c.state().song.clone();
+            song.audio = match i {
+                125 => build(1., 44000),
+                127 | 129 => build(1., 0),
+                _ => AudioSchedule::default(),
+            };
+            c.set_song(song).unwrap();
+        }
+        if i == 130 {
+            let original = c.state().song.clone();
+            let mut empty = original.clone();
+            empty.audio = AudioSchedule::default();
+            c.set_song(empty).unwrap();
+            c.set_song(original).unwrap();
         }
         if i == 150 {
             c.send(Command::SetSongLoop {
@@ -1120,6 +1136,13 @@ fn audio_clip_lifetimes_and_transport_are_realtime_safe() {
             c.set_song(c.state().song.clone()).unwrap();
         }
         realtime(|| p.process(&mut out, 2));
+        if i == 130 {
+            assert_eq!(out[0], 0.2);
+        }
+        if i == 125 || i == 128 {
+            assert_eq!(out[0], 0.2);
+            assert_eq!(out[126], 0.);
+        }
     }
     let mut refused = false;
     for _ in 0..3000 {
