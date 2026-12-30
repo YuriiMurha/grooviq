@@ -8,35 +8,69 @@ const end = (clip: AutomationClip) => clip.startTick + clip.content.lengthTicks;
 const audible = (clip: AutomationClip, muted: Set<number>) =>
   !clip.muted && !muted.has(clip.track) && clip.content.pointCount > 0;
 
+// Sweep from low to high layers. Each side's Fenwick tree stores the furthest
+// end among lower clips starting before a given tick. This avoids comparing
+// every pair when thousands of clips all overlap.
+function moves(clips: AutomationClip[], layers: Set<number>) {
+  const starts = clips.map(c => c.startTick).sort((a, b) => a - b);
+  const before = (tick: number) => {
+    let lo = 0, hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (starts[mid] < tick) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const lower = [new Uint32Array(starts.length + 1), new Uint32Array(starts.length + 1)];
+  let front = false, back = false;
+  for (const clip of clips.sort((a, b) => a.content.priority - b.content.priority)) {
+    const side = Number(layers.has(clip.content.priority));
+    const stop = end(clip);
+    for (let i = before(stop); i > 0; i -= i & -i) {
+      if (lower[1 - side][i] <= clip.startTick) continue;
+      if (side) back = true;
+      else front = true;
+      break;
+    }
+    if (front && back) break;
+    for (let i = before(clip.startTick) + 1; i <= starts.length; i += i & -i) {
+      lower[side][i] = Math.max(lower[side][i], stop);
+    }
+  }
+  return { front, back };
+}
+
 export function automationOrder(page: Pick<ArrangementPage, "clips" | "tracks">, selection: readonly ClipSummary[]) {
   const selected = selection.filter(isAutomation);
   if (!selected.length) return null;
   const ids = selected.map(c => c.id);
   const layers = new Set(selected.map(c => c.content.priority));
-  const muted = new Set(page.tracks.filter(t => t.mute).map(t => t.id));
-  const peers = page.clips.filter(isAutomation).filter(c => audible(c, muted));
+  const targets = new Map<string, AutomationClip[]>();
+  for (const clip of selected) targets.set(key(clip), []);
+  for (const clip of page.clips) if (isAutomation(clip)) targets.get(key(clip))?.push(clip);
+
   let front = false, back = false;
+  for (const clips of targets.values()) {
+    const change = moves(clips, layers);
+    front ||= change.front;
+    back ||= change.back;
+    if (front && back) break;
+  }
+
+  // Order applies to the whole layer, but the sentence describes only what
+  // plays during the inspected fragment.
   let status = "";
   if (selected.length === 1) {
     const clip = selected[0];
-    let winner = clip;
-    if (audible(clip, muted)) for (const other of peers) {
-      if (key(clip) !== key(other) || end(clip) <= other.startTick || end(other) <= clip.startTick) continue;
-      if (other.content.priority > winner.content.priority) winner = other;
-      back ||= other.content.priority < clip.content.priority;
-    }
-    front = winner !== clip;
-    status = front ? `Behind ${winner.name}` : back ? "In front" : "";
-  } else {
-    // A group only competes with layers outside the selection.
-    const until = new Map<string, number[]>();
-    for (const clip of peers.sort((a, b) => a.startTick - b.startTick)) {
-      const target = key(clip);
-      const ends = until.get(target) ?? [0, 0];
-      const side = Number(layers.has(clip.content.priority));
-      if (ends[1 - side] > clip.startTick) { front = back = true; break; }
-      ends[side] = Math.max(ends[side], end(clip));
-      until.set(target, ends);
+    const muted = new Set(page.tracks.filter(t => t.mute).map(t => t.id));
+    if (audible(clip, muted)) {
+      let winner = clip;
+      for (const other of targets.get(key(clip))!) {
+        if (other.id === clip.id || end(clip) <= other.startTick || end(other) <= clip.startTick) continue;
+        if (audible(other, muted) && other.content.priority > winner.content.priority) winner = other;
+        status = winner === clip ? "In front" : `Behind ${winner.name}`;
+      }
     }
   }
   return { ids, front, back, status };

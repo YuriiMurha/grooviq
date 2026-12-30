@@ -450,9 +450,32 @@ test.describe("overlapping automation clips", () => {
     const before = (await readArrangement(app)).clips;
     await playlist.getByRole("button", { name: "Bring to front" }).press("Enter");
     await expect.poll(async () => (await readArrangement(app)).clips).not.toEqual(before);
+    const front = playlist.getByRole("button", { name: "Bring to front" });
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await expect(front).toBeDisabled();
+    await expect(playlist.getByRole("button", { name: "Send to back" })).toBeEnabled();
+    await front.press("Enter");
     expect(await mock.calls("arrangement_edit")).toHaveLength(1);
     await app.keyboard.press("ControlOrMeta+z");
     await expect.poll(async () => (await readArrangement(app)).clips).toEqual(before);
+  });
+
+  test("moves a muted layer before unmuting and reports only the audible winner", async ({ app }) => {
+    const { select, dock, playlist, canvas } = await openPlaylist(app);
+    await select("Pan sweep · Track 1 · 0 ticks");
+    const front = dock.getByRole("button", { name: "Bring to front" });
+    const back = dock.getByRole("button", { name: "Send to back" });
+    await playlist.getByRole("button", { name: "Mute selected clip", exact: true }).click();
+    await expect(front).toHaveAccessibleDescription("");
+    await expect(front).toBeEnabled();
+    await front.press("Enter");
+    await expect(canvas).toHaveAttribute("aria-disabled", "false");
+    await expect(back).toBeEnabled();
+    await select("Drift · Track 1 · 1920 ticks");
+    await expect(front).toHaveAccessibleDescription("Behind Return");
+    await select("Pan sweep · Track 1 · 0 ticks");
+    await playlist.getByRole("button", { name: "Unmute selected clip", exact: true }).click();
+    await expect(back).toHaveAccessibleDescription("In front");
   });
 
   test("orders with the keyboard and restores the previous winner in one Undo", async ({ app, mock }) => {

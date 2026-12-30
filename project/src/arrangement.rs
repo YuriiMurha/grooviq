@@ -12,7 +12,7 @@ pub const MAX_CLIPS: usize = 100_000;
 pub const MAX_AUDIO_ASSETS: usize = 4096;
 pub const MAX_AUTOMATION_POINTS: usize = 16_384;
 pub const MAX_TOTAL_AUTOMATION_POINTS: usize = 1_000_000;
-fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>, const N: usize>(
+pub(crate) fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>, const N: usize>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
     struct List<T, const N: usize>(std::marker::PhantomData<T>);
@@ -30,19 +30,29 @@ fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>, const N: usize>(
                     }
                     break;
                 }
-                let Some(x) = a.next_element::<crate::reading::Named<T>>()? else {
+                let Some(x) = a.next_element::<T>()? else {
                     break;
                 };
                 if N == MAX_AUTOMATION_POINTS && !crate::reading::retain_automation_point() {
                     return Err(A::Error::custom("total automation point limit exceeded"));
                 }
-                v.push(x.0);
+                v.push(x);
             }
             Ok(v)
         }
     }
     d.deserialize_seq(List::<T, N>(std::marker::PhantomData))
 }
+
+fn bounded_named<'de, D: Deserializer<'de>, T: Deserialize<'de>, const N: usize>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    Ok(bounded::<_, crate::reading::Named<T>, N>(d)?
+        .into_iter()
+        .map(|item| item.0)
+        .collect())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
@@ -54,11 +64,11 @@ pub enum PlayMode {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Arrangement {
-    #[serde(default, deserialize_with = "bounded::<_, _, MAX_TRACKS>")]
+    #[serde(default, deserialize_with = "bounded_named::<_, _, MAX_TRACKS>")]
     pub tracks: Vec<PlaylistTrack>,
-    #[serde(default, deserialize_with = "bounded::<_, _, MAX_CLIPS>")]
+    #[serde(default, deserialize_with = "bounded_named::<_, _, MAX_CLIPS>")]
     pub clips: Vec<Clip>,
-    #[serde(default, deserialize_with = "bounded::<_, _, MAX_AUDIO_ASSETS>")]
+    #[serde(default, deserialize_with = "bounded_named::<_, _, MAX_AUDIO_ASSETS>")]
     pub audio_assets: Vec<AudioAsset>,
     #[serde(default, deserialize_with = "crate::reading::named_option")]
     pub loop_region: Option<LoopRegion>,
@@ -323,7 +333,7 @@ struct ContentFields {
 #[derive(Deserialize)]
 #[serde(transparent)]
 pub(crate) struct Points(
-    #[serde(deserialize_with = "bounded::<_, _, MAX_AUTOMATION_POINTS>")]
+    #[serde(deserialize_with = "bounded_named::<_, _, MAX_AUTOMATION_POINTS>")]
     pub(crate)  Vec<AutomationPoint>,
 );
 fn required<T, E: Error>(value: Option<T>, name: &'static str) -> Result<T, E> {

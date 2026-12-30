@@ -137,32 +137,12 @@ struct EditFields {
     #[serde(default, deserialize_with = "read_region")]
     region: Option<Option<LoopRegion>>,
 }
-struct ClipIds(Vec<u32>);
-impl<'de> Deserialize<'de> for ClipIds {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Ids;
-        impl<'de> serde::de::Visitor<'de> for Ids {
-            type Value = ClipIds;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a list of clip IDs")
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut a: A,
-            ) -> Result<ClipIds, A::Error> {
-                let mut ids = Vec::new();
-                while let Some(id) = a.next_element()? {
-                    if ids.len() == MAX_CLIPS {
-                        return Err(serde::de::Error::custom("Too many selected clips"));
-                    }
-                    ids.push(id);
-                }
-                Ok(ClipIds(ids))
-            }
-        }
-        d.deserialize_seq(Ids)
-    }
-}
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct ClipIds(
+    #[serde(deserialize_with = "crate::arrangement::bounded::<_, _, MAX_CLIPS>")] Vec<u32>,
+);
+
 fn read_region<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Option<LoopRegion>>, D::Error> {
