@@ -13,6 +13,7 @@
   gap: 8px;
 }
 
+.kit-menu-detail,
 .kit-menu .menu-item kbd {
   margin-left: auto;
   padding-left: 16px;
@@ -60,4 +61,18 @@
   border-radius: var(--radius-s);
   overflow-wrap: anywhere;
   font: 600 12px/1.4 var(--font);
+}
+
+.kit-menu-heading,
+.kit-menu-note {
+  display: block;
+  padding: 6px 8px;
+}
+
+.kit-menu-heading {
+  border-bottom: 1px solid var(--line);
+}
+
+.kit-menu-note {
+  color: var(--muted);
 }

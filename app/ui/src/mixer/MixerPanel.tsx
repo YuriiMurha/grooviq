@@ -2,6 +2,7 @@ import { useState, type ReactNode, type Ref, type RefObject } from "react";
 import type { MixerInsertDetail } from "../api/mixer";
 import { ListPicker } from "../layout/ListPicker";
 import type { LiveFrame } from "../live/decode";
+import { DelayMenu } from "./DelayMenu";
 import { Mixer } from "./Mixer";
 import type { MixerTarget } from "./mixerHost";
 import type { MeterSource } from "./mixerModel";
@@ -17,6 +18,8 @@ export type MixerPanelInsertEditor = Readonly<{
 }>;
 
 export type MixerPanelProps = Readonly<{
+  outputId?: string;
+  sampleRate?: number;
   openingChannel?: number | null;
   reveal?: MixerTarget;
   availableHeight?: number;
@@ -80,8 +83,8 @@ function SourceAssignments({ routing, pending }: { routing: SourceRouting; pendi
 }
 
 /** Production mixer surface. Mount under ProjectContext. */
-export function MixerPanel({ openingChannel, reveal, availableHeight, focusRef, latestLive, meters, clearClip, renderInsertEditor }: MixerPanelProps) {
-  const { props, routing, error, pending, insert, refresh, revealSelected } =
+export function MixerPanel({ outputId, sampleRate, openingChannel, reveal, availableHeight, focusRef, latestLive, meters, clearClip, renderInsertEditor }: MixerPanelProps) {
+  const { props, binding, routing, error, pending, insert, refresh, revealSelected } =
     useMixerHost({ openingChannel, reveal, latestLive, meters, clearClip });
   const ownerTrack = props && insert && (props.master.id === insert.nodeId
     ? props.master : props.tracks.find(({ id }) => id === insert.nodeId));
@@ -117,7 +120,12 @@ export function MixerPanel({ openingChannel, reveal, availableHeight, focusRef, 
             {error?.nodeId === null && <button type="button" className="btn mx-panel-button" onClick={() => void refresh()}>Retry refresh</button>}
             <button type="button" className="btn mx-panel-button" disabled={pending} onClick={() => void routing.addTrack()}>Add track</button>
           </div>
-          <Mixer {...props} availableHeight={availableHeight} insertEditor={insertEditor} revealSelected={revealSelected} />
+          <Mixer {...props} availableHeight={availableHeight} insertEditor={insertEditor} revealSelected={revealSelected}
+            delayMenu={binding && <DelayMenu binding={binding} outputId={outputId} sampleRate={sampleRate}
+              open={(nodeId, slotId) => {
+                if (props.selectedId === nodeId) revealSelected.current?.();
+                void props.onCommand({ type: "openInsert", nodeId, slotId });
+              }} />} />
           <SourceAssignments routing={routing} pending={pending} />
         </>
       ) : (

@@ -16,7 +16,7 @@ type MountedWindow = Window & { visible: Window };
 
 /** The mixer: windowed vertical strips, the pinned master and the selected track's inspector. A
  * controlled component: the host's props are the truth, and every change is a command. */
-export function Mixer(props: MixerProps & { insertEditor?: ReactNode; availableHeight?: number; revealSelected?: Ref<() => void> }) {
+export function Mixer(props: MixerProps & { delayMenu?: ReactNode; insertEditor?: ReactNode; availableHeight?: number; revealSelected?: Ref<() => void> }) {
   const { tracks, master, effects, selectedId, error, meters, unsupported } = props;
   const travel = faderTravel(props.availableHeight);
   const latest = useRef(props);
@@ -220,6 +220,7 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode; availableH
           track={master}
           travel={travel}
           actions={actions}
+          delayMenu={props.delayMenu}
           masterOutput={master.outputLabel}
           routeTarget={preview?.targetId === master.id ? preview.kind : undefined}
           nodes={byId}
