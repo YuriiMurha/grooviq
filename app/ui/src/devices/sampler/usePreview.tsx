@@ -46,7 +46,7 @@ export function usePreview(channel: ChannelView, { identity, sound, view }: Retu
     current.current.stop();
     return true;
   };
-  useLayoutEffect(() => () => { stop(); }, [identity, source, selected]);
+  useLayoutEffect(() => () => { stop(); }, [identity, source]);
 
   const start = (dry: boolean, loop: boolean, key?: number) => {
     stop();

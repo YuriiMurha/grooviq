@@ -100,16 +100,30 @@ test("a successful start that arrives after closing is immediately released", as
   expect((await requests(mock)).some(r => r.kind === "progress")).toBe(false);
 });
 
-test("another channel and a new project each end the active audition", async ({ app, mock }) => {
+test("Repeat keeps playing while the keyboard follows another row until song Stop", async ({ app, mock }) => {
+  const { play, stop, repeat, original } = await open(app);
+  await original.click();
+  await repeat.click();
+  await play.click();
+  await expect.poll(() => starts(mock)).toEqual([[{ kind: "original" }, true]]);
+  await app.getByRole("button", { name: /^Kick / }).focus();
+  await expect.poll(async () => (await mock.calls("channel_select")).at(-1)?.args.channel).toBe(2);
+  await app.keyboard.press("z");
+  await expect.poll(async () => (await mock.calls("channel_note")).map(c => [c.args.channel, c.args.on]))
+    .toEqual([[2, true], [2, false]]);
+  expect(await stops(mock)).toEqual([]);
+  await expect(stop).toBeVisible();
+  await app.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect.poll(() => stops(mock)).toHaveLength(1);
+  await expect(play).toBeVisible();
+});
+
+test("a new project ends the active audition", async ({ app, mock }) => {
   const { play } = await open(app);
   await play.click();
-  await app.getByRole("button", { name: "Edit the Kick sampler" }).press("Enter");
-  await expect.poll(() => stops(mock)).toHaveLength(1);
-  await app.getByRole("button", { name: "Close the Kick sampler" }).click();
-  await play.click();
-  await expect.poll(() => starts(mock)).toHaveLength(2);
+  await expect.poll(() => starts(mock)).toHaveLength(1);
   await app.keyboard.press("ControlOrMeta+n");
-  await expect.poll(() => stops(mock)).toHaveLength(2);
+  await expect.poll(() => stops(mock)).toHaveLength(1);
   await expect.poll(() => mock.calls("project_new")).toHaveLength(1);
 });
 
