@@ -1,51 +1,76 @@
 import { Menu as Base } from "@base-ui/react/menu";
-import type { RefObject } from "react";
+import { useMemo, type ReactNode, type RefObject } from "react";
 import { Icon } from "./icons";
 import type { MenuEntry } from "./Menu";
 import "./menu.css";
 
 interface Props {
   label: string;
-  button: HTMLButtonElement;
+  button: HTMLElement;
+  context?: boolean;
+  continueTyping?: (key: string) => number;
+  point?: { x: number; y: number };
+  sideFallback?: boolean;
   popup: RefObject<HTMLDivElement | null>;
   initialIndex: number;
   items: (MenuEntry<string> & { pick: () => void })[];
   onClose: () => void;
 }
 
-export default function MenuPopup({ label, button, popup, initialIndex, items, onClose }: Props) {
+export default function MenuPopup({ label, button, popup, initialIndex, items, onClose, point, context, sideFallback, continueTyping }: Props) {
   // A body portal would sit behind a native dialog and outside the toolbar.
-  const layer = button.closest<HTMLDialogElement>("dialog[open]") ?? button.parentElement;
+  const layer = button.closest<HTMLDialogElement>("dialog[open]") ?? (context ? document.body : button.parentElement);
+  const anchor = useMemo(() => point ? { getBoundingClientRect: () => new DOMRect(point.x, point.y) } : button, [point, button]);
+  const groups: { label?: string; entries: ReactNode[] }[] = [];
+  items.forEach((item, index) => {
+    if (!index || item.group) groups.push({ label: item.group, entries: [] });
+    groups[groups.length - 1].entries.push(
+      <Base.Item key={item.action} aria-haspopup={item.dialog ? "dialog" : undefined} className="menu-item" label={item.label}
+        ref={index === initialIndex ? focusFirst : undefined} disabled={item.disabled}
+        role={item.checked ? (item.checked.kind === "radio" ? "menuitemradio" : "menuitemcheckbox") : "menuitem"}
+        aria-checked={item.checked?.value}
+        data-hint={item.hint}
+        onKeyDown={(event) => {
+          // The opening key may still be down when the first item takes focus.
+          if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+            event.preventBaseUIHandler();
+            event.preventDefault();
+          }
+        }}
+        onClick={() => {
+          button.focus({ preventScroll: true });
+          item.pick();
+        }}>
+        <Icon name={item.checked?.value ? "check" : item.icon} />
+        <span>{item.label}</span>
+        {item.shortcut && <kbd aria-hidden>{item.shortcut}</kbd>}
+      </Base.Item>
+    );
+  });
+
   return (
     <Base.Root open modal={false} onOpenChange={(open, details) => {
-      if (open || button.contains(details.event.target as Node)) return;
+      if (open || ((!context || button.matches('[aria-haspopup="menu"]')) && button.contains(details.event.target as Node))) return;
       onClose();
     }}>
       <Base.Portal container={layer}>
-        <Base.Positioner anchor={button} className="kit-menu-position" positionMethod="fixed" align="start" sideOffset={6}>
-          <Base.Popup ref={popup} className="menu kit-menu" aria-label={label} finalFocus={false}>
-            {items.map((item, index) => (
-              <Base.Item key={item.action} className="menu-item" label={item.label}
-                ref={index === initialIndex ? focusFirst : undefined} disabled={item.disabled}
-                role={item.checked ? (item.checked.kind === "radio" ? "menuitemradio" : "menuitemcheckbox") : "menuitem"}
-                aria-checked={item.checked?.value}
-                data-hint={item.hint}
-                onKeyDown={(event) => {
-                  // The opening key may still be down when the first item takes focus.
-                  if (event.repeat && (event.key === "Enter" || event.key === " ")) {
-                    event.preventBaseUIHandler();
-                    event.preventDefault();
-                  }
-                }}
-                onClick={() => {
-                  button.focus({ preventScroll: true });
-                  item.pick();
-                }}>
-                <Icon name={item.checked?.value ? "check" : item.icon} />
-                <span>{item.label}</span>
-                {item.shortcut && <kbd aria-hidden>{item.shortcut}</kbd>}
-              </Base.Item>
-            ))}
+        <Base.Positioner anchor={anchor} className="kit-menu-position" positionMethod="fixed" align="start"
+          sideOffset={point ? 0 : 6} collisionAvoidance={sideFallback || context ? { fallbackAxisSide: "end" } : undefined}>
+          <Base.Popup ref={popup} className={`menu kit-menu${sideFallback ? " add-menu" : context ? " row-menu" : ""}`} aria-label={label} finalFocus={false}
+            onKeyDownCapture={event => {
+              if (event.key.length !== 1 || event.key === " " || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing) return;
+              const next = continueTyping?.(event.key) ?? -1;
+              if (next < 0) return;
+              event.preventDefault();
+              event.stopPropagation();
+              event.currentTarget.querySelectorAll<HTMLElement>(".menu-item")[next]?.focus();
+            }}>
+            {groups.map(({ label, entries }) => label ? (
+              <Base.Group key={label}>
+                <Base.GroupLabel className="menu-label">{label}</Base.GroupLabel>
+                {entries}
+              </Base.Group>
+            ) : entries)}
           </Base.Popup>
         </Base.Positioner>
       </Base.Portal>

@@ -955,31 +955,24 @@ input[type="checkbox"] {
   .panel-rack { --rack-footer: 34px; }
 }
 
-.add-anchor {
-  position: relative;
+.row-actions {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: min(24px, var(--cell));
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--muted);
+  cursor: pointer;
 }
-
-.menu.add-menu,
-.menu.row-menu {
-  position: fixed;
-  top: auto;
-  min-width: min(220px, calc(100vw - 16px));
-  max-width: calc(100vw - 16px);
-  overflow: auto;
-  scroll-padding-block: 4px;
-  overscroll-behavior: contain;
+.row-actions:is(:hover, [aria-expanded="true"]) {
+  background: var(--raised);
   color: var(--text);
-  z-index: calc(var(--z-overlay) + 2); /* Keep the last preset above a toast in a short window. */
-}
-
-.menu-group {
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line-soft);
 }
 
 .menu-label {
-  display: block;
+  border-top: 1px solid var(--line-soft);
   padding: 4px 8px 2px;
   color: var(--faint);
   font-size: 11px;

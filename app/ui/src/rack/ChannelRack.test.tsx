@@ -92,6 +92,7 @@ describe("ChannelRack", () => {
     const { rerender } = render(workspace(KICK.id));
     const user = userEvent.setup();
     fireEvent.contextMenu(await screen.findByRole("button", { name: /^Kick/ }));
+    await act(() => vi.dynamicImportSettled());
     await user.click(screen.getByRole("menuitem", { name: "Duplicate channel" }));
     await waitFor(() => expect(duplicate).toHaveBeenCalledOnce());
     rerender(workspace(null));
@@ -237,6 +238,7 @@ describe("ChannelRack", () => {
     await rack();
     mocks.open.mockResolvedValueOnce(["/kit/Kick.wav", "/kit/Hat.flac"]);
     await user.click(screen.getByRole("button", { name: "+ Add channel" }));
+    await act(() => vi.dynamicImportSettled());
     await user.click(screen.getByRole("menuitem", { name: "Sample…" }));
     await waitFor(() => expect(engine.argsOf("channel_add")).toHaveLength(2));
     expect(mocks.open.mock.calls[0][0]).toMatchObject({
