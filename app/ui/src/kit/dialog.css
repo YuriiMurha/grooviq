@@ -1,0 +1,164 @@
+.modal .modal-actions { flex-wrap: wrap; }
+.modal-actions .btn.danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.modal-actions .btn.danger svg { color: var(--warn); }
+.modal-actions .btn.danger:hover { background: color-mix(in srgb, var(--warn) 14%, var(--panel)); }
+
+/* The native surface keeps the shell's shadow, backdrop and scroll bounds. */
+dialog.modal {
+  --primary: var(--accent);
+  --primary-text: var(--on-accent);
+  overscroll-behavior: contain;
+  scroll-padding: 10px;
+  h2 {
+    font-synthesis: none;
+    line-height: 24px;
+    margin-bottom: 12px;
+  }
+  .modal-message { line-height: 1.55; }
+  .modal-actions { margin-top: 20px; }
+  .modal-actions .btn { font-weight: 650; }
+  .btn.primary:not([aria-disabled=true]) {
+    background: var(--primary);
+    border-color: transparent;
+    color: var(--primary-text);
+  }
+  .btn:focus-visible { outline-offset: 3px; }
+  .field legend { color: var(--muted); }
+  .field input[type=radio] { accent-color: var(--primary); }
+  .progress { height: 10px; background: var(--well); }
+  .progress-fill { background: var(--primary); }
+}
+
+/* Riso Ink */
+:root[data-theme="riso"] .modal {
+  border-radius: 4px;
+  border-color: #6975b8;
+  background: linear-gradient(90deg, var(--panel) calc(100% - 9px), transparent 0),
+    radial-gradient(circle, #ff48b094 0 .8px, transparent 1px) right top / 4px 4px, var(--panel);
+  h2 { font: 600 16px/24px "Unbounded", var(--font); }
+  .btn { border-radius: 2px; border-color: #6975b8; }
+  .btn.primary:not([aria-disabled=true]) { box-shadow: 2px 2px var(--ink-1b); }
+  .progress { border-radius: 1px; box-shadow: 2px 2px var(--ink-1b); }
+  .progress-fill { background: var(--ink-5); }
+}
+
+/* Slate System */
+:root[data-theme="slate-system"] .modal {
+  border-color: #8592a0;
+  border-radius: 5px;
+  background: linear-gradient(90deg, var(--select) 3px, transparent 3px), var(--panel);
+  h2 { font: 560 16px/24px "JetBrains Mono", var(--font); letter-spacing: -.025em; }
+  .btn { border-radius: 3px; border-color: #8592a0; }
+  .btn.primary:not([aria-disabled=true]) { box-shadow: inset 0 -2px #fff; }
+  .progress {
+    border-radius: 0;
+    background: repeating-linear-gradient(90deg, transparent 0 9px, #8592a0 9px 10px), var(--well);
+  }
+  .progress-fill { background: var(--select); }
+}
+
+/* Taste */
+:root[data-theme="taste"] .modal {
+  --primary: #f7d772;
+  border-color: #777a7b #515457 #161719;
+  background: linear-gradient(#414446, #292b2e 46%, #232528);
+  h2 { font: 500 20px/24px "Fira Sans Condensed", var(--font); text-shadow: 0 1px #000; }
+  .btn:not([aria-disabled=true], :disabled) {
+    background: linear-gradient(#515457, #373a3d);
+    box-shadow: inset 0 1px #fff3, 0 2px 3px #0008;
+    border-color: #161719;
+    text-shadow: 0 1px #0009;
+  }
+  .btn.primary:not([aria-disabled=true]) { background: linear-gradient(#ffe69e, #d6ad4b); text-shadow: 0 1px #fff6; }
+  .progress { box-shadow: inset 0 2px 4px #000c, 0 1px #fff3; }
+  .progress-fill { box-shadow: inset 0 1px #fffa, inset 0 -2px #80460580; }
+}
+
+/* Luminous */
+:root[data-theme="luminous"] .modal {
+  --primary: var(--ink-5);
+  --primary-text: var(--well);
+  border-radius: 18px;
+  border-color: #4a5164;
+  background: radial-gradient(ellipse at 9% -22%, #28324c, transparent 78%), var(--panel);
+  h2 { font: 520 18px/24px "Onest", var(--font); }
+  .btn { border-radius: 18px; border-color: #646979; }
+  .btn.primary:not([aria-disabled=true]), .progress { box-shadow: 0 0 12px #72ecd52e; }
+  .progress { border-radius: 8px; }
+  .progress-fill { border-radius: inherit; background: linear-gradient(90deg, var(--ink-2), var(--ink-5)); }
+}
+
+/* Industrial */
+:root[data-theme="industrial"] .modal {
+  border-color: #6a6d72;
+  background: linear-gradient(#222428, var(--panel) 46px);
+  h2 {
+    font: 620 18px/24px "Saira", var(--font);
+    padding-left: 16px;
+    background: repeating-linear-gradient(0deg, var(--accent) 0 3px, transparent 3px 5px) left center / 8px 18px no-repeat;
+  }
+  .btn { border-color: #64676c; box-shadow: inset 0 -3px #0005; }
+  .progress { position: relative; }
+  .progress::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(90deg, transparent 0 7px, var(--well) 7px 9px);
+  }
+}
+
+/* Console */
+:root[data-theme="console"] .modal {
+  --primary: #f0bf61;
+  border-color: #64726a #3a4942 #111915;
+  background: linear-gradient(#26342e, var(--panel) 63%);
+  h2 {
+    font: 640 16px/24px "Shantell Sans", var(--font);
+    width: fit-content;
+    padding-inline: 8px;
+    background: var(--ink-3);
+    color: var(--well);
+    box-shadow: 1px 2px #0e1511;
+  }
+  .btn:not([aria-disabled=true], :disabled) { border-color: #101914; background: linear-gradient(#405049, #2d3b35); box-shadow: inset 0 1px #fff3, inset 0 -3px #0006; }
+  .progress { position: relative; border-radius: 2px; box-shadow: 0 1px #fff2; }
+  .progress::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(90deg, transparent 0 4px, #11191599 4px 5px);
+  }
+}
+
+:root[data-theme] .modal .modal-actions .btn.danger { border-color: var(--warn); box-shadow: inset 3px 0 var(--warn); }
+:root[data-theme] .modal .modal-actions .btn.primary.danger {
+  background: var(--warn);
+  color: var(--well);
+  text-shadow: none;
+  svg { color: currentColor; }
+}
+:root[data-theme] .modal .modal-actions .btn:not([aria-disabled=true], :disabled):hover {
+  border-color: var(--text);
+}
+:root[data-theme] .modal .modal-actions .btn:not([aria-disabled=true], :disabled):active {
+  box-shadow: inset 0 2px 3px var(--control-shadow);
+}
+@media (max-height: 340px) {
+  dialog.modal {
+    /* The fixed hint can wrap to two lines at 450 px. */
+    bottom: 48px;
+    max-height: calc(100dvh - 60px);
+    padding: 12px 16px;
+    fieldset.field { position: relative; padding-inline-start: 100px; }
+    .field legend { position: absolute; top: 0; left: 0; width: auto; margin: 0; line-height: 20px; }
+    .field { min-width: 0; gap: 4px 10px; }
+    h2 { margin-bottom: 8px; }
+    .modal-actions { margin-top: 12px; }
+    .field, .modal-message { margin-bottom: 8px; }
+  }
+}

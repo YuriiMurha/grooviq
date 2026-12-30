@@ -17,7 +17,7 @@ export function RecoveryDialog({ savedAt, restore, discard }: {
         title="Permanently delete this autosave?"
         message={`The autosave from ${when} may be your only copy of these changes. You can’t undo this.`}
         actions={[
-          { label: "Delete autosave", hint: "Permanently deletes the autosave.", onSelect: discard },
+          { label: "Delete autosave", danger: true, hint: "Permanently deletes the autosave.", onSelect: discard },
           { label: "Cancel deletion", hint: "Returns to the recovery options.", primary: true, onSelect: cancel },
         ]}
         onDismiss={cancel}
@@ -31,7 +31,7 @@ export function RecoveryDialog({ savedAt, restore, discard }: {
       message={`Grooviq closed unexpectedly. Restore the autosave from ${when}?`}
       actions={[
         { label: "Restore", hint: "Opens the autosave with your unsaved changes.", primary: true, onSelect: restore },
-        { label: "Discard…", hint: "Asks before deleting the autosave.", onSelect: () => setConfirming(true) },
+        { label: "Discard…", danger: true, hint: "Asks before deleting the autosave.", onSelect: () => setConfirming(true) },
       ]}
     />
   );

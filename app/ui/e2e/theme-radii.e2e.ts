@@ -301,7 +301,9 @@ test.describe("CSS corner roles", () => {
     await mock.eval("(m) => { m.queueDialog('/qa/out/radii.wav'); m.holdCommand('project_export'); }");
     try {
       await dialog.getByRole("button", { name: "Export…" }).click();
-      await check([[dialog.getByRole("progressbar", { name: "Export progress" }), 2]]);
+      await check([[dialog.getByRole("progressbar", { name: "Export progress" }), {
+        riso: 1, "slate-system": 0, industrial: 0, taste: 2, luminous: 8, console: 2,
+      }]]);
     } finally {
       await mock.eval("(m) => m.releaseCommand('project_export')");
     }

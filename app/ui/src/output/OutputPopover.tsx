@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { moveTab } from "../kit/focus";
 import { Icon } from "../kit/icons";
 import { SYSTEM_DEFAULT, type LogEntry, type Output } from "../audio";
 import { AudioLog } from "../log/AudioLog";
@@ -86,7 +87,7 @@ export function OutputPopover({ outputs, chosen, guard, log, appearance, onTheme
   const defaultName = outputs.find((o) => o.isDefault)?.name;
   const toneLabel = tone ? "Stop tone" : "Test tone";
   return (
-    <div ref={box} className="popover" role="dialog" aria-label="Settings" tabIndex={-1}>
+    <div ref={box} className="popover" role="dialog" aria-label="Settings" tabIndex={-1} onKeyDown={e => moveTab(e.currentTarget, e, false)}>
       <div className="settings-title">
         <h2>Settings</h2>
         <span ref={more} hidden>More below <Icon name="chevron-down" size={10} /></span>

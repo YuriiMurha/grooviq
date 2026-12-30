@@ -2,8 +2,7 @@ import { useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type P
 import { DeviceScale } from "./deviceScale";
 import { DESIGN_H, DESIGN_W, type DeviceViewport, type Placement } from "./windowPlacement";
 import { moveDevice, useDeviceLocation } from "./windows";
-
-const FOCUSABLE = "button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])";
+import { FOCUSABLE, moveTab } from "../kit/focus";
 
 interface Props {
   /** The channel's name. */
@@ -53,16 +52,7 @@ export function DeviceWindow({ title, device, color, channelId, z, toolbar, open
       e.stopPropagation();
       e.preventDefault();
       if (!e.repeat) onClose();
-    } else if (e.key === "Tab" && box.current) {
-      // Tab cycles inside the window, the same in every engine (WebKit's own Tab skips buttons,
-      // which would let focus out). A radio group is one stop: its checked button.
-      const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => el.tabIndex >= 0);
-      if (items.length === 0) return;
-      e.preventDefault();
-      const at = items.indexOf(document.activeElement as HTMLElement);
-      const next = at < 0 ? (e.shiftKey ? items.length - 1 : 0) : (at + (e.shiftKey ? -1 : 1) + items.length) % items.length;
-      items[next].focus();
-    }
+    } else moveTab(e.currentTarget, e, true);
   };
 
   const onBarDown = (e: PointerEvent<HTMLDivElement>) => {
