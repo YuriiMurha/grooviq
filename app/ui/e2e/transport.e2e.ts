@@ -1,5 +1,6 @@
 // Owner checklist 9, 10 and 12: Space after the transport fields, swing released outside, and
 // the pattern length changed while playing.
+import { expectChoicesReachable } from "./listPickerHelpers";
 import { themes } from "../src/theme/preference";
 import type { Locator, Page } from "@playwright/test";
 import { expect, position, project, soundsFor, test, type Mock } from "./fixture";
@@ -224,6 +225,7 @@ test("the time signature list stays on screen and scrolls to the highlight witho
       await app.keyboard.press("End");
       await expect(list.getByRole("option").last()).toBeInViewport({ ratio: 1 });
       await expect(list).toBeInViewport({ ratio: 1 });
+      await expectChoicesReachable(list);
       await info.attach(`picker-${id}-${width}.png`, { body: await app.screenshot({ scale: "css" }), contentType: "image/png" });
       await app.keyboard.press("Escape");
       await expect(trigger).toBeFocused();

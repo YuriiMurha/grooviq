@@ -1,3 +1,4 @@
+import { expectChoicesReachable } from "./listPickerHelpers";
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { parseColor } from "../src/rack/palette";
@@ -175,6 +176,7 @@ test("the preset list takes the first Escape and leaves its device open in every
     await expect(list).toBeFocused();
     await app.keyboard.press("End");
     await expect(list.getByRole("option").last()).toBeInViewport({ ratio: 1 });
+    await expectChoicesReachable(list);
     await info.attach(`preset-${id}-1280.png`, { body: await app.screenshot({ scale: "css" }), contentType: "image/png" });
     await app.keyboard.press("Escape");
     await expect(list).toBeHidden();

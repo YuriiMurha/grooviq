@@ -32,3 +32,17 @@ export async function confirmPickerWithArrows(
   }
   await expect(trigger).toHaveAccessibleName(`${label}: ${next}`);
 }
+
+/** In-viewport options can still be covered by an app notification. */
+export async function expectChoicesReachable(list: Locator) {
+  const blocked = await list.evaluate(box => {
+    const bounds = box.getBoundingClientRect();
+    return [...box.querySelectorAll('[role="option"]')].flatMap(row => {
+      const rect = row.getBoundingClientRect();
+      const y = rect.top + rect.height / 2;
+      if (y < bounds.top || y > bounds.bottom) return [];
+      return row.contains(document.elementFromPoint(rect.left + rect.width / 2, y)) ? [] : [row.textContent];
+    });
+  });
+  expect(blocked).toEqual([]);
+}
