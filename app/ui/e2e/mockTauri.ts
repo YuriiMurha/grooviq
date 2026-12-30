@@ -2920,6 +2920,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     arrangement_mode: workspaceMode,
     arrangement_loop: nativeArrangementOnly,
     arrangement_seek: seekArrangementTransport,
+    mixer_delay: nativeMixerOnly,
     mixer_view: mixerSnapshot,
     mixer_edit: ({ requestJson }) => {
       const current = liveMixer();

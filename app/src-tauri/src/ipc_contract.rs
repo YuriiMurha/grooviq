@@ -11,6 +11,7 @@ use std::{
 use ts_rs::{Config, TS, TypeVisitor};
 
 const MIGRATED: &[&str] = &[
+    "mixer_cmds::mixer_delay",
     "mixer_cmds::mixer_fader_live",
     "arrangement_cmds::arrangement_curve",
     "arrangement_cmds::arrangement_edit",

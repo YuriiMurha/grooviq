@@ -503,6 +503,9 @@ fn ts_type(
             "Array<{}>",
             render_type(value, imports, declarations)?
         )),
+        ("crate::mixer_cmds::DelayReply", []) => {
+            Ok(declarations.reference::<crate::mixer_cmds::DelayReply>())
+        }
         ("crate::notes_cmds::AutomationCapture", []) => {
             Ok(declarations.reference::<crate::notes_cmds::AutomationCapture>())
         }

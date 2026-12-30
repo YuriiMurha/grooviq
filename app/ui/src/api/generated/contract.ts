@@ -280,6 +280,18 @@ lengthTicks: number,
  */
 pointCount: number, sourceId?: number, };
 
+export type DelayReply = {
+/**
+ * JSON range: 0 through 2^53 - 1 project replacements.
+ */
+generation: number,
+/**
+ * JSON range: 0 through 2^53 - 1 arrangement edits.
+ */
+revision: number, sampleRate: number, delay: MixerDelay, };
+
+export type DetectorDelay = { from: number, pre: boolean, arrivalFrames: number, waitFrames: number, critical: boolean, };
+
 export type DuplicatedChannel = { id: number, view: ProjectView, };
 
 export type Edit = { "kind": "removeChannel", channel: number, } | { "kind": "setChannelMix", channel: number, volume: number, pan: number, mute: boolean, solo: boolean, } | { "kind": "setSamplerParam", channel: number, param: string, value: number, } | { "kind": "toggleStep", channel: number, step: number, } | { "kind": "setStepVelocity", channel: number, step: number, velocity: number, } | { "kind": "clearStep", channel: number, step: number, } | { "kind": "setPatternLength", steps: number, } | { "kind": "setSwing", swing: number, } | { "kind": "setTempo", bpm: number, } | { "kind": "setTimeSignature", beats: number, unit: number, } | { "kind": "setInstrumentParam", channel: number, param: string, value: number, } | { "kind": "setInstrumentParams", channel: number, values: Array<InstrumentParam>, } | { "kind": "loadSynthPreset", channel: number, preset: string, } | { "kind": "setChoke", channel: number, group: number, } | { "kind": "setProjectKey", key: ProjectKey | null, };
@@ -320,6 +332,10 @@ token: string, label: string, value: HistoryValue | null, pattern: number | null
 export type HistoryRefusalReason = "recordingSettling";
 
 export type HistoryValue = { "kind": "instrument", instrument: ChannelKind, values: Array<InstrumentParam>, } | { "kind": "mix", volume: number, pan: number, mute: boolean, solo: boolean, } | { "kind": "tempo", bpm: number, } | { "kind": "swing", swing: number, } | { "kind": "length", steps: number, } | { "kind": "key", key: ProjectKey | null, } | { "kind": "choke", group: number, } | { "kind": "preset", name: string | null, } | { "kind": "rename", name: string, };
+
+export type Input = { "main": number } | { "send": { id: number, from: number, } } | { "channel": number } | { "audioTrack": number };
+
+export type InputDelay = { source: Input, arrivalFrames: number, waitFrames: number, critical: boolean, };
 
 export type InstrumentParam = { param: string, value: number, };
 
@@ -366,6 +382,8 @@ endTick: number, enabled: boolean, };
 export type MediaRequestId = number;
 
 export type MidiInputView = { id: string, name: string, enabled: boolean, };
+
+export type MixerDelay = { masterFrames: number, tracks: Array<TrackDelay>, };
 
 export type NewNote = { channel: number, tick: number, length: number, key: number, velocity: number, slide: boolean, };
 
@@ -670,6 +688,8 @@ export type SamplerWriteMode = "notes" | "steps";
 
 export type SegmentMode = "linear" | "hold";
 
+export type StageDelay = { insert: number, arrivalFrames: number, effectFrames: number, waitFrames: number, critical: boolean, detectors: Array<DetectorDelay>, };
+
 export type TimeSignature = {
 /**
  * 1..=16.
@@ -679,6 +699,12 @@ beats: number,
  * The note value of a beat: 2, 4, 8 or 16.
  */
 unit: number, };
+
+export type TrackDelay = { track: number, inputFrames: number, outputFrames: number, effectFrames: number,
+/**
+ * Waiting on the audio chain itself, after its inputs have been aligned.
+ */
+stageWaitFrames: number, critical: boolean, inputs: Array<InputDelay>, stages: Array<StageDelay>, };
 
 export type TrimReply = { "status": "applied", state: TrimView, changed: boolean, } | { "status": "refused", state: TrimView | null, message: string, };
 
@@ -734,6 +760,7 @@ export type CommandMap = {
   metronome_set: { args: { on: boolean }; reply: null };
   midi_inputs: { args: undefined; reply: Array<MidiInputView> };
   midi_set_enabled: { args: { id: string; enabled: boolean }; reply: null };
+  mixer_delay: { args: undefined; reply: DelayReply };
   mixer_fader_live: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; track: number; field: string; value?: number | null }; reply: null };
   notes_edit: { args: { edit: NotesEdit }; reply: NotesAck };
   pattern_edit: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; /** JSON range: 0 through 2^53 - 1 pattern list changes. */ revision: number; edit: PatternEdit }; reply: PatternReply };
