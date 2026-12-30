@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { ContextMenu } from "../../kit/Menu";
+import { PointPopover } from "../../kit/AnchoredPanel";
 import type { ArrangementStamp } from "../../api/arrangement";
 import type { ProjectView } from "../../api/project";
 import { ListPicker } from "../../layout/ListPicker";
@@ -15,6 +16,7 @@ import { pointTarget } from "./target";
 import "./automation.css";
 
 type Props = {
+  onError: (message: string) => void;
   model: PlaylistModel;
   rulerPosition: { readonly current: number | null };
   children: ReactNode;
@@ -28,6 +30,7 @@ type Invocation = {
   value: number;
   anchor: HTMLElement;
   at: Point;
+  placing?: boolean;
   track: number | null;
   starts: readonly StartChoice[];
 };
@@ -35,7 +38,7 @@ type Invocation = {
 const startNames: Record<StartChoice, string> = { playhead: "Playhead", loop: "Loop start", song: "Song start" };
 const sameStamp = (a: ArrangementStamp | null | undefined, b: ArrangementStamp) => a?.generation === b.generation && a.revision === b.revision;
 
-export function AutomationCreation({ model, rulerPosition, children }: Props) {
+export function AutomationCreation({ model, rulerPosition, children, onError }: Props) {
   const { view } = useProject();
   const [invocation, setInvocation] = useState<Invocation | null>(null);
   const selection = useRef<PlaylistSelection | null>(null);
@@ -46,7 +49,8 @@ export function AutomationCreation({ model, rulerPosition, children }: Props) {
     return () => { readers.delete(hasActiveChanges); };
   }, []);
   const setSelection = useCallback((next: PlaylistSelection | null) => { selection.current = next; }, []);
-  const dismiss = useCallback(() => setInvocation(null), []);
+  // A late close from the context menu must not dismiss its placement question.
+  const dismiss = useCallback(() => setInvocation(current => current === invocation ? null : current), [invocation]);
   const snapshot = model.state.snapshot;
   const active = invocation && invocation.sessionView === view && invocation.replacements === projectGeneration() &&
     sameStamp(snapshot, invocation.stamp) && !model.state.busy && model.state.media === null && !model.state.requiresRefresh ? invocation : null;
@@ -106,96 +110,67 @@ export function AutomationCreation({ model, rulerPosition, children }: Props) {
     }
   };
 
-  return <AutomationCreationContext.Provider value={{ open, setSelection, registerDeviceGesture, captureEditGuard }}>
-    {children}
-    {active && snapshot && createPortal(<CreationMenu request={active} tracks={snapshot.tracks}
-      starts={active.starts} dismiss={dismiss} submit={(track, start) => { void submit(active, track, start); }} />, document.body)}
-  </AutomationCreationContext.Provider>;
-}
-
-function CreationMenu({ request, tracks, starts, dismiss, submit }: {
-  request: Invocation;
-  tracks: readonly { id: number; name: string }[];
-  starts: readonly StartChoice[];
-  dismiss: () => void;
-  submit: (track: TrackChoice, start: StartChoice) => void;
-}) {
-  const [choose, setChoose] = useState(false);
-  const [track, setTrack] = useState<TrackChoice | null>(request.track);
-  const [start, setStart] = useState<StartChoice | null>(starts.length === 1 && starts[0] === "song" ? null : starts[0]);
-  const box = useRef<HTMLDivElement>(null);
-  const action = useRef<HTMLButtonElement>(null);
-  const choices = useRef<HTMLDivElement>(null);
-
   useEffect(() => {
-    const dismissOutside = (event: Event) => {
-      if (event.target instanceof Node && !box.current?.contains(event.target)) dismiss();
-    };
+    if (!active) return;
     const observer = new MutationObserver(() => {
-      if (modalIsOpen() || !request.anchor.isConnected) dismiss();
+      if (modalIsOpen() || !active.anchor.isConnected) dismiss();
     });
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-modal"] });
-    window.addEventListener("pointerdown", dismissOutside, true);
-    window.addEventListener("wheel", dismissOutside, { capture: true, passive: true });
-    window.addEventListener("blur", dismiss);
     const offTransition = registerGestureCancellation(dismiss);
     const offReplacement = onProjectReplacing(dismiss);
     return () => {
       observer.disconnect();
-      window.removeEventListener("pointerdown", dismissOutside, true);
-      window.removeEventListener("wheel", dismissOutside, true);
-      window.removeEventListener("blur", dismiss);
       offTransition();
       offReplacement();
     };
-  }, [dismiss, request.anchor]);
+  }, [dismiss, active]);
 
-  useEffect(() => {
-    if (choose) choices.current?.querySelector<HTMLElement>('button:not([aria-disabled="true"]):not([disabled])')?.focus({ preventScroll: true });
-    else action.current?.focus({ preventScroll: true });
-  }, [choose]);
+  return <AutomationCreationContext.Provider value={{ open, setSelection, registerDeviceGesture, captureEditGuard }}>
+    {children}
+    {active && snapshot && (active.placing
+      ? <Placement request={active} tracks={snapshot.tracks} dismiss={dismiss}
+          submit={(track, start) => { void submit(active, track, start); }} />
+      : <ContextMenu dismissOnWheel label="Parameter actions" button={active.anchor} point={active.at} onClose={dismiss} onError={onError}
+          items={[{ action: "create", label: "Create automation clip", icon: "plus", pick: () => {
+            if (active.track !== null && active.starts.length === 1 && active.starts[0] !== "song") {
+              dismiss();
+              void submit(active, active.track, active.starts[0]);
+            } else setInvocation({ ...active, placing: true });
+          } }]} />)}
+  </AutomationCreationContext.Provider>;
+}
 
+function Placement({ request, tracks, dismiss, submit }: {
+  request: Invocation;
+  tracks: readonly { id: number; name: string }[];
+  dismiss: () => void;
+  submit: (track: TrackChoice, start: StartChoice) => void;
+}) {
+  const { starts } = request;
+  const [track, setTrack] = useState<TrackChoice | null>(request.track);
+  const [start, setStart] = useState<StartChoice | null>(starts[0] === "song" ? null : starts[0]);
   const close = () => {
     if (request.anchor.isConnected && !modalIsOpen() && !isProjectReplacing()) request.anchor.focus({ preventScroll: true });
     dismiss();
   };
+  const ready = track !== null && start !== null && starts.includes(start);
   const accept = () => {
-    if (track === null || start === null || !starts.includes(start)) return;
+    if (!ready) return;
     close();
     submit(track, start);
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-    } else if (event.key === "Tab" && !choose) {
-      close();
-    }
-  };
-
-  const at = {
-    left: Math.max(8, Math.min(request.at.x, window.innerWidth - 288)),
-    ...(window.innerHeight - request.at.y < (choose ? 220 : 48) ? { bottom: Math.max(8, window.innerHeight - request.at.y) } : { top: request.at.y }),
-  };
-  return <div ref={box} role={choose ? "dialog" : "menu"} aria-label={choose ? "Automation clip placement" : "Parameter actions"}
-    className="menu row-menu automation-create" style={at} onKeyDown={onKeyDown}
-    onBlur={event => { if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) dismiss(); }}>
-    {!choose ? <button ref={action} role="menuitem" className="menu-item" type="button"
-      onClick={() => { if (track !== null && starts.length === 1 && start !== null) accept(); else setChoose(true); }}>
-      Create automation clip
-    </button> : <div ref={choices} className="automation-create-choices">
-      <ListPicker label="Automation track" value={track === null ? "" : String(track)} placeholder="Choose track"
-        options={tracks.length ? tracks.map(item => ({ id: String(item.id), name: item.name })) : [{ id: "new", name: "Create Track 1" }]}
-        disabled={request.track !== null}
-        onCommit={id => setTrack(id === "new" ? id : Number(id))} />
-      <ListPicker label="Automation start" value={start ?? ""} placeholder="Choose start"
-        options={starts.map(id => ({ id, name: startNames[id] }))}
-        onCommit={id => { if (id === "playhead" || id === "loop" || id === "song") setStart(id); }} />
-      <div className="modal-actions">
-        <button type="button" className="btn" onClick={close}>Cancel</button>
-        <button type="button" className="btn" disabled={track === null || start === null || !starts.includes(start)} onClick={accept}>Create clip</button>
-      </div>
-    </div>}
-  </div>;
+  return <PointPopover point={request.at} dismiss={dismiss} close={close} aria-label="Automation clip placement"
+    className="menu row-menu automation-create">
+    <ListPicker label="Automation track" value={track === null ? "" : String(track)} placeholder="Choose track"
+      options={tracks.length ? tracks.map(item => ({ id: String(item.id), name: item.name })) : [{ id: "new", name: "Create Track 1" }]}
+      disabled={request.track !== null}
+      onCommit={id => setTrack(id === "new" ? id : Number(id))} />
+    <ListPicker label="Automation start" value={start ?? ""} placeholder="Choose start"
+      options={starts.map(id => ({ id, name: startNames[id] }))}
+      onCommit={id => { if (id === "playhead" || id === "loop" || id === "song") setStart(id); }} />
+    <div className="modal-actions">
+      <button type="button" className="btn" onClick={close}>Cancel</button>
+      <button type="button" className="btn" disabled={!ready} onClick={accept}>Create clip</button>
+    </div>
+  </PointPopover>;
 }

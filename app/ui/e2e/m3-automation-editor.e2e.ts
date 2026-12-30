@@ -1,3 +1,4 @@
+import { choosePickerOption } from "./listPickerHelpers";
 import { observeNativeChange, patternChip } from "./patternHelpers";
 import type { Locator, Page } from "@playwright/test";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, AutomationContent, CurvePoint } from "../src/api/arrangement";
@@ -152,9 +153,9 @@ test.describe("automation dock with 128 tracks", () => {
     await expect(playlist.getByText("Track 121", { exact: true })).toBeInViewport();
     await checkCanvas("timeline scrolled", dockedMinimum);
 
-    const interpolation = dock.getByRole("combobox", { name: "Interpolation" });
+    const interpolation = dock.getByRole("button", { name: /^Interpolation:/ });
     await expect(interpolation).toBeInViewport({ ratio: 0.99 });
-    await interpolation.selectOption("hold");
+    await choosePickerOption(app, "Interpolation", "Hold", dock);
     await expect.poll(async () => (await readPoints(app))[1].mode).toBe("hold");
     await expect(graph).toHaveAttribute("aria-disabled", "false");
     await expect(playlist.getByRole("group", { name: "Playlist seek ruler" })).toBeInViewport({ ratio: 0.99 });
@@ -187,7 +188,6 @@ test("edits a trimmed linked curve with one history entry per gesture and saves 
   };
   const [before, first, second, after] = source;
   const active = graph.getByRole("button", { name: /^Point at tick 480,/ });
-  const interpolation = dock.getByRole("combobox", { name: "Interpolation" });
 
   const initialStamp = await readArrangement(app);
   await expect(graph).toBeInViewport({ ratio: 0.99 });
@@ -235,7 +235,7 @@ test("edits a trimmed linked curve with one history entry per gesture and saves 
   expect(readyHeight).toBeGreaterThan(0);
   await mock.eval('m => m.holdCommand("arrangement_edit")');
   try {
-    await interpolation.selectOption("hold");
+    await choosePickerOption(app, "Interpolation", "Hold", dock);
     await expect(playlist.locator(".playlist-status").getByRole("status")).toHaveText("Updating playlist…");
     await expect.poll(workspaceHeight).toBe(readyHeight);
   } finally {
@@ -243,7 +243,7 @@ test("edits a trimmed linked curve with one history entry per gesture and saves 
   }
   const held = { ...moved, mode: "hold" } as const;
   await settle([before, held, added, second, after], 3);
-  await interpolation.selectOption("linear");
+  await choosePickerOption(app, "Interpolation", "Linear", dock);
   await settle([before, moved, added, second, after], 4);
   await graph.press("Delete");
   const saved = [before, added, second, after];
@@ -460,4 +460,32 @@ test("keyboard add and selection work, and opening a modal cancels a captured dr
 
 test.afterEach(async ({ mock }) => {
   expect(await mock.calls("transport_play")).toHaveLength(0);
+});
+
+test("Interpolation typeahead keeps the curve unchanged until confirmation", async ({ app, mock }, info) => {
+  const { select, graph, dock } = await openDock(app);
+  await select();
+  await expect(graph).toHaveAttribute("aria-disabled", "false");
+  const button = dock.getByRole("button", { name: "Interpolation: Linear" });
+  const list = dock.getByRole("listbox", { name: "Interpolation" });
+  for (const id of ["riso", "slate-system"]) {
+    await app.evaluate(theme => { document.documentElement.dataset.theme = theme; }, id);
+    await expect(button).toBeVisible();
+    await button.press("Enter");
+    await expect(list).toBeFocused();
+    await app.keyboard.press("h");
+    const hold = list.getByRole("option", { name: "Hold" });
+    await expect(list).toHaveAttribute("aria-activedescendant", await hold.getAttribute("id") ?? "");
+    await expect(hold).toBeInViewport({ ratio: 1 });
+    await info.attach(`interpolation-${id}-1280.png`, { body: await app.screenshot({ scale: "css" }), contentType: "image/png" });
+    await app.keyboard.press("Escape");
+    await expect(button).toBeFocused();
+    expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+  }
+  await button.press("ArrowDown");
+  await app.keyboard.press("h");
+  await app.keyboard.press("Enter");
+  await expect.poll(async () => (await readPoints(app))[1].mode).toBe("hold");
+  expect(await mock.calls("arrangement_edit")).toHaveLength(1);
+  expect(await mock.calls("channel_note")).toHaveLength(0);
 });
