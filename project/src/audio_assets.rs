@@ -163,6 +163,12 @@ impl AudioAssets {
         Self::build(Limits::default(), |_| {}, budget)
     }
     #[cfg(feature = "test-hooks")]
+    pub fn disconnect_worker(&mut self) {
+        let (sender, receiver) = mpsc::sync_channel(QUEUE);
+        drop(receiver);
+        self.sender = Some(sender);
+    }
+    #[cfg(feature = "test-hooks")]
     pub fn with_decode_hook(
         budget: grooviq_engine::media_budget::MediaBudget,
         mut after_decode: impl FnMut() + Send + 'static,

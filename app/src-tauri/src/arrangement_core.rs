@@ -549,7 +549,7 @@ pub(crate) fn submit_media(
         )
         .map_err(|e| match e {
             AssetError::WorkerFailed => {
-                "Couldn't start the audio import. Nothing was changed.".into()
+                "Couldn't read audio files. Save and restart Grooviq. Nothing was changed.".into()
             }
             _ => format!("Media preparation refused: {e:?}"),
         })?;

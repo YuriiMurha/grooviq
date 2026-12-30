@@ -1074,6 +1074,43 @@ mod tests {
     }
 
     #[test]
+    fn native_import_failure_neutralizes_direction_overrides_in_the_file_name() {
+        let (session, _, track) = media_rig();
+        let assets = AudioAssets::with_decode_hook(lock(&session).media_budget(), || {
+            panic!("injected decoder failure");
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kick\u{202e}.wav");
+        std::fs::write(&path, wav()).unwrap();
+
+        let response = prepare_import(&session, &assets, track, &path, 1);
+        assert_eq!(response.status, ArrangementStatus::Refused);
+        assert_eq!(
+            response.message.as_deref(),
+            Some("Couldn't read kick\u{fffd}.wav. Nothing was changed.")
+        );
+        assert_ticket_released(&session, track, 1);
+    }
+
+    #[test]
+    fn native_import_failure_after_worker_disconnect_requires_a_restart() {
+        let (session, mut assets, track) = media_rig();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kick.wav");
+        std::fs::write(&path, wav()).unwrap();
+        assets.disconnect_worker();
+
+        let response = prepare_import(&session, &assets, track, &path, 1);
+        assert_eq!(response.status, ArrangementStatus::Refused);
+        assert!(!response.changed && response.created_ids.is_empty());
+        assert_eq!(
+            response.message.as_deref(),
+            Some("Couldn't read audio files. Save and restart Grooviq. Nothing was changed.")
+        );
+        assert_ticket_released(&session, track, 1);
+    }
+
+    #[test]
     fn native_import_releases_its_ticket_after_each_error() {
         let (session, mut assets, track) = media_rig();
         let dir = tempfile::tempdir().unwrap();
