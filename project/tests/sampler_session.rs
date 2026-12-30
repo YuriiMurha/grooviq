@@ -1354,3 +1354,144 @@ fn identical_keys_on_another_sampler_do_not_count_toward_the_edit() {
         2
     );
 }
+
+#[derive(Debug, Clone, Copy)]
+enum SongEdit {
+    Rename,
+    Fader,
+    SampleLevel,
+    LaterClip,
+    Remove,
+    Shorten,
+}
+
+fn sustain_render(edit: SongEdit, reference: bool) -> Vec<f32> {
+    use grooviq_project::{
+        PlayMode,
+        arrangement_edit::ArrangementEdit as A,
+        mixer::{Assignment, Level, Mode, SourceKey, Track},
+        mixer_edit::{IdRef, MixerEdit as M},
+        notes::NotesEdit,
+    };
+    let mut scene = loaded(false);
+    let project = &mut scene.project;
+    project.bpm = 120.;
+    project.play_mode = PlayMode::Song;
+    project.channels.push(
+        serde_json::from_str(r#"{"id":5,"name":"Pad","color":0,"instrument":"synth"}"#).unwrap(),
+    );
+    project.next_id = 6;
+    let note = &mut project.patterns[0].notes[0];
+    note.channel = 5;
+    // At 25 frames/tick, this reference releases exactly at the edit boundary.
+    note.length = if reference && matches!(edit, SongEdit::Remove | SongEdit::Shorten) {
+        256
+    } else {
+        960
+    };
+    project.mixer.mode = Mode::Routed;
+    project.mixer.tracks.push(Track {
+        id: 1,
+        name: "Pad".into(),
+        output: Some(0),
+        ..Track::master()
+    });
+    project.mixer.next_track_id = 2;
+    project.mixer.sources.push(Assignment {
+        source: SourceKey::Channel(5),
+        destination: 1,
+    });
+    let mut r = Rig::new(false);
+    r.open(scene);
+    r.s.play().unwrap();
+    let mut out = vec![0.; 2 * 32000];
+    // At 6,592-frame intervals repeated tempo re-anchors can
+    // round a release at frame 24,000 up to 24,001.
+    let stride = if matches!(edit, SongEdit::Rename) {
+        6592
+    } else {
+        6400
+    };
+    for (i, buf) in out.chunks_mut(2 * stride).enumerate() {
+        let (g, rev) = r.s.mixer_stamp();
+        let now = Instant::now();
+        if reference && matches!(edit, SongEdit::Fader) && (1..=3).contains(&i) {
+            // Install only the same gain ramp. No timeline or history publication.
+            let mut p = r.s.project().clone();
+            p.mixer.tracks[1].level = Level::Db(if i == 2 { 0. } else { -6. });
+            let mix = grooviq_project::engine_state(&p, &Default::default())
+                .unwrap()
+                .mix;
+            r.c.lock().unwrap().set_mix(mix).unwrap();
+        } else if !reference && i == 1 {
+            match edit {
+                SongEdit::Rename | SongEdit::Fader => {
+                    let track = IdRef::Id(1);
+                    let op = if matches!(edit, SongEdit::Rename) {
+                        M::RenameTrack {
+                            track,
+                            name: "Keys".into(),
+                        }
+                    } else {
+                        M::SetFader {
+                            track,
+                            level: Level::Db(-6.),
+                            pan: 0.,
+                        }
+                    };
+                    assert!(r.s.edit_mixer(g, rev, vec![op], now).unwrap().changed);
+                }
+                SongEdit::SampleLevel => r.apply(Change::Level(0.5)),
+                SongEdit::LaterClip | SongEdit::Remove => {
+                    let op = if matches!(edit, SongEdit::LaterClip) {
+                        A::Copy {
+                            clip: 4,
+                            track: 3,
+                            start_tick: 26880,
+                        }
+                    } else {
+                        A::DeleteClip { clip: 4 }
+                    };
+                    r.s.edit_arrangement(g, rev, vec![op], now).unwrap();
+                }
+                SongEdit::Shorten => {
+                    let mut n = r.s.project().patterns[0].notes[0];
+                    n.length = 480;
+                    r.s.edit_notes(
+                        NotesEdit {
+                            generation: g,
+                            pattern_id: 0,
+                            base_revision: r.s.notes_revision(),
+                            update: vec![n],
+                            add: vec![],
+                            delete: vec![],
+                        },
+                        now,
+                    )
+                    .unwrap();
+                }
+            }
+        } else if !reference && matches!(i, 2 | 3) {
+            assert!(r.s.history_head(i == 2).is_some());
+            r.step(i == 2);
+            assert!(r.s.history_head(i != 2).is_some());
+        }
+        r.p.process(buf, 2);
+    }
+    out
+}
+
+#[test]
+fn song_edits_and_history_preserve_only_unchanged_sustains() {
+    use SongEdit::*;
+    for edit in [Rename, Fader, SampleLevel, LaterClip, Remove, Shorten] {
+        let expected = sustain_render(edit, true);
+        let actual = sustain_render(edit, false);
+        assert!(expected[12800..16000].iter().any(|v| v.abs() > 0.001));
+        let mismatch = actual
+            .iter()
+            .zip(&expected)
+            .position(|(a, b)| a.to_bits() != b.to_bits());
+        assert_eq!(mismatch, None, "{edit:?}");
+    }
+}

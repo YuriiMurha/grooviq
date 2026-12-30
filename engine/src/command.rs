@@ -308,9 +308,9 @@ pub(crate) enum Msg {
     SamplerPreview(Box<crate::sampler_preview::Player>),
     /// The pattern to play; the old one goes back through the trash queue.
     SetPattern(Box<PatternData>),
-    SetSong(Box<crate::SongData>),
+    SetSong(Box<crate::SongData>, crate::song::NoteRemap),
     // Flags capture transitions at admission, before a rebuild installs the final graph.
-    Timeline(Box<TimelineUpdate>, bool, bool),
+    Timeline(Box<TimelineInstall>),
     TimelineRebuilt {
         bpm: f32,
         mode: crate::PlaybackMode,
@@ -384,6 +384,26 @@ pub struct TimelineUpdate {
     pub remove_channel: Option<ChannelId>,
 }
 
+/// Retire the control-side matching table with the displaced song.
+pub(crate) struct TimelineInstall {
+    pub update: TimelineUpdate,
+    pub notes: crate::song::NoteRemap,
+    pub mode_changed: bool,
+    pub loop_changed: bool,
+}
+
+impl TimelineInstall {
+    fn rebuilt(&self) -> Msg {
+        Msg::TimelineRebuilt {
+            bpm: self.update.bpm,
+            mode: self.update.mode,
+            region: self.update.region,
+            mode_changed: self.mode_changed,
+            loop_changed: self.loop_changed,
+        }
+    }
+}
+
 /// What is left of the queued messages, in queue order, once the graph is rebuilt from the
 /// controller's state (which each message updated when it was queued), so that the rebuilt
 /// graph ends up as if every message had reached the old one:
@@ -424,35 +444,23 @@ pub(crate) fn rebuilt_queue(queued: Vec<Msg>) -> Vec<Msg> {
                 }
                 continue;
             }
-            Msg::AddChannel(_) | Msg::SetPattern(_) | Msg::SetSong(_) | Msg::SetMix(_) => {
+            Msg::AddChannel(_) | Msg::SetPattern(_) | Msg::SetSong(..) | Msg::SetMix(_) => {
                 continue;
             }
             // The rebuilt graph already has its sources and mix; only its transport
             // chronology stays, and its removals cut earlier notes.
             Msg::Sources(t) => {
                 cut.extend(t.removes.iter().copied());
-                if let Some((update, mode_changed, loop_changed)) = &t.timeline {
-                    kept.push(Msg::TimelineRebuilt {
-                        bpm: update.bpm,
-                        mode: update.mode,
-                        region: update.region,
-                        mode_changed: *mode_changed,
-                        loop_changed: *loop_changed,
-                    });
+                if let Some(install) = &t.timeline {
+                    kept.push(install.rebuilt());
                 }
                 continue;
             }
-            Msg::Timeline(update, mode_changed, loop_changed) => {
-                if let Some(id) = update.remove_channel {
+            Msg::Timeline(install) => {
+                if let Some(id) = install.update.remove_channel {
                     cut.push(id);
                 }
-                kept.push(Msg::TimelineRebuilt {
-                    bpm: update.bpm,
-                    mode: update.mode,
-                    region: update.region,
-                    mode_changed,
-                    loop_changed,
-                });
+                kept.push(install.rebuilt());
                 continue;
             }
             transport @ Msg::TimelineRebuilt { .. } => {
@@ -533,8 +541,8 @@ pub(crate) enum Trash {
     SamplerPreview(Box<crate::sampler_preview::Player>),
     PreviewPass(Box<crate::sampler_preview::Pass>),
     Pattern(Box<PatternData>),
-    Song(Box<crate::SongData>),
-    Timeline(Box<TimelineUpdate>),
+    Song(Box<crate::SongData>, crate::song::NoteRemap),
+    Timeline(Box<TimelineInstall>),
     Mix(Box<crate::mixer::live::MixInstall>),
     FaultedMix(Box<crate::mixer::live::LiveMix>),
     MixTransition(Box<crate::mixer::live::MixTransition>),
@@ -560,7 +568,7 @@ pub(crate) struct SourceTransaction {
     /// New nodes in order; a slot is empty once the graph took its node.
     pub(crate) adds: Vec<Option<Box<ChannelNode>>>,
     /// The timeline and its admission-time mode/loop transition flags.
-    pub(crate) timeline: Option<(Box<TimelineUpdate>, bool, bool)>,
+    pub(crate) timeline: Option<Box<TimelineInstall>>,
     pub(crate) mix: crate::mixer::live::MixInstall,
     pub(crate) applied: bool,
 }

@@ -1284,3 +1284,87 @@ fn direct_noop_keeps_held_take_until_future_transition() {
         assert!(events.is_empty());
     }
 }
+
+#[test]
+fn queued_song_edits_match_duplicate_notes_once_and_keep_the_new_index() {
+    fn render(edit: bool) -> Vec<f32> {
+        // Two identical onsets and a longer note on the same key. At frame
+        // 1,600 the second copy disappears, at 3,200 the longer note does.
+        let notes = if edit {
+            vec![note(0, 240), note(0, 240), note(0, 480)]
+        } else {
+            vec![note(0, 240), note(0, 64), note(0, 128)]
+        };
+        let (mut c, mut p) = engine_with(CFG, song_state(notes, 960));
+        c.send(Command::Play).unwrap();
+        let mut out = vec![0.; 16000];
+        for (i, buf) in out.chunks_mut(3200).enumerate() {
+            if edit && i == 1 {
+                let mut song = c.state().song.clone();
+                song.arrangement.notes = vec![note(0, 480), note(0, 240)];
+                c.set_song(song.clone()).unwrap();
+                // A second update before the callback must not revive the removed copy.
+                song.arrangement.notes[1].clip_id = 2;
+                song.arrangement.notes[1].velocity = 0.1;
+                c.set_song(song).unwrap();
+            }
+            if edit && i == 2 {
+                let mut song = c.state().song.clone();
+                song.arrangement.notes.remove(0);
+                c.set_song(song).unwrap();
+            }
+            p.process(buf, 2);
+        }
+        out
+    }
+    let reference = render(false);
+    assert!(reference[8000] > 0.05);
+    let actual = render(true);
+    assert_eq!(
+        actual.iter().zip(reference).position(|(a, b)| *a != b),
+        None
+    );
+}
+
+#[test]
+fn one_drain_shares_its_song_lookup_limit_across_all_three_updates() {
+    // 128 held notes consume 1,024 lookups after eight changed lists. A
+    // ninth in the same drain must release them, not scan another table.
+    let mut notes = vec![note(0, 960); 128];
+    notes.push(note(1200, 120));
+    let (mut c, mut p) = engine_with(CFG, song_state(notes, 1920));
+    c.send(Command::Play).unwrap();
+    let mut out = [0.; BLOCK * 2];
+    p.process(&mut out, 2);
+    for changes in [8, 8, 10] {
+        for i in 0..changes {
+            let mut song = c.state().song.clone();
+            song.arrangement.notes.last_mut().unwrap().length += 1;
+            let update = TimelineUpdate {
+                pattern: Box::default(),
+                song: Box::new(song),
+                bpm: 120.,
+                mode: PlaybackMode::Song,
+                region: None,
+                remove_channel: None,
+            };
+            match i % 3 {
+                0 => c.set_song(*update.song).unwrap(),
+                1 => c.set_timeline(update).unwrap(),
+                _ => {
+                    c.set_sources_and_mix(SourceEdit {
+                        remove: vec![],
+                        add: vec![],
+                        timeline: Some(update),
+                        mix: grooviq_engine::mixer::MixSetup::LegacyDirect,
+                    })
+                    .unwrap();
+                }
+            }
+        }
+        for _ in 0..16 {
+            p.process(&mut out, 2);
+        }
+        assert_eq!(last_loud(&out).is_some(), changes == 8);
+    }
+}

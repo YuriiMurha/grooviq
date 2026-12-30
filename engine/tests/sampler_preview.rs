@@ -592,6 +592,73 @@ fn preview_keeps_recording_transport_and_export_independent() {
 }
 
 #[test]
+fn song_swap_removing_another_channel_keeps_both_the_note_and_the_audition() {
+    let mut s = state(levelled_break());
+    let Instrument::Sampler { params, .. } = &mut s.channels[0].instrument else {
+        unreachable!()
+    };
+    params[7] = 0.; // Honour the Song note-off instead of playing a one-shot.
+    params[11] = 1.;
+    s.channels.push(ChannelSetup {
+        id: ChannelId(2),
+        ..s.channels[0].clone()
+    });
+    s.playback_mode = PlaybackMode::Song;
+    s.song.end_tick = 960;
+    s.song.arrangement.length = 960;
+    let note = |tick| SongNote {
+        tick,
+        length: 64,
+        channel: ID,
+        key: 60,
+        velocity: 0.5,
+        slide: false,
+        clip_id: 1,
+    };
+    s.song.arrangement.notes.push(note(0));
+    let render = |order| {
+        let r = Rig::new(s.clone());
+        r.send(Command::Play);
+        assert!(r.left(256).iter().any(|&v| v != 0.));
+        let swap = |at| {
+            if order != Some(at) {
+                return;
+            }
+            let mut song = s.song.clone();
+            song.arrangement.notes.push(note(480));
+            r.c.lock()
+                .unwrap()
+                .set_timeline(TimelineUpdate {
+                    pattern: Box::default(),
+                    song: Box::new(song),
+                    bpm: s.bpm,
+                    mode: PlaybackMode::Song,
+                    region: None,
+                    remove_channel: Some(ChannelId(2)),
+                })
+                .unwrap();
+        };
+        swap("before");
+        let token = r.play(Edited, false);
+        swap("queued");
+        let mut audio = r.render(256);
+        swap("playing");
+        audio.extend(r.render(2048));
+        assert_eq!(r.position(token), Some(2304. / 4800.));
+        audio
+    };
+    let expected = render(None);
+    for order in ["before", "queued", "playing"] {
+        let actual = render(Some(order));
+        assert_eq!(
+            actual.iter().zip(&expected).position(|(a, b)| a != b),
+            None,
+            "{order}"
+        );
+    }
+}
+
+#[test]
 fn rejected_requests_and_unrelated_edits_keep_the_same_audition() {
     let r = Rig::new(state(level(0.25)));
     let id = r.play(Edited, true);
