@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Popover as Base } from "@base-ui/react/popover";
 import { AnchoredPanel } from "../kit/AnchoredPanel";
 import { stepListPicker, type ListPickerAction, type ListPickerAlign, type ListPickerOption, type ListPickerState } from "./listPickerState";
@@ -40,10 +40,11 @@ function reveal(row: HTMLDivElement | null) {
   const list = row?.parentElement;
   if (!row || !list) return;
   const scroll = () => {
-    const bounds = list.getBoundingClientRect();
+    const top = list.getBoundingClientRect().top + list.clientTop;
+    const bottom = top + list.clientHeight;
     const active = row.getBoundingClientRect();
-    if (active.top < bounds.top) list.scrollTop += active.top - bounds.top;
-    else if (active.bottom > bounds.bottom) list.scrollTop += active.bottom - bounds.bottom;
+    if (active.top < top) list.scrollTop += Math.floor(active.top - top);
+    else if (active.bottom > bottom) list.scrollTop += Math.ceil(active.bottom - bottom);
   };
   scroll();
   const observer = new ResizeObserver(scroll);
@@ -58,6 +59,11 @@ export function ListPicker({ label, options, value, placeholder, onCommit, disab
   const trigger = useRef<HTMLButtonElement>(null);
   const layer = useRef<HTMLElement | null>(null);
   const popup = useRef<HTMLDivElement>(null);
+  // The next key can arrive before Base UI's initial focus frame in WebKit.
+  const focusList = useCallback((list: HTMLDivElement | null) => {
+    popup.current = list;
+    list?.focus({ preventScroll: true });
+  }, []);
   const [state, setState] = useState<ListPickerState>(null);
   const open = state !== null;
   const activeIndex = state?.highlight?.index;
@@ -119,8 +125,8 @@ export function ListPicker({ label, options, value, placeholder, onCommit, disab
       {open && <AnchoredPanel trigger={trigger} anchor={trigger} container={layer} align={align ?? "start"}
         className="list-picker-position" onDismiss={escape => act({ type: escape ? "dismiss" : "blur" })}>
         <Base.Popup
-          ref={popup}
-          initialFocus={popup}
+          ref={focusList}
+          initialFocus={false}
           finalFocus={false}
           id={listId}
           className="list-picker-popup"
@@ -128,6 +134,7 @@ export function ListPicker({ label, options, value, placeholder, onCommit, disab
           aria-label={label}
           aria-activedescendant={activeIndex === undefined ? undefined : `${listId}-${activeIndex}`}
           tabIndex={-1}
+          onBlur={() => act({ type: "blur" })}
           onKeyDown={(event) => {
             if (event.key === "Tab") {
               // Let the browser or the surrounding dialog step from the trigger.
