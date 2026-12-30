@@ -216,19 +216,21 @@ test.describe("Find during a clip edit", () => {
 
   test("an automation draft survives both ways of opening Find until cancelled", async ({ app }) => {
     await choosePickerOption(app, "Selected playlist clip", "Sweep · Track 1 · 0 ticks");
-    const priority = app.getByRole("textbox", { name: "Overlap priority" });
-    await priority.fill("42");
+    const target = app.getByRole("combobox", { name: "Automation target" });
+    await expect(target).toBeEnabled();
+    await target.focus();
+    await target.selectOption("1:channelVolume");
     const messages = app.getByRole("status", { name: "Messages" });
     await key(app);
     await expect(messages).toContainText(/apply or cancel/i);
-    await expect(priority).toHaveValue("42");
+    await expect(target).toHaveValue("1:channelVolume");
     await app.getByRole("button", { name: "Find anything" }).click();
-    await expect(priority).toBeFocused();
-    await expect(priority).toHaveValue("42");
-    await priority.press("Escape");
-    await expect(priority).toHaveValue("7");
-    await priority.fill("42");
-    await priority.fill("7");
+    await expect(target).toBeFocused();
+    await expect(target).toHaveValue("1:channelVolume");
+    await target.press("Escape");
+    await expect(target).toHaveValue("1:channelPan");
+    await target.selectOption("1:channelVolume");
+    await target.selectOption("1:channelPan");
     await find(app);
   });
 
