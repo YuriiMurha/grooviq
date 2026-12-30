@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { placeListPicker, stepListPicker, type ListPickerAction, type ListPickerState } from "./listPickerState";
+import { stepListPicker, type ListPickerAction, type ListPickerState } from "./listPickerState";
 
 const options = [
   { id: "master", name: "Master" },
@@ -87,32 +87,5 @@ describe("list picker", () => {
     expect(open).toEqual({ state: { highlight: null }, commit: null });
     expect(stepListPicker(open.state, { type: "move", direction: 1 }, [], null)).toEqual(open);
     expect(stepListPicker(open.state, { type: "choose" }, [], null)).toEqual(open);
-  });
-});
-
-describe("list picker placement", () => {
-  const viewport = { width: 400, height: 300 };
-  const anchor = { left: 200, right: 280, top: 60, bottom: 88 };
-
-  test("opens down when it fits and honors end alignment", () => {
-    expect(placeListPicker(anchor, { width: 100, height: 90 }, viewport, "end")).toEqual({
-      left: 180, top: 94, maxHeight: 198,
-    });
-  });
-
-  test("flips up near the bottom and clamps the horizontal edge", () => {
-    expect(placeListPicker(
-      { left: 350, right: 420, top: 244, bottom: 272 }, { width: 110, height: 90 }, viewport,
-    )).toEqual({ left: 282, bottom: 62, maxHeight: 230 });
-  });
-
-  test("constrains a tall list to the larger side of the trigger", () => {
-    expect(placeListPicker(anchor, { width: 100, height: 500 }, viewport)).toEqual({
-      left: 200, top: 94, maxHeight: 198,
-    });
-  });
-
-  test("caps a tall list even on a large desktop", () => {
-    expect(placeListPicker(anchor, { width: 220, height: 320 }, { width: 1280, height: 800 }).maxHeight).toBe(272);
   });
 });

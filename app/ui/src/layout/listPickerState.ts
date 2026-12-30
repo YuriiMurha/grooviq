@@ -76,26 +76,4 @@ export function stepListPicker(
   }
 }
 
-const VIEWPORT_INSET = 8;
-const ANCHOR_GAP = 6;
-const MAX_POPUP_HEIGHT = 272;
-
-type Size = { width: number; height: number };
-type Anchor = { left: number; right: number; top: number; bottom: number };
 export type ListPickerAlign = "start" | "end";
-
-export function placeListPicker(anchor: Anchor, popup: Size, viewport: Size, align: ListPickerAlign = "start") {
-  const width = Math.min(popup.width, Math.max(0, viewport.width - 2 * VIEWPORT_INSET));
-  const preferredLeft = align === "start" ? anchor.left : anchor.right - width;
-  const left = Math.max(VIEWPORT_INSET, Math.min(preferredLeft, viewport.width - width - VIEWPORT_INSET));
-
-  const top = Math.min(viewport.height - VIEWPORT_INSET, Math.max(VIEWPORT_INSET, anchor.bottom + ANCHOR_GAP));
-  const bottom = Math.min(viewport.height - VIEWPORT_INSET, Math.max(VIEWPORT_INSET, viewport.height - anchor.top + ANCHOR_GAP));
-  const below = viewport.height - top - VIEWPORT_INSET;
-  const above = viewport.height - bottom - VIEWPORT_INSET;
-  const height = Math.min(popup.height, MAX_POPUP_HEIGHT);
-  const flip = height > below && above > below;
-  const maxHeight = Math.max(0, Math.min(MAX_POPUP_HEIGHT, flip ? above : below));
-
-  return flip ? { left, bottom, maxHeight } : { left, top, maxHeight };
-}

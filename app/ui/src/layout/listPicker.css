@@ -49,9 +49,11 @@
   transform: rotate(45deg);
 }
 
+.list-picker-position { z-index: var(--z-overlay); }
+
 .list-picker-popup {
-  position: fixed;
-  z-index: var(--z-overlay);
+  min-width: min(var(--anchor-width), 24rem, calc(100vw - 16px));
+  max-height: min(272px, var(--available-height));
   box-sizing: border-box;
   width: max-content;
   max-width: min(24rem, calc(100vw - 16px));
