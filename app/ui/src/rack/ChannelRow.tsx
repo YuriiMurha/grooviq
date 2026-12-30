@@ -1,6 +1,6 @@
 import { useFindBindings } from "../find/bindings";
 import { Icon } from "../kit/icons";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { soundName } from "../browser/browser";
 import { channelNoteOff, channelNoteOn, TYPING_VELOCITY } from "../api/notes";
@@ -12,7 +12,6 @@ import { Knob } from "./Knob";
 import { channelNameParts } from "./channelName";
 import type { RackField } from "./mixPreview";
 import { useSubmittedValue } from "./useSubmittedValue";
-import { RackMenu } from "./RackMenu";
 import { formatPan, formatVolume } from "./mixFormat";
 
 interface Mix {
@@ -36,10 +35,10 @@ interface Props {
   onNotes?: () => void;
   onMixer?: (channel: ChannelView, opener: HTMLElement) => void;
   onExpand?: () => void;
-  onDuplicate: (trigger: HTMLElement | null) => void;
+  onMenu: (trigger: HTMLElement, point?: { x: number; y: number }) => void;
+  menuOpen: boolean;
   /** Asks whether to remove the channel. */
   onRemove: () => void;
-  onSwap?: () => void;
 }
 
 /** The note a synth channel's name plays while held (C4). */
@@ -48,14 +47,11 @@ const PREVIEW_KEY = 60;
 /** One channel of the rack: mute, the name (press to hear it), volume, pan and solo. The steps
  * are drawn by the step grid beside the rows. Pressing a row selects it; Delete on a focused row
  * or its context menu asks to remove it. */
-export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onDuplicate, onRemove, onSwap }: Props) {
+export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onMenu, onRemove, menuOpen }: Props) {
   /** The preview sounding now (its press), while the name is held. */
   const previewing = useRef<{ press: Press; off: (press: number) => Promise<unknown> } | null>(null);
   const pointer = useRef<number | null>(null);
   const keyboard = useRef(false);
-  const [menu, setMenu] = useState<{ x: number; y: number; swap?: () => void } | null>(null);
-  const duplicateItem = useRef<HTMLButtonElement>(null);
-  const menuTrigger = useRef<HTMLElement | null>(null);
   const { id, name } = channel;
   const synth = channel.kind === "synth";
   const [start, middle, end] = useMemo(() => channelNameParts(name), [name]);
@@ -135,53 +131,16 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
     };
   }, []);
 
-  useEffect(() => {
-    if (!menu) return;
-    duplicateItem.current?.focus();
-    const close = (e: Event) => {
-      if (!(e.target instanceof Node && duplicateItem.current?.parentElement?.contains(e.target))) setMenu(null);
-    };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("blur", close);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("blur", close);
-    };
-  }, [menu]);
-
   const onContextMenu = (e: MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
-    if (duplicateItem.current?.parentElement?.contains(e.target as Node)) return;
-    menuTrigger.current = (e.target as Element).closest<HTMLElement>("button, [tabindex]") ??
-      e.currentTarget.querySelector<HTMLElement>(".channel-name");
-    onSelect();
-    setMenu({ x: e.clientX, y: e.clientY, swap: onSwap });
-  };
-  const closeMenu = () => {
-    setMenu(null);
-    menuTrigger.current?.focus();
-  };
-  const menuKeys = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape" || e.key === "Tab") {
-      e.stopPropagation();
-      e.preventDefault();
-      closeMenu();
-    } else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
-      e.preventDefault();
-      const items = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-      const current = items.indexOf(e.target as HTMLButtonElement);
-      const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
-        : (current + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
-      items[next]?.focus();
-    }
+    const trigger = (e.target as Element).closest<HTMLElement>("button, [tabindex]") ??
+      e.currentTarget.querySelector<HTMLElement>(".channel-name")!;
+    onMenu(trigger, { x: e.clientX, y: e.clientY });
   };
   const onRowKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (menu) return;
     if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
       e.preventDefault();
-      menuTrigger.current = e.target as HTMLElement;
-      const rect = menuTrigger.current.getBoundingClientRect();
-      setMenu({ x: rect.left, y: rect.bottom, swap: onSwap });
+      if (!e.repeat) onMenu(e.target as HTMLElement);
       return;
     }
     if ((e.key === "Delete" || e.key === "Backspace") && !e.repeat && !isTypingTarget(e.target)) {
@@ -257,7 +216,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
           type="button"
           className="channel-name"
           data-channel={id}
-          title={showDetail || (draw && detail !== name) ? `${name} · ${detail}` : name}
+          data-tooltip={showDetail || (draw && detail !== name) ? `${name} · ${detail}` : name}
           aria-label={`${name} ${detail}`}
           onDoubleClick={onExpand}
           aria-current={selected ? "true" : undefined}
@@ -290,14 +249,14 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
         </button>
         {onNotes && (
           <button type="button" className="instrument-button notes-button"
-            aria-label={notesLabel} title={`${notesLabel} (F7)`} aria-expanded={after > 0}
+            aria-label={notesLabel} data-tooltip={`${notesLabel} (F7)`} aria-expanded={after > 0}
             data-hint={notesHint} onClick={onNotes}>
             <Icon name="piano" />
             {draw && <span>Draw notes</span>}
           </button>
         )}
         <button type="button" className="instrument-button" aria-haspopup="dialog"
-          aria-label={soundLabel} title={soundLabel}
+          aria-label={soundLabel} data-tooltip={soundLabel}
           data-hint={soundHint} onClick={(e) => showSound(e.currentTarget)}>
           <svg viewBox="0 0 16 12" aria-hidden="true">
             <path d={synth ? "M1 6C3 0.5 5 0.5 7 6S11 11.5 13 6L15 3" : "M2 4.5V7.5M5 2V10M8 3.5V8.5M11 1V11M14 4.5V7.5"} />
@@ -340,51 +299,17 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
       </button>
       {onMixer && height > 17 && (
         <button type="button" className="mixer-route" aria-label={`Open ${route} for ${name}`}
-          title={`Open ${route} for ${name}`} data-hint={`Open ${route} for ${name}. F9 returns here.`}
+          data-tooltip={`Open ${route} for ${name}`} data-hint={`Open ${route} for ${name}. F9 returns here.`}
           onClick={event => onMixer(channel, event.currentTarget)}>
           {channel.mixerNumber ?? "Master"}
         </button>
       )}
-      {menu && (
-        <RackMenu kind="row" anchor={menu} label={`${name} channel`} onKeyDown={menuKeys}>
-          <button
-            ref={duplicateItem}
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            data-hint="Copies the instrument and its mixer assignment without notes."
-            onClick={() => {
-              closeMenu();
-              onDuplicate(menuTrigger.current);
-            }}
-          >
-            Duplicate channel
-          </button>
-          {menu.swap && onSwap && (
-            <button type="button" role="menuitem" className="menu-item" tabIndex={-1}
-              data-hint={`Swap the sound of ${name}.`}
-              onClick={() => { closeMenu(); menu.swap?.(); }}>Use waiting sound</button>
-          )}
-          {onNotes && (
-            <button type="button" role="menuitem" className="menu-item" tabIndex={-1} data-hint={notesHint}
-              onClick={() => { closeMenu(); onNotes(); }}>{after ? "Close notes" : "Open notes"}</button>
-          )}
-          <button type="button" role="menuitem" className="menu-item" tabIndex={-1} aria-haspopup="dialog"
-            data-hint={soundHint} onClick={() => { closeMenu(); showSound(menuTrigger.current); }}>Open sound</button>
-          <button
-            type="button"
-            role="menuitem"
-            className="menu-item"
-            tabIndex={-1}
-            data-hint={`Removes ${name} with its steps and notes. It asks first.`}
-            onClick={() => {
-              closeMenu();
-              onRemove();
-            }}
-          >
-            Remove channel…
-          </button>
-        </RackMenu>
+      {height > 17 && (
+        <button type="button" className="instrument-button row-actions" aria-label={`Channel menu for ${name}`}
+          aria-haspopup="menu" aria-expanded={menuOpen} data-tooltip="Channel menu (Shift+F10)"
+          data-hint={`Duplicate, edit or remove ${name}.`} onClick={e => onMenu(e.currentTarget)}>
+          <Icon name="ellipsis" />
+        </button>
       )}
     </div>
   );

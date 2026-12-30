@@ -31,3 +31,33 @@
   cursor: not-allowed;
   background: none;
 }
+
+.kit-menu-position:has(.row-menu, .add-menu) {
+  z-index: calc(var(--z-overlay) + 2);
+}
+
+.menu.kit-menu:is(.row-menu, .add-menu) {
+  min-width: min(220px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  scroll-padding-block: 4px;
+  overscroll-behavior: contain;
+  color: var(--text);
+}
+
+.kit-menu:is(.row-menu, .add-menu) .menu-item {
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+.kit-tip {
+  z-index: var(--z-overlay);
+  pointer-events: none;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 5px 8px;
+  color: var(--text);
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  overflow-wrap: anywhere;
+  font: 600 12px/1.4 var(--font);
+}

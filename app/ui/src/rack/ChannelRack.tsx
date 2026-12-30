@@ -1,6 +1,9 @@
 import { swapTarget } from "../browser/placement";
 import { WaitingRow, type RackSounds } from "../browser/WaitingRow";
 import { Icon } from "../kit/icons";
+import { ContextMenu, type MenuEntry } from "../kit/Menu";
+import { SharedTooltip } from "../kit/SharedTooltip";
+import { openDevice } from "../devices/windows";
 import { Slider } from "../kit/Slider";
 import type { PatternStamp } from "../api/patterns";
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
@@ -109,6 +112,10 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
   const { channel: selected, select } = useSelection();
   const [dropping, setDropping] = useState(false);
   const [removing, setRemoving] = useState<ChannelView | null>(null);
+  const [menu, setMenu] = useState<{
+    id: number; generation: number; order: number[]; trigger: HTMLElement;
+    point?: { x: number; y: number }; waiting: RackSounds["waiting"];
+  } | null>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   const reveal = sounds.reveal;
   useLayoutEffect(() => {
@@ -207,6 +214,9 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
     },
   };
 
+  // Forget the opener even if Undo later restores exactly the same channel ids.
+  if (menu && (menu.generation !== view?.generation || menu.order.length !== view.channels.length ||
+    menu.order.some((id, i) => id !== view.channels[i].id) || menu.waiting !== sounds.waiting)) setMenu(null);
   if (!view) return null;
   const { channels, pattern } = view;
   const open = layout.open;
@@ -251,6 +261,36 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
     if (names && names.length > 0) names[Math.min(index, names.length - 1)].focus();
   };
 
+  let channelMenu = null;
+  const ch = menu && channels.find(c => c.id === menu.id);
+  if (menu && ch) {
+    const { id, name } = ch;
+    const expanded = instrument?.id === id;
+    const swap = () => {
+      const destination = swapTarget(ch);
+      const project = sounds.model.host.current();
+      if (destination && project?.generation === view.generation && menu.waiting && sounds.model.isSelected(menu.waiting)) {
+        void sounds.model.place({ project, destination, sound: menu.waiting });
+      }
+    };
+    const items: (MenuEntry<string> & { pick: () => void })[] = [
+      { action: "copy", label: "Duplicate channel", icon: "copy",
+        hint: "Copies the instrument and its mixer assignment without notes.", pick: () => duplicate(id, menu.trigger) },
+      ...menu.waiting && ch.kind === "sampler" ? [{
+        action: "swap", label: "Use waiting sound", icon: "music-2" as const, hint: `Swap the sound of ${name}.`, pick: swap,
+      }] : [],
+      { action: "notes", label: expanded ? "Close notes" : "Open notes", icon: "piano",
+        hint: expanded ? "Close these notes. F6 returns to the rack." : `Open the notes for ${name}. F7 opens the selected channel.`,
+        pick: () => onOpenRoll(id) },
+      { action: "sound", label: "Open sound", icon: "sliders-horizontal", dialog: true,
+        hint: `Open the ${ch.kind === "synth" ? "synth" : "sampler"} editor for ${name}.`, pick: () => openDevice(id, menu.trigger) },
+      { action: "remove", label: "Remove channel…", icon: "x", dialog: true,
+        hint: `Removes ${name} with its steps and notes. It asks first.`, pick: () => setRemoving(ch) },
+    ];
+    channelMenu = <ContextMenu key={id} label={`${name} channel`} button={menu.trigger} point={menu.point}
+      items={items} onClose={() => setMenu(null)} onError={onError} />;
+  }
+
   return (
     <section
       className={`rack${dropping ? " drop-over" : ""}`}
@@ -287,13 +327,15 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
                 key={ch.id}
                 channel={ch}
                 emptySynth={emptySynth(ch, pattern.cells)}
-                onSwap={sounds?.waiting && ch.kind === "sampler" ? () => {
-                  const destination = swapTarget(ch);
-                  const project = sounds.model.host.current();
-                  if (destination && project?.generation === view.generation && sounds.waiting && sounds.model.isSelected(sounds.waiting)) {
-                    void sounds.model.place({ project, destination, sound: sounds.waiting });
+                menuOpen={menu?.id === ch.id}
+                onMenu={(trigger, point) => {
+                  if (!point && menu?.trigger === trigger) {
+                    setMenu(null);
+                    return;
                   }
-                } : undefined}
+                  select(ch.id);
+                  setMenu({ id: ch.id, generation: view.generation, order: channels.map(c => c.id), trigger, point, waiting: sounds.waiting });
+                }}
                 onMix={(change) => apply({ kind: "changeChannelMix", channel: ch.id, change })}
                 onLiveMix={(field, value) => previews?.update({ ...stamp(), generation: view.generation }, ch.id, field, value)}
                 onError={onError}
@@ -302,11 +344,12 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
                 onNotes={() => onOpenRoll(ch.id)}
                 onMixer={onOpenMixer}
                 onExpand={() => onExpand?.(ch.id)}
-                onDuplicate={(trigger) => duplicate(ch.id, trigger)}
                 onRemove={() => setRemoving(ch)}
               />
             ))}
           </div>
+          <SharedTooltip root={rowsRef} disabled={!!menu || dropping} />
+          {channelMenu}
           <div className="rack-grid" ref={grid} onScroll={event => { gridLeft.current = event.currentTarget.scrollLeft; }}
             style={{ margin: -EDGE, flex: 1 }}>
             <StepGrid
@@ -342,7 +385,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
         </div>
       )}
       <WaitingRow sounds={sounds} rows={rowsRef} grid={grid} view={view}>
-        {editor?.footer !== 0 && <AddChannelMenu onSample={addSamples} onSynth={addSynth} />}
+        {editor?.footer !== 0 && <AddChannelMenu onSample={addSamples} onSynth={addSynth} onError={onError} />}
       </WaitingRow>
       {removing && (
         <ConfirmDialog

@@ -85,40 +85,17 @@ type Anchor = { left: number; right: number; top: number; bottom: number };
 export type ListPickerAlign = "start" | "end";
 
 export function placeListPicker(anchor: Anchor, popup: Size, viewport: Size, align: ListPickerAlign = "start") {
-  return placePopup(anchor, popup, viewport, { align, limit: MAX_POPUP_HEIGHT });
-}
-
-/** Place a fixed popup beside a control or at a pointer. Only long option lists cap their height
- * when there is room to show a complete menu. */
-export function placePopup(
-  anchor: Anchor,
-  popup: Size,
-  viewport: Size,
-  { align = "start", gap = ANCHOR_GAP, limit = Infinity, allowSide = false }: {
-    align?: ListPickerAlign; gap?: number; limit?: number; allowSide?: boolean;
-  } = {},
-) {
   const width = Math.min(popup.width, Math.max(0, viewport.width - 2 * VIEWPORT_INSET));
   const preferredLeft = align === "start" ? anchor.left : anchor.right - width;
   const left = Math.max(VIEWPORT_INSET, Math.min(preferredLeft, viewport.width - width - VIEWPORT_INSET));
 
-  const top = Math.min(viewport.height - VIEWPORT_INSET, Math.max(VIEWPORT_INSET, anchor.bottom + gap));
-  const bottom = Math.min(viewport.height - VIEWPORT_INSET, Math.max(VIEWPORT_INSET, viewport.height - anchor.top + gap));
+  const top = Math.min(viewport.height - VIEWPORT_INSET, Math.max(VIEWPORT_INSET, anchor.bottom + ANCHOR_GAP));
+  const bottom = Math.min(viewport.height - VIEWPORT_INSET, Math.max(VIEWPORT_INSET, viewport.height - anchor.top + ANCHOR_GAP));
   const below = viewport.height - top - VIEWPORT_INSET;
   const above = viewport.height - bottom - VIEWPORT_INSET;
-  const height = Math.min(popup.height, limit);
-  if (allowSide && height > Math.max(above, below)) {
-    // Keep every preset in sight without covering the button that toggles the menu.
-    const right = anchor.right + gap;
-    const side = right + width <= viewport.width - VIEWPORT_INSET ? right : anchor.left - gap - width;
-    if (side >= VIEWPORT_INSET && side + width <= viewport.width - VIEWPORT_INSET) {
-      const maxHeight = Math.max(0, Math.min(limit, viewport.height - 2 * VIEWPORT_INSET));
-      const top = Math.max(VIEWPORT_INSET, Math.min(anchor.bottom, viewport.height - VIEWPORT_INSET) - height);
-      return { left: side, top, maxHeight };
-    }
-  }
+  const height = Math.min(popup.height, MAX_POPUP_HEIGHT);
   const flip = height > below && above > below;
-  const maxHeight = Math.max(0, Math.min(limit, flip ? above : below));
+  const maxHeight = Math.max(0, Math.min(MAX_POPUP_HEIGHT, flip ? above : below));
 
   return flip ? { left, bottom, maxHeight } : { left, top, maxHeight };
 }
