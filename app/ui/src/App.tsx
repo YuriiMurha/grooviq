@@ -1,3 +1,5 @@
+import { ErrorArea } from "./kit/ErrorArea";
+import { AreaRecovery } from "./kit/areaRecovery";
 import { recordKey } from "./find/commands";
 import { useFindBindings, type FindBinding } from "./find/bindings";
 import { flushSync } from "react-dom";
@@ -19,7 +21,7 @@ import { installMenuHistory } from "./project/menuHistory";
 import { isProjectReplacing, isProjectReplacementPending } from "./project/replacement";
 import { finishAdjustments, hasPendingInput, settleProjectEdits } from "./project/pending";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   errorText,
   projectView,
@@ -42,7 +44,7 @@ import {
 } from "./audio";
 import { AudioReplay } from "./toast/audioReplay";
 import { RecordingEnd, RecordPresses } from "./hint/recordingEnd";
-import { SoundAction } from "./browser/SoundAction";
+import { SoundAction, SoundQuestion } from "./browser/SoundAction";
 import { MeterHistory, type MeterContext } from "./meter/history";
 import { publishMixerMaster } from "./mixer/mixerMeterDriver";
 import { connectLive } from "./live/client";
@@ -57,7 +59,7 @@ import { metronomeSet, onRecordingStopped, recordSet } from "./api/notes";
 import { Workspace } from "./layout/Workspace";
 import { ProjectMenu } from "./project/ProjectMenu";
 import { SaveState } from "./project/SaveState";
-import { historyDragActive, invalidateRollHistory, trackDrags } from "./project/noteHistory";
+import { releaseDetachedDrags, historyDragActive, invalidateRollHistory, trackDrags } from "./project/noteHistory";
 import { rollEditsUnsettled } from "./roll/commitQueue";
 import { isTypingTarget, modalIsOpen, shortcutFor } from "./project/shortcuts";
 import { useAutosaveHealth } from "./project/useAutosaveHealth";
@@ -81,7 +83,7 @@ const FALLBACK_RATE = 48000;
 
 const at = (selector: string) => () => document.querySelector<HTMLElement>(selector);
 
-export function App() {
+export function App({ resume = false }: { resume?: boolean }) {
   if (import.meta.env.MODE === "e2e") (window as Window & { __grooviqAppRender?: () => void }).__grooviqAppRender?.();
   const [outputs, setOutputs] = useState<Output[]>([]);
   const [chosen, setChosen] = useState(SYSTEM_DEFAULT);
@@ -158,6 +160,14 @@ export function App() {
   const patterns = usePatterns({ view, publishPatterns: session.publishPatterns, enqueue: session.enqueue, run: session.context.run });
   const playlist = usePlaylist(session);
   const sounds = useSoundPlacement(session, playlist, toast);
+  const { cancelDrag, model } = sounds;
+  const recover = useCallback(() => {
+    releaseDetachedDrags();
+    releaseHeld();
+    cancelDrag();
+    model.stop();
+  }, [releaseHeld, cancelDrag, model]);
+  useEffect(() => () => { void testSignal.stop(toneFailed); }, [testSignal, toneFailed]);
   const { historyStamp, publishHistory, seek } = playlist;
   const [songReader] = useState(() => new SongReader());
   useLayoutEffect(() => {
@@ -186,6 +196,7 @@ export function App() {
     }
   }, [releaseHeld]);
   const flows = useProjectFlows({
+    resume,
     view,
     adopt: session.adopt,
     enqueue: session.enqueue,
@@ -550,25 +561,32 @@ export function App() {
     appearance: option(".theme-options input:checked"), midi: option(".popover .midi"), log: option(".popover .log"),
   });
 
+  const area = (name: string, children: ReactNode, actions?: ReactNode) =>
+    <ErrorArea name={name} resetKey={view?.generation} actions={actions}>{children}</ErrorArea>;
+
   return (
     <ProjectContext.Provider value={session.context}>
+      <AreaRecovery.Provider value={recover}>
       <AutomationCreation model={playlist} rulerPosition={rulerLive.position}>
       <div className="app">
         <header className="toolbar">
           {view && (
             <div className="toolbar-project">
-              <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={openSettings} onError={rackError} />
-              <SaveState
+              {area("The project menu", <ProjectMenu name={view.name} platform={navigator.platform} onAction={perform} onSettings={openSettings} onError={rackError} />, <button className="btn" onClick={() => perform("save")}>Save</button>)}
+              {area("The save indicator", <SaveState
                 dirty={view.dirty}
                 untitled={view.path === null}
                 cleanSince={session.cleanSince}
                 autosavedAt={flows.autosavedAt ?? view.autosavedAt}
                 backup={backup}
                 onSaveAs={() => perform("saveAs")}
-              />
+              />)}
             </div>
           )}
-          {view && (
+          {view && <ErrorArea name="The transport" resetKey={view.generation} actions={<>
+            <button className="btn" onClick={play}>Play</button>
+            <button className="btn" onClick={stop}>Stop</button>
+          </>}>
             <TransportBar
               view={view}
               playing={playing}
@@ -596,17 +614,17 @@ export function App() {
                 </>
               }
             />
-          )}
+          </ErrorArea>}
           {view && <>
-            <PatternChip key={view.generation} picker={patterns} />
+            {area("The pattern picker", <PatternChip key={view.generation} picker={patterns} />)}
             <div className="panel-controls" ref={setPanelControls} />
-            <TransportMenu picker={patterns} metronome={metronome} keyboard={keyboard}
-              onMetronome={toggleMetronome} onKeyboard={toggleKeyboard} onError={rackError} />
+            {area("The transport menu", <TransportMenu picker={patterns} metronome={metronome} keyboard={keyboard}
+              onMetronome={toggleMetronome} onKeyboard={toggleKeyboard} onError={rackError} />)}
           </>}
           <div className="toolbar-audio">
             <div className="chip-anchor" ref={outputAnchor}>
-              <OutputChip output={current} latencyMs={latencyMs} open={open} onToggle={toggleOpen} />
-              {open && (
+              {area("The output selector", <OutputChip output={current} latencyMs={latencyMs} open={open} onToggle={toggleOpen} />)}
+              {open && <ErrorArea name="Output settings" resetKey={view?.generation} onFailure={() => void testSignal.stop(toneFailed)}>
                 <OutputPopover
                   anchor={outputAnchor}
                   outputs={outputs}
@@ -621,9 +639,9 @@ export function App() {
                   onGuard={changeGuard}
                   onClose={close}
                 />
-              )}
+              </ErrorArea>}
             </div>
-            <Meter history={meterHistory} />
+            {area("The meter", <Meter history={meterHistory} />)}
           </div>
         </header>
         <main className="stage">
@@ -634,14 +652,19 @@ export function App() {
           )}
           {view && <Workspace sounds={sounds} panelControls={panelControls} playlist={<Playlist rulerLive={rulerLive} model={{ ...playlist, seek: seekSong }} patterns={patterns.state.canonical} bpm={view.bpm} beats={view.timeSignature.beats} unit={view.timeSignature.unit} notifyAudioDrop={message => toast(message, false)} />} latest={latest} sampleRate={sampleRate} playMode={patterns.mode} songReader={songReader} onError={rackError} keyboard={keyboard} releaseKeys={releaseKeys} />}
         </main>
-        <SoundAction question={sounds.question} model={sounds.model} notices={sounds.notices} preview={sounds.preview}
+        <SoundQuestion question={sounds.question} />
+        {area("The hint bar", <SoundAction model={sounds.model} notices={sounds.notices} preview={sounds.preview}
           history={{ line: session.undoLine, undo: token => stepHistory(false, token),
-            patterns: patterns.state.canonical, view }} />
-        <Toasts toasts={toasts} onDismiss={dismissToast}
-          execute={command => command === "settings" ? openSettings() : perform(command)} />
-        {flows.dialogs}
+            patterns: patterns.state.canonical, view }} />, <button className="btn" onClick={() => void stepHistory(false)}>Undo</button>)}
+        {area("The notifications", <Toasts toasts={toasts} onDismiss={dismissToast}
+          execute={command => command === "settings" ? openSettings() : perform(command)} />)}
+        <ErrorArea name="The project dialog" key={view?.generation ?? 0} resetKey={modalOpen ? 1 : undefined}
+          onFailure={flows.cancelDialog} onRetry={flows.retryDialog}>
+          {flows.dialogs}
+        </ErrorArea>
       </div>
       </AutomationCreation>
+      </AreaRecovery.Provider>
     </ProjectContext.Provider>
   );
 }

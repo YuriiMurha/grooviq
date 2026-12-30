@@ -15,9 +15,14 @@ export interface RollHistory {
 }
 
 let roll: RollHistory | null = null;
-type PointerPress = { dragTarget: EventTarget | null; onUndo: boolean };
+type PointerPress = { origin: EventTarget | null; dragTarget: EventTarget | null; onUndo: boolean };
 /** Pointers held down anywhere in the window: a drag is under way. */
 const pressed = new Map<number, PointerPress>();
+
+const detach = new Set<() => void>();
+export function releaseDetachedDrags() {
+  for (const release of detach) release();
+}
 
 /** The piano roll registers itself while it is mounted; returns the unregister. */
 export function setRollHistory(r: RollHistory): () => void {
@@ -36,6 +41,7 @@ export function trackDrags(win: Pick<Window, "addEventListener" | "removeEventLi
   const down = (e: PointerEvent) => {
     remove(e.pointerId);
     pressed.set(e.pointerId, {
+      origin: e.target,
       dragTarget: e.isPrimary && e.pointerType === "mouse" && e.button === 0 ? e.target : null,
       onUndo: typeof Element !== "undefined" && e.target instanceof Element && !!e.target.closest(".undo-line"),
     });
@@ -80,6 +86,15 @@ export function trackDrags(win: Pick<Window, "addEventListener" | "removeEventLi
       break;
     }
   };
+  const release = () => {
+    for (const [id, press] of pressed) {
+      const node = press.origin;
+      if (!node || !("isConnected" in node) || node.isConnected) continue;
+      if (nativeDrag?.press === press) retireNativeDrag();
+      else remove(id);
+    }
+  };
+  detach.add(release);
   const clear = () => { retireNativeDrag(); for (const id of pressed.keys()) remove(id); };
   win.addEventListener("pointerdown", down, true);
   win.addEventListener("pointermove", move, true);
@@ -88,6 +103,7 @@ export function trackDrags(win: Pick<Window, "addEventListener" | "removeEventLi
   win.addEventListener("dragstart", dragStart);
   win.addEventListener("blur", clear);
   return () => {
+    detach.delete(release);
     win.removeEventListener("pointerdown", down, true);
     win.removeEventListener("pointermove", move, true);
     win.removeEventListener("pointerup", up, true);

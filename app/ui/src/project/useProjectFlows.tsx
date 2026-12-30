@@ -46,6 +46,7 @@ interface Pending {
 }
 
 interface Deps {
+  resume?: boolean;
   /** The current project; the flows read it through a ref, so this may change at will. */
   view: ProjectView | null;
   adopt: (view: ProjectView) => void;
@@ -62,7 +63,7 @@ interface Deps {
 
 /** Every project action (new, open, save, save as, export), the "Save changes?" guard, the
  * close request, crash recovery and the autosave clock. It returns the dialogs to render. */
-export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, unsettled, settle, settleReplacement = settle }: Deps) {
+export function useProjectFlows({ resume, view, adopt, enqueue, toast, stopIfPlaying, unsettled, settle, settleReplacement = settle }: Deps) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [recovery, setRecovery] = useState<RecoveryStatus | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -268,11 +269,12 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
 
   // A crash left an autosave behind: offer it.
   useEffect(() => {
+    if (resume) return;
     recoveryStatus().then(
       (status) => setRecovery(status),
       () => {},
     );
-  }, []);
+  }, [resume]);
 
   const restore = () => {
     setRecovery(null);
@@ -282,6 +284,23 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
     setRecovery(null);
     recoveryDiscard().catch(fail);
   };
+
+  const retry = useRef<() => void>(null);
+  const cancelDialog = () => {
+    const generation = view?.generation ?? 0;
+    retry.current = () => {
+      if ((viewRef.current?.generation ?? 0) !== generation) return;
+      if (pending) setPending(pending);
+      else if (exporting) setExporting(true);
+      else if (!viewRef.current?.dirty && !unsettledRef.current() && !hasProjectDraft()) setRecovery(recovery);
+      else toast("Save your changes first. The autosave will be offered next time you start Grooviq.", true);
+    };
+    pendingRef.current = null;
+    setPending(null);
+    setExporting(false);
+    setRecovery(null);
+  };
+  const retryDialog = () => { retry.current?.(); retry.current = null; };
 
   const dialogs: ReactNode = (
     <>
@@ -302,5 +321,5 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
     </>
   );
 
-  return { perform, dialogs, modalOpen: pending !== null || recovery !== null || exporting, autosavedAt };
+  return { perform, dialogs, cancelDialog, retryDialog, modalOpen: pending !== null || recovery !== null || exporting, autosavedAt };
 }

@@ -1,8 +1,9 @@
+import { getEventListeners } from "node:events";
 import { hasPendingInput } from "./pending";
 import { afterEach, describe, expect, it } from "vitest";
 import type { NotesAck } from "../api/notes";
 import type { NotesCommand } from "../roll/commitQueue";
-import { historyDragActive, setRollHistory, stepNotesHistory, trackDrags } from "./noteHistory";
+import { releaseDetachedDrags, historyDragActive, setRollHistory, stepNotesHistory, trackDrags } from "./noteHistory";
 
 const ACK = { revision: 3, reload: true } as NotesAck;
 const pointer = (type: string, pointerId: number) => Object.assign(new Event(type), { pointerId });
@@ -121,4 +122,40 @@ describe("note history", () => {
     expect(queued).toEqual([]);
     expect(adopted).toHaveLength(2);
   });
+});
+
+it("a failed editor releases its detached drag without unblocking another surface", () => {
+  const target = Object.assign(new EventTarget(), { isConnected: true });
+  cleanups.push(trackDrags(target as unknown as Window));
+  target.dispatchEvent(mouseDown(1));
+  target.dispatchEvent(nativeDrag("dragstart"));
+  target.dispatchEvent(Object.assign(pointer("pointermove", 1), { buttons: 1 }));
+  const other = Object.assign(new EventTarget(), { isConnected: true });
+  target.dispatchEvent(Object.defineProperty(pointer("pointerdown", 2), "target", { value: other }));
+  expect(hasPendingInput()).toBe(true);
+  releaseDetachedDrags();
+  expect(hasPendingInput()).toBe(true);
+  expect(getEventListeners(target, "dragend")).toHaveLength(1);
+  target.isConnected = false;
+  releaseDetachedDrags();
+  expect(getEventListeners(target, "dragend")).toHaveLength(0);
+  expect(hasPendingInput()).toBe(false);
+  expect(historyDragActive()).toBe(true);
+  target.dispatchEvent(pointer("pointerup", 2));
+  expect(historyDragActive()).toBe(false);
+});
+
+it("after unregistering, the old window cannot take the next window's detached drag", () => {
+  const stop = trackDrags(new EventTarget() as unknown as Window);
+  stop();
+  const next = Object.assign(new EventTarget(), { isConnected: true });
+  cleanups.push(trackDrags(next as unknown as Window));
+  next.dispatchEvent(mouseDown(3));
+  next.dispatchEvent(nativeDrag("dragstart"));
+  expect(getEventListeners(next, "dragend")).toHaveLength(1);
+  next.isConnected = false;
+  // A stale release would remove the shared press before its new owner can retire the drag.
+  releaseDetachedDrags();
+  expect(getEventListeners(next, "dragend")).toHaveLength(0);
+  expect(historyDragActive()).toBe(false);
 });
