@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { Component, createRef, type ReactNode } from "react";
 import { AreaRecovery, repeatFailure } from "./areaRecovery";
 import "./errorArea.css";
@@ -15,7 +16,7 @@ export class ErrorArea extends Component<Props> {
   static contextType = AreaRecovery;
   declare context: () => void;
   state = { failed: false, repeated: false };
-  private last?: number;
+  private last = -Infinity;
   private button = createRef<HTMLButtonElement>();
 
   static getDerivedStateFromError(error: unknown) {
@@ -31,12 +32,14 @@ export class ErrorArea extends Component<Props> {
     this.last = now;
     this.context();
     this.props.onFailure?.();
-    this.button.current?.focus({ preventScroll: true });
+    if (!document.activeElement || document.activeElement === document.body) {
+      this.button.current?.focus({ preventScroll: true });
+    }
   }
 
   componentDidUpdate(previous: Props, before: typeof this.state) {
     if (this.props.resetKey !== undefined && previous.resetKey !== this.props.resetKey) {
-      if (previous.resetKey !== undefined) this.last = undefined;
+      if (previous.resetKey !== undefined) this.last = -Infinity;
       if (before.failed && this.state.failed) this.setState({ failed: false });
     }
     if (before.failed && !this.state.failed && document.activeElement === document.body) {
@@ -47,7 +50,8 @@ export class ErrorArea extends Component<Props> {
   render() {
     if (!this.state.failed) return this.props.children;
     const { name, inline, actions, fallback, onRetry } = this.props;
-    return fallback ?? <div role="alert" className={inline ? "area-error" : "area-error floating"}>
+    if (fallback) return fallback;
+    const message = <div role="alert" className="area-error">
       <span>{name} stopped working.{this.state.repeated && " Save and restart Grooviq if this keeps happening."}</span>
       <button ref={this.button} type="button" className="btn" onClick={() => {
         // Reopen a cancelled dialog only after its old failure has cleared.
@@ -55,5 +59,6 @@ export class ErrorArea extends Component<Props> {
       }}>Show it again</button>
       {actions}
     </div>;
+    return inline ? message : createPortal(message, document.getElementById("area-errors")!);
   }
 }

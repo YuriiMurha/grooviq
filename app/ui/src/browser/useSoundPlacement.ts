@@ -226,7 +226,7 @@ export function useSoundPlacement(session: Session, playlist: PlaylistModel, toa
       binding.notices.show(null);
       reportInterrupted();
     });
-    return () => { binding.drag.cancel(); unregister(); retiring(); replaced(); failed(); };
+    return () => { binding.drag.cancel(); binding.model.stop(); unregister(); retiring(); replaced(); failed(); };
   }, [binding]);
   return useMemo(() => ({
     model: binding.model, question: binding.question, waiting, reveal, preview: binding.preview, focusBrowser,

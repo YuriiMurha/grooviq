@@ -105,9 +105,12 @@ for (const [area, selector] of Object.entries(areas)) {
     }
     if (area === "SoundBrowser") await audition(app);
     await expect(app.locator(selector).first()).toBeAttached();
+    if (area === "TransportBar") await app.locator(selector).focus();
     await fault(app, area);
     if (area === "SoundBrowser") await expect.poll(async () => (await mock.calls("library_stop")).length).toBe(1);
-    await expect(retry(app)).toBeFocused();
+    await expect(retry(app)).toBeVisible();
+    if (area === "TransportBar") await expect(retry(app)).toBeFocused();
+    await expect.poll(() => app.evaluate(() => document.activeElement !== document.body)).toBe(true);
     expect(await app.evaluate(() => window.reports)).toHaveLength(1);
     await expect.poll(() => pressCount(mock)).toBe(0);
     if (area === "OutputPopover") await expect.poll(() => mock.eval("m => m.state.tone")).toBe(false);
@@ -163,7 +166,7 @@ test("a failed close prompt never answers and the next close asks again", async 
   await mock.eval("m => m.requestClose()");
   await expect(app.getByRole("dialog")).toBeVisible();
   await fault(app, "ConfirmDialog");
-  await expect(retry(app)).toBeFocused();
+  await expect(retry(app)).toBeVisible();
   await expect(app.getByRole("dialog")).toHaveCount(0);
   await fault(app, "");
   await mock.eval("m => m.requestClose()");
@@ -177,7 +180,7 @@ test("a failed export prompt cancels and can be reopened", async ({ app, mock })
   await app.keyboard.press("ControlOrMeta+r");
   await expect(app.getByRole("dialog")).toBeVisible();
   await fault(app, "ExportDialog");
-  await expect(retry(app)).toBeFocused();
+  await expect(retry(app)).toBeVisible();
   await retry(app).click();
   await expect(app.getByRole("alert").filter({ has: retry(app) })).toContainText("Save and restart");
   expect(await app.evaluate(() => window.reports)).toHaveLength(2);
@@ -193,7 +196,7 @@ test.describe("previous launch left a backup", () => {
   test("a failed Restore question leaves the backup alone, even on Reload", async ({ app, mock }) => {
     await expect(app.getByRole("dialog")).toBeVisible();
     await fault(app, "RecoveryDialog");
-    await expect(retry(app)).toBeFocused();
+    await expect(retry(app)).toBeVisible();
     await edit(app, mock);
     await fault(app, "App");
     await expect(app.getByRole("button", { name: "Reload" })).toBeVisible();
@@ -260,7 +263,7 @@ test("a failed swap prompt releases the placement without changing the sampler",
   await app.getByRole("menuitem", { name: "Use waiting sound" }).click();
   await expect(app.getByRole("dialog")).toBeVisible();
   await fault(app, "ConfirmDialog");
-  await expect(retry(app)).toBeFocused();
+  await expect(retry(app)).toBeVisible();
   await checkControls(app, mock);
   expect(await mock.calls("library_commit_placement")).toHaveLength(0);
   expect((await mock.view()).channels[0].name).toBe("Kick");
@@ -272,7 +275,7 @@ test("the automation menu can reopen over a live editor", async ({ app }) => {
   const action = app.getByRole("menuitem", { name: "Create automation clip" });
   await expect(action).toBeFocused();
   await fault(app, "CreationMenu");
-  await expect(retry(app)).toBeFocused();
+  await expect(retry(app)).toBeVisible();
   await fault(app, "");
   await retry(app).click();
   await expect(action).toBeFocused();
@@ -286,7 +289,7 @@ test("the narrow transport menu leaves playback and project keys alone on failur
   await app.locator(".transport-more").click();
   await expect(app.getByRole("menu")).toBeVisible();
   await fault(app, "MenuPopup");
-  await expect(retry(app)).toBeFocused();
+  await expect(retry(app)).toBeVisible();
   await checkControls(app, mock);
   await fault(app, "");
   await retry(app).click();
@@ -310,4 +313,127 @@ test("the last page waits for the current edit before reopening the native song"
   await reload.click();
   await workspaceReady(app);
   await expect(bpm).toHaveValue("146.00");
+});
+
+test("a meter failure leaves typing in the tempo field", async ({ app, mock }) => {
+  const bpm = app.getByRole("textbox", { name: "BPM" });
+  await bpm.fill("14");
+  await fault(app, "Meter");
+  await expect(retry(app)).toBeVisible();
+  await app.keyboard.type("6");
+  await expect(bpm).toHaveValue("146");
+  await app.keyboard.press("Enter");
+  await expect.poll(async () => (await mock.view()).bpm).toBe(146);
+});
+
+test("whole-window failure stops the playing library preview exactly once", async ({ app, mock }) => {
+  await audition(app);
+  await fault(app, "App");
+  await expect(app.getByRole("button", { name: "Reload" })).toBeEnabled();
+  await expect.poll(() => mock.calls("library_stop")).toHaveLength(1);
+});
+
+for (const width of [1280, 640, 450]) {
+  test("two floating failures leave playback and both retries reachable at " + width, async ({ app, mock }) => {
+    await app.setViewportSize({ width, height: width === 1280 ? 800 : 560 });
+    // Fail in reverse tree order. The first failure must keep the first retry.
+    await fault(app, "PatternChip");
+    await expect(retry(app)).toHaveCount(1);
+    await fault(app, "TransportBar");
+    await expect(retry(app)).toHaveCount(2);
+    await screenshot(app, "stack-" + width);
+    if (width === 450) await app.setViewportSize({ width, height: 220 });
+    await app.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(() => mock.calls("transport_play")).toHaveLength(1);
+    await stop(app).click();
+    await expect.poll(() => mock.calls("transport_stop")).toHaveLength(1);
+    await fault(app, "");
+    await retry(app).first().click();
+    await expect(app.locator(".pattern-chip")).toBeVisible();
+    await retry(app).click();
+    await expect(app.getByRole("textbox", { name: "BPM" })).toBeVisible();
+  });
+}
+
+async function brokenWindow(app: Page, mock: Mock) {
+  await edit(app, mock);
+  await fault(app, "App");
+  await expect(app.getByRole("button", { name: "Reload" })).toBeEnabled();
+}
+
+const quit = (app: Page) => app.getByRole("button", { name: "Quit without saving" });
+const saveSong = (app: Page) => app.getByRole("button", { name: "Save", exact: true });
+
+test("recovery asks before discarding an unsaved song, even on repeated close", async ({ app, mock }) => {
+  await brokenWindow(app, mock);
+  await mock.eval("m => m.requestClose()");
+  await expect(quit(app)).toBeVisible();
+  await expect(app.getByRole("status")).toContainText("Your song has unsaved changes");
+  await mock.eval("m => m.requestClose()");
+  await app.setViewportSize({ width: 450, height: 560 });
+  await screenshot(app, "quit-narrow");
+  expect(await mock.calls("app_exit")).toHaveLength(0);
+  await quit(app).click();
+  await expect.poll(() => mock.calls("app_exit")).toHaveLength(1);
+});
+
+test("recovery closes a saved song when the shell still holds the close", async ({ app, mock }) => {
+  await brokenWindow(app, mock);
+  await mock.eval("m => m.requestClose()");
+  await expect(quit(app)).toBeVisible();
+  await screenshot(app, "quit");
+  await mock.eval("m => m.queueDialog('/qa/song.grooviq')");
+  await saveSong(app).click();
+  await expect(app.getByRole("status")).toContainText("Song saved");
+  await expect(quit(app)).toHaveCount(0);
+  expect(await mock.calls("app_exit")).toHaveLength(0);
+  await mock.emit("close-requested", null);
+  await expect.poll(() => mock.calls("app_exit")).toHaveLength(1);
+});
+
+for (const fail of [false, true]) {
+  test("recovery waits for a running save on close, save fails = " + fail, async ({ app, mock }) => {
+    await brokenWindow(app, mock);
+    await mock.eval("m => { m.queueDialog('/qa/song.grooviq'); m.holdCommand('project_save_as'); }");
+    if (fail) await mock.eval("m => m.refuseNext('project_save_as', 'write failed')");
+    try {
+      await saveSong(app).click();
+      await expect.poll(() => mock.calls("project_save_as")).toHaveLength(1);
+      await mock.eval("m => m.requestClose()");
+      await expect(quit(app)).toHaveCount(0);
+      expect(await mock.calls("app_exit")).toHaveLength(0);
+    } finally { await mock.eval("m => m.releaseCommand('project_save_as')"); }
+    if (fail) {
+      await expect(quit(app)).toBeVisible();
+      expect(await mock.calls("app_exit")).toHaveLength(0);
+    } else await expect.poll(() => mock.calls("app_exit")).toHaveLength(1);
+  });
+}
+
+test("recovery refuses to save over a file after an edit was rejected", async ({ app, mock }) => {
+  await mock.eval("m => m.queueDialog('/qa/saved.grooviq')");
+  await app.keyboard.press("ControlOrMeta+s");
+  await expect.poll(async () => (await mock.view()).path).toBe("/qa/saved.grooviq");
+  await mock.eval("m => m.refuseNext('project_edit', 'tempo refused')");
+  const bpm = app.getByRole("textbox", { name: "BPM" });
+  await bpm.fill("146");
+  await bpm.press("Enter");
+  await expect.poll(() => mock.calls("project_edit")).toHaveLength(1);
+  await fault(app, "App");
+  await expect(app.getByRole("status")).toContainText("Some edits did not go through");
+  await expect(saveSong(app)).toBeDisabled();
+  await mock.emit("close-requested", null);
+  await expect(quit(app)).toBeVisible();
+  expect(await mock.calls("project_save")).toHaveLength(0);
+  expect(await mock.calls("app_exit")).toHaveLength(0);
+});
+
+test("recovery Save stops before the write when recording settlement is refused", async ({ app, mock }) => {
+  await brokenWindow(app, mock);
+  await mock.eval("m => m.refuseNext('pattern_edit', 'settlement refused')");
+  await saveSong(app).click();
+  await expect(app.getByRole("status")).toContainText("Some edits did not go through");
+  expect(await mock.calls("project_save")).toHaveLength(0);
+  expect(await mock.calls("project_save_as")).toHaveLength(0);
+  expect((await mock.view()).dirty).toBe(true);
 });

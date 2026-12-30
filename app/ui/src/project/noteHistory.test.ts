@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { hasPendingInput } from "./pending";
 import { afterEach, describe, expect, it } from "vitest";
 import type { NotesAck } from "../api/notes";
@@ -134,10 +135,27 @@ it("a failed editor releases its detached drag without unblocking another surfac
   expect(hasPendingInput()).toBe(true);
   releaseDetachedDrags();
   expect(hasPendingInput()).toBe(true);
+  expect(getEventListeners(target, "dragend")).toHaveLength(1);
   target.isConnected = false;
   releaseDetachedDrags();
+  expect(getEventListeners(target, "dragend")).toHaveLength(0);
   expect(hasPendingInput()).toBe(false);
   expect(historyDragActive()).toBe(true);
   target.dispatchEvent(pointer("pointerup", 2));
+  expect(historyDragActive()).toBe(false);
+});
+
+it("after unregistering, the old window cannot take the next window's detached drag", () => {
+  const stop = trackDrags(new EventTarget() as unknown as Window);
+  stop();
+  const next = Object.assign(new EventTarget(), { isConnected: true });
+  cleanups.push(trackDrags(next as unknown as Window));
+  next.dispatchEvent(mouseDown(3));
+  next.dispatchEvent(nativeDrag("dragstart"));
+  expect(getEventListeners(next, "dragend")).toHaveLength(1);
+  next.isConnected = false;
+  // A stale release would remove the shared press before its new owner can retire the drag.
+  releaseDetachedDrags();
+  expect(getEventListeners(next, "dragend")).toHaveLength(0);
   expect(historyDragActive()).toBe(false);
 });
