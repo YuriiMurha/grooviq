@@ -88,7 +88,12 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Silent QA run: $app (GROOVIQ_AUDIO=null), home $home"
-GROOVIQ_AUDIO=null HOME="$home" CFFIXED_USER_HOME="$home" "$app/Contents/MacOS/$exe" &
+GROOVIQ_AUDIO=null HOME="$home" CFFIXED_USER_HOME="$home" /usr/bin/python3 -I -c '
+import os,sys,time
+with open(os.environ["HOME"]+"/start","w") as f:
+    f.write(str(time.time_ns()))
+os.execv(sys.argv[1],[sys.argv[1]])
+' "$app/Contents/MacOS/$exe" &
 child=$!
 # Ctrl+C or a kill of this script ends the app too (a background child ignores SIGINT), and
 # the folder is cleaned only once the app is gone.

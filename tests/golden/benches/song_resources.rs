@@ -164,6 +164,23 @@ fn main() {
             println!("{}", receipt.trim());
         }
     }
+    // Keep Save and its verification outside each open child's peak RSS.
+    println!("Save: edited Session::save to an existing file including backup and directory sync");
+    for run in 1..=RUNS {
+        let target = dir.path().join(format!("save-{run}.grooviq"));
+        fs::copy(&path, &target).unwrap();
+        let mut session = song::open(&target);
+        let bpm = session.project().bpm + 1.0;
+        session
+            .apply(project::session::Edit::SetTempo { bpm }, Instant::now())
+            .unwrap();
+        let backups = dir.path().join(format!("backups-{run}"));
+        let start = Instant::now();
+        session.save(None, &backups).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(song::open(&target).project().bpm, bpm);
+        println!("Run {run}: {:.3} ms save", elapsed.as_secs_f64() * 1000.0);
+    }
     times.sort_unstable();
     let median = times[RUNS / 2];
     let worst = times[RUNS - 1];
