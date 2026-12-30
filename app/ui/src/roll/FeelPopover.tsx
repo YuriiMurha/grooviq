@@ -54,7 +54,8 @@ export function FeelPopover({ icons, overflow, cancel, children }: Props) {
       </summary>
       {open && <AnchoredPanel trigger={trigger} container={details} anchor={anchor} ref={present}
         className="roll-feel-panel" role="group" aria-label="Transform amounts"
-        collisionPadding={{ top: 8, left: 8, right: 8, bottom: 8 + (document.querySelector(".hintbar")?.clientHeight ?? 0) }}
+        // Floating UI rounds the origin, but the knobs' intrinsic width is fractional.
+        collisionPadding={{ top: 8, left: 8, right: 9, bottom: 8 + (document.querySelector(".hintbar")?.clientHeight ?? 0) }}
         onDismiss={escape => {
           close();
           if (escape) anchor.current?.focus({ preventScroll: true });
