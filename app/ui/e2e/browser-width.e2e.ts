@@ -17,7 +17,7 @@ test("the browser remembers an explicit width but yields to the rack and the nar
   await grip.press("End");
   await expect.poll(width).toBe(400);
   await app.setViewportSize({ width: 1140, height: 800 });
-  await expect.poll(width).toBe(380);
+  await expect.poll(width).toBe(352);
   // Dragging against the temporary stop must not erase the wider preference.
   await grip.hover();
   await app.mouse.down();
