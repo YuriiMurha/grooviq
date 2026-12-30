@@ -7,7 +7,9 @@ import { openDevice } from "../devices/windows";
 import { Slider } from "../kit/Slider";
 import type { PatternStamp } from "../api/patterns";
 import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type Ref, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { isCompactWindow } from "../layout/compactWindow";
+import { sizeObserver } from "../layout/sizeObserver";
 import { IPC_LIMITS, type PlayMode } from "../api/generated/contract";
 import { channelAddSynth, onNotesChanged, patternNotes, type WireNote } from "../api/notes";
 import { channelAdd, channelDuplicate, errorText, projectView, type ChannelView, type ProjectView } from "../api/project";
@@ -191,7 +193,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
     if (!element) return;
     measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const observer = sizeObserver(() => flushSync(measure));
     observer.observe(element);
     return () => observer.disconnect();
   }, [hasRows, measure]);
