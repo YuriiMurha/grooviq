@@ -2,6 +2,7 @@
 // keyboard, record and metronome, removing a channel (#69) and the rack items of #73. Assertions
 // read the mock session's command log and state.
 import type { Page, TestInfo } from "@playwright/test";
+import { resizeWorkspace } from "./workspaceHelpers";
 import { brightness, gridCells, clickCell, colourDistance, expect, grid, pixelsAt, presetValues, project, soundsFor, test, type Mock } from "./fixture";
 import type { MockProject } from "./mockTauri";
 import type { ProjectView } from "../src/api/project";
@@ -286,7 +287,7 @@ test.describe("synth channels", () => {
   });
 
   test("a channel menu near the right edge stays inside the window", async ({ app }, info) => {
-    await app.setViewportSize({ width: 640, height: 400 });
+    await resizeWorkspace(app, { width: 640, height: 400 });
     const row = app.getByRole("group", { name: "Kick", exact: true });
     const box = (await row.boundingBox())!;
     await app.mouse.click(box.x + box.width - 6, box.y + box.height / 2, { button: "right" });

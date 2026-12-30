@@ -1,5 +1,6 @@
 import { openPatterns } from "./patternHelpers";
 import type { Page } from "@playwright/test";
+import { resizeWorkspace } from "./workspaceHelpers";
 import { clickCell, expect, project, soundsFor, test } from "./fixture";
 
 async function pauseClock(app: Page) {
@@ -236,7 +237,7 @@ test("the sampler's longest gesture help fits beside Undo by pointer and keyboar
 });
 
 test("rack gesture help fits while the preceding action remains visible at 640 px", async ({ app }) => {
-  await app.setViewportSize({ width: 640, height: 400 });
+  await resizeWorkspace(app, { width: 640, height: 400 });
   await clickCell(app, 0, 4);
   for (const name of ["Kick volume", "Kick pan"]) {
     await app.getByRole("slider", { name, exact: true }).hover();

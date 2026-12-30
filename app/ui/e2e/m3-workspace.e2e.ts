@@ -2,6 +2,7 @@ import { nextFrame } from "./rollHelpers";
 import { openPatterns, patternChip } from "./patternHelpers";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
 import type { Page } from "@playwright/test";
+import { resizeWorkspace } from "./workspaceHelpers";
 import { test, expect, project, soundsFor, gridCells, clickCell } from "./fixture";
 import type { PatternsView, PatternReply } from "../src/api/patterns";
 import type { ArrangementPage, ArrangementReply, ProjectHistoryReply } from "../src/api/arrangement";
@@ -463,13 +464,13 @@ test("T9 the Playlist follows a newly opened rack across the compact breakpoint"
   await channel.focus();
   // Let the empty rack acquire its rows, then present the resize before a panel key can hide it.
   await nextFrame(app);
-  await app.setViewportSize({ width: 900, height: 560 });
+  await resizeWorkspace(app, { width: 900, height: 560 });
   await nextFrame(app);
   const compact = await top();
-  await app.setViewportSize({ width: 1280, height: 560 });
+  await resizeWorkspace(app, { width: 1280, height: 560 });
   await nextFrame(app);
   expect(await top()).toBeGreaterThan(compact);
-  await app.setViewportSize({ width: 900, height: 560 });
+  await resizeWorkspace(app, { width: 900, height: 560 });
   await nextFrame(app);
   expect(await top()).toBe(compact);
   await expect(channel).toBeFocused();
