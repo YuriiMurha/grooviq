@@ -21,15 +21,7 @@
 .automation-identity span, .automation-dock-footer { color: var(--muted); font-size: 11px; }
 .automation-actions :is(label, .interpolation) { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .automation-actions .list-picker { min-height: 28px; }
-.automation-actions select {
-  min-height: 28px;
-  color: var(--text);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-s);
-  font: inherit;
-}
-.automation-actions :is(select:disabled, button[aria-disabled="true"]) { color: var(--muted); cursor: default; }
+.automation-actions button[aria-disabled="true"], .automation-settings select:disabled { color: var(--muted); cursor: default; }
 
 .automation-plot {
   display: grid;
@@ -124,10 +116,8 @@
   .automation-settings label:first-child { grid-column: 1 / -1; }
 }
 
-.automation-settings input {
-  width: 11ch;
+.automation-settings select, .automation-settings input {
   min-height: 28px;
-  padding-inline: 6px;
   color: var(--text);
   background: var(--raised);
   border: 1px solid var(--line);
@@ -135,6 +125,7 @@
   font: inherit;
 }
 
+.automation-settings input { width: 11ch; padding-inline: 6px; }
 .automation-settings input[aria-invalid="true"] { border-color: var(--warn); }
 .automation-priority-error { grid-column: 1 / -1; justify-self: end; color: var(--warn); }
 .automation-priority-error:empty { position: absolute; }

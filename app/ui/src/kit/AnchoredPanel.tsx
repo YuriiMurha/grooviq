@@ -1,5 +1,6 @@
 import { Popover as Base } from "@base-ui/react/popover";
 import { useMemo, useRef, type RefObject } from "react";
+import { moveTab } from "./focus";
 import { useContextDismiss } from "./useContextDismiss";
 
 type Props = Base.Positioner.Props & {
@@ -33,6 +34,13 @@ export function PointPopover({ point, dismiss, close, ...props }: Base.Popup.Pro
   useContextDismiss(panel, dismiss, true);
   return <AnchoredPanel anchor={anchor} sideOffset={0} className="kit-menu-position" onDismiss={escape => escape ? close() : dismiss()}>
     <Base.Popup ref={panel} finalFocus={false} {...props}
+      onKeyDown={event => {
+        moveTab(event.currentTarget, event, false);
+        if (event.key === "Tab" && !event.defaultPrevented) {
+          event.preventDefault();
+          close();
+        }
+      }}
       initialFocus={() => panel.current?.querySelector<HTMLElement>('button:not([aria-disabled="true"]):not([disabled])') ?? null} />
   </AnchoredPanel>;
 }
