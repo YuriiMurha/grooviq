@@ -220,7 +220,7 @@ fn fade(i: usize, frames: usize) -> f32 {
 }
 
 // Choose one stereo offset, then keep exactly the requested part of the tail.
-// Music searches its preroll. Drums can move either side of the dry attack.
+// Music searches its preroll. Drums aligns its stretched tail to the dry attack.
 pub(crate) fn blend(
     out: &mut Stereo,
     dest: Range<usize>,
@@ -296,17 +296,46 @@ pub(crate) fn blend(
     Ok(())
 }
 
-// Moving a narrow transient to improve the phase of its quiet tail can
-// replay the attack. Keep the nominal offset for a crest above 12 dB.
-fn transient(frames: &[[f32; 2]]) -> bool {
+// A phase match moves the entire incoming section. Check every source
+// window, including attacks well after the join and history across the cut.
+fn has_onset(
+    input: StereoView<'_>,
+    source: &Range<usize>,
+    cancel: &AtomicBool,
+) -> Result<bool, RenderError> {
+    const SIX_DB_POWER: f64 = 3.981_071_705_534_972_2;
+    let width = (input.rate as usize / 200).min(source.len());
+    let history = input.rate as usize * 15 / 1000;
+    let power = |i: usize| {
+        let l = f64::from(input.left[i]);
+        let r = f64::from(input.right[i]);
+        l * l + r * r
+    };
+    let start = source.start;
+    let mut before: f64 = (start.saturating_sub(history)..start).map(power).sum();
+    let mut current: f64 = (start..start + width).map(power).sum();
     let mut peak = 0f64;
-    let mut sum = 0.;
-    for &[l, r] in frames {
-        let power = f64::from(l) * f64::from(l) + f64::from(r) * f64::from(r);
-        peak = peak.max(power);
-        sum += power;
+    let mut rising = 0f64;
+    for i in start..=source.end - width {
+        if i % 1024 == 0 {
+            check(cancel)?;
+        }
+        // Compare mean powers (+6 dB), then discard rises more than
+        // 40 dB below the strongest window in this section.
+        peak = peak.max(current);
+        if current * i.min(history) as f64 > SIX_DB_POWER * before * width as f64 {
+            rising = rising.max(current);
+        }
+        if i + width < source.end {
+            let leaving = power(i);
+            before += leaving;
+            if i >= history {
+                before -= power(i - history);
+            }
+            current += power(i + width) - leaving;
+        }
     }
-    peak * frames.len() as f64 > 16. * sum
+    Ok(rising > 0. && rising >= peak * 0.0001)
 }
 
 pub(crate) fn music(
@@ -327,11 +356,10 @@ pub(crate) fn music(
         let attack: Vec<_> = (start..out.left.len())
             .map(|k| [out.left[k], out.right[k]])
             .collect();
-        let preroll = if transient(&attack) {
-            0
-        } else {
-            (3 * previous).min(section.dest.len() / 2)
-        };
+        let mut preroll = (3 * previous).min(section.dest.len() / 2);
+        if preroll > 0 && has_onset(input, &section.source, cancel)? {
+            preroll = preroll.min(input.rate as usize / 1000);
+        }
         out.left.truncate(start);
         out.right.truncate(start);
         stretch(
@@ -360,6 +388,124 @@ pub(crate) fn music(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_kick_joins_move_no_more_than_one_millisecond() {
+        let cancel = AtomicBool::new(false);
+        for bass in [0., 0.1] {
+            let mut data = vec![0.; 64 * 1920];
+            let mut sections = Vec::new();
+            let mut start = 0;
+            for (i, slot) in data.chunks_mut(1920).enumerate() {
+                let len = 192 * (7 + i % 8);
+                for (j, x) in slot.iter_mut().enumerate() {
+                    let t = j as f64 / 48000.;
+                    let time = (i * 1920 + j) as f64 / 48000.;
+                    let tau = std::f64::consts::TAU;
+                    *x = (0.7 * libm::exp(-t * 110.) * libm::cos(tau * 130. * t)
+                        + bass * libm::sin(tau * 55. * time)) as f32;
+                }
+                sections.push(Section {
+                    source: i * 1920..(i + 1) * 1920,
+                    dest: start..start + len,
+                    cents: (i as i16 % 14 - 6) * 100,
+                    tempo: 1920. / len as f64,
+                    protected: false,
+                });
+                start += len;
+            }
+            let input = StereoView {
+                left: &data,
+                right: &data,
+                rate: 48000,
+            };
+            let mut out = Stereo::new(start + 720);
+            music(input, &sections, &mut out, &cancel).unwrap();
+            let mut cache = PitchCache::default();
+            let mut worst = 0;
+            let mut extra = 0;
+            let source_step = data
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0f32, f32::max);
+            let max_step = out
+                .left
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0f32, f32::max);
+            for (i, section) in sections.iter().enumerate() {
+                // A stretched kick can have several peaks. Compare its body to
+                // the same engine output without a join to isolate the delay.
+                let mut reference = Stereo::new(section.dest.len() + 240);
+                let overlap = if i == 63 { 0 } else { 240 };
+                stretch(
+                    input,
+                    section,
+                    overlap,
+                    Some(0),
+                    &mut cache,
+                    &cancel,
+                    &mut reference,
+                )
+                .unwrap();
+                let slot = &out.left[section.dest.clone()];
+                let delay = (0..=48).find(|&d| slot[240 + d..480 + d] == reference.left[240..480]);
+                assert!(
+                    delay.is_some(),
+                    "kick {i}, bass {bass}, more than 1 ms late"
+                );
+                worst = worst.max(delay.unwrap());
+                let edge = slot[48..slot.len() - 48]
+                    .windows(2)
+                    .map(|w| (w[1] - w[0]).abs())
+                    .fold(0f32, f32::max);
+                extra += usize::from(edge > 0.1);
+            }
+            eprintln!(
+                "64 kicks bass {bass}, max join shift {worst} frames, {extra} with interior edges above 0.1, max {max_step} against source {source_step}"
+            );
+            assert!(max_step <= source_step);
+        }
+    }
+
+    #[test]
+    fn onset_uses_both_channels_and_a_section_relative_floor() {
+        let cancel = AtomicBool::new(false);
+        let detected = |left: &[f32], right: &[f32]| {
+            has_onset(
+                StereoView {
+                    left,
+                    right,
+                    rate: 48000,
+                },
+                &(12000..48000),
+                &cancel,
+            )
+            .unwrap()
+        };
+        let silence = vec![0.; 48000];
+        for hz in [35., 55.] {
+            let sine: Vec<_> = (0..48000)
+                .map(|i| libm::sin(std::f64::consts::TAU * hz * i as f64 / 48000.) as f32)
+                .collect();
+            assert!(!detected(&sine, &sine));
+        }
+        let mut s = vec![0.5; 48000];
+        s[12000..].fill(0.99);
+        assert!(!detected(&s, &silence));
+        s[12000..].fill(1.);
+        assert!(detected(&s, &silence));
+        s[..12000].fill(1.);
+        s[24000..].fill(0.);
+        s[35000..35240].fill(0.001);
+        assert!(!detected(&silence, &s));
+        s[47999] = 1.;
+        assert!(detected(&silence, &s));
+        assert!(detected(&s, &silence));
+        s.fill(0.);
+        s[12000] = 0.001;
+        assert!(detected(&s, &s));
+    }
 
     #[test]
     fn pitch_choices_match_portable_scheduler_across_hop_changes() {

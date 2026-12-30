@@ -3,6 +3,10 @@ use crate::warp::{Resampler, Stereo, check, pitch};
 use crate::{RenderError, StereoView};
 use std::sync::atomic::AtomicBool;
 
+fn short(frames: usize, rate: u32) -> bool {
+    frames < (rate as usize * 30).div_ceil(1000)
+}
+
 // Continue the last few milliseconds from the closest matching waveform.
 // Mirroring alone reverses phase and can cancel a sustained bass at the cut.
 pub(crate) fn tail_period(
@@ -11,6 +15,11 @@ pub(crate) fn tail_period(
     cancel: &AtomicBool,
 ) -> Result<Option<usize>, RenderError> {
     let len = input.rate as usize / 200;
+    // Short tails may not contain a full bass cycle. An unmatched repeat
+    // can leak through the stretcher even with no shift at the join.
+    if short(range.len(), input.rate) {
+        return Ok(None);
+    }
     let mut best = None;
     let mut min = f64::INFINITY;
     for lag in len..=(6 * len).min(range.len().saturating_sub(2 * len)) {
@@ -37,7 +46,7 @@ fn anchor(
     section: &Section,
     out: &mut Stereo,
     cancel: &AtomicBool,
-) -> Result<(), RenderError> {
+) -> Result<usize, RenderError> {
     let rate = input.rate as usize;
     let n = section.dest.len();
     let speed = pitch(section.cents);
@@ -66,9 +75,15 @@ fn anchor(
         section.dest.start..section.dest.end + 1,
         &attack,
         dry,
-        dry - join..=dry + join,
+        // An advance can pull the repeated continuation's seam into the tail.
+        if short(section.source.len(), input.rate) {
+            dry..=dry
+        } else {
+            dry - join..=dry + join
+        },
         cancel,
-    )
+    )?;
+    Ok(n - dry)
 }
 
 pub(crate) fn drums(
@@ -100,10 +115,10 @@ pub(crate) fn drums(
                 cancel,
                 out,
             )?;
-            anchor(input, section, out, cancel)?;
+            let stretched = anchor(input, section, out, cancel)?;
             tail = Some((
                 [out.left.pop().unwrap(), out.right.pop().unwrap()],
-                section.dest.len() / 2,
+                stretched.min(section.dest.len() / 2),
             ));
         }
         if let Some((next, previous)) = incoming {

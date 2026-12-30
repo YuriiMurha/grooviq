@@ -831,3 +831,110 @@ fn drums_keep_a_sharp_hit_after_a_loud_tail() {
         assert!((a.left()[k - 1] - s[11999]).abs() < 1e-6);
     }
 }
+
+#[test]
+fn music_kick_inside_a_held_note_stays_on_time() {
+    let mut s = tone(48000, 48000, 55.);
+    // Measure the join in quadrature so a bass zero crossing isn't counted as a dip.
+    let right: Vec<_> = (0..48000)
+        .map(|i| (0.15 * libm::cos(std::f64::consts::TAU * 55. * i as f64 / 48000.)) as f32)
+        .collect();
+    for v in &mut s {
+        *v *= 0.6;
+    }
+    let at = 24000;
+    for (i, x) in s[at + 9600..].iter_mut().enumerate() {
+        let t = i as f64 / 48000.;
+        *x += (0.7 * libm::exp(-t * 110.) * libm::cos(std::f64::consts::TAU * 130. * t)) as f32;
+    }
+    let mut p = plan(48000, 48000, WarpMode::Music);
+    p.source.insert(1, at as u64);
+    p.destination = p.source.clone();
+    for cents in [-1200, -600, 300, 700, 1200] {
+        p.cents = vec![cents, 0];
+        let a = render(&s, &right, 48000, &p).unwrap();
+        let (pos, step) = a
+            .left()
+            .windows(2)
+            .enumerate()
+            .max_by(|(_, x), (_, y)| (x[1] - x[0]).abs().total_cmp(&(y[1] - y[0]).abs()))
+            .unwrap();
+        let dip = (at..at + 240)
+            .map(|k| rms(&a.left()[k..k + 96], &a.right()[k..k + 96]))
+            .fold(f64::INFINITY, f64::min);
+        eprintln!(
+            "{cents} interior kick at {} dip {:.3} dB",
+            pos + 1,
+            20. * libm::log10(dip * std::f64::consts::SQRT_2 / 0.15)
+        );
+        assert!((pos + 1).abs_diff(at + 9600) <= 48 && (step[1] - step[0]).abs() > 0.3);
+    }
+}
+
+#[test]
+fn drums_short_sections_keep_bass_steps_small() {
+    let s: Vec<_> = tone(10000, 48000, 55.)
+        .into_iter()
+        .map(|x| x * 2.)
+        .collect();
+    let normal = 0.5 * std::f32::consts::TAU * 55. / 48000.;
+    for ms in [10, 20, 29] {
+        let end = ms * 48;
+        let cut = end * 7 / 5;
+        let mut p = plan(10000, cut + 10000 - end, WarpMode::Drums);
+        p.source.insert(1, end);
+        p.destination.insert(1, cut);
+        p.cents.push(0);
+        for protected in [false, true] {
+            if protected {
+                p.hits.push(end);
+            }
+            let a = render(&s, &s, 48000, &p).unwrap();
+            let mut hit = s.clone();
+            hit[end as usize] += 0.4;
+            let b = render(&hit, &hit, 48000, &p).unwrap();
+            let actual = a
+                .left()
+                .iter()
+                .zip(b.left())
+                .position(|(x, y)| (x - y).abs() > 0.2)
+                .unwrap();
+            eprintln!("hit lateness {} frames", actual.abs_diff(cut as usize));
+            let step = a
+                .left()
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0f32, f32::max);
+            eprintln!(
+                "{ms} ms protected {protected}: step {step:.6} = {:.2}x",
+                step / normal
+            );
+            assert!(step <= 3. * normal);
+            assert!(actual.abs_diff(cut as usize) <= 48);
+            if protected {
+                assert_eq!(b.left()[cut as usize], hit[end as usize]);
+            }
+        }
+    }
+}
+
+#[test]
+fn drums_close_hits_leave_the_dry_attack_intact() {
+    let s = tone(4800, 48000, 440.);
+    let mut p = plan(4800, 3360, WarpMode::Drums);
+    p.hits = vec![96];
+    let a = render(&s, &s, 48000, &p).unwrap();
+    assert_eq!(&a.left()[..54], &s[..54]);
+}
+
+#[test]
+fn music_double_speed_has_full_preroll_at_192khz() {
+    let s = tone(96000, 192000, 55.);
+    let mut p = plan(96000, 72000, WarpMode::Music);
+    p.source.insert(1, 48000);
+    p.destination.insert(1, 48000);
+    p.cents.push(0);
+    let a = render(&s, &s, 192000, &p).unwrap();
+    assert_eq!(a.frames(), 72000);
+    assert!(rms(&a.left()[50000..], &a.right()[50000..]) > 0.1);
+}
