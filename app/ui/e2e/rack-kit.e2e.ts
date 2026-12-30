@@ -1,11 +1,12 @@
 import type { Page } from "@playwright/test";
+import { nextFrame } from "./rollHelpers";
 import { openLibrary, type Host } from "./soundLibrary";
 import { expect, presetValues, project, soundsFor, test } from "./fixture";
 
 const names = Array.from({ length: 100 }, (_, i) => "Beat " + (i + 1));
 test.use({ seed: { project: project(names), files: soundsFor(names), audioLog: [] } });
 
-test("one tooltip follows the pointer, leaves its row clear and yields to menus and paint", async ({ app }) => {
+test("one tooltip follows the pointer, leaves its row clear and yields to an open menu", async ({ app }) => {
   await app.clock.install();
   const buttons = app.locator(".channel-name");
   await buttons.first().hover();
@@ -21,15 +22,24 @@ test("one tooltip follows the pointer, leaves its row clear and yields to menus 
   await expect(app.getByRole("menuitem").first()).toBeFocused();
   // Leave the opener before Escape uncovers it under the real pointer.
   await app.mouse.move(1, 1);
-  const hover = async (buttonsDown: number) => {
-    await buttons.first().dispatchEvent("pointerover", { buttons: buttonsDown, pointerType: "mouse" });
-    await app.clock.runFor(550);
-    await expect(tip).toHaveCount(0);
-  };
-  await hover(0);
+  await buttons.first().dispatchEvent("pointerover", { buttons: 0, pointerType: "mouse" });
+  await app.clock.runFor(550);
+  await expect(tip).toHaveCount(0);
   await app.keyboard.press("Escape");
   await expect(buttons.nth(1)).toBeFocused();
-  await hover(1);
+});
+
+test("the tooltip yields to a held button", async ({ app }) => {
+  await app.clock.install();
+  const buttons = app.locator(".channel-name");
+  const tip = app.getByRole("tooltip");
+  await buttons.nth(1).hover();
+  await expect(tip).toContainText("Beat 2");
+  await app.mouse.move(1, 1);
+  await expect(tip).toHaveCount(0);
+  await buttons.first().dispatchEvent("pointerover", { buttons: 1, pointerType: "mouse" });
+  await app.clock.runFor(550);
+  await expect(tip).toHaveCount(0);
 });
 
 test("the row button opens its own menu and a changed rack retires its target", async ({ app, mock }) => {
@@ -85,6 +95,7 @@ test("Add channel continues a prefix when the menu takes focus between letters",
   }
   const pad = page.getByRole("menuitem", { name: "Dark Pad" });
   await expect(pad).toBeFocused();
+  await page.clock.runFor(50);
   await page.keyboard.press("r");
   await page.clock.runFor(50);
   await expect(pad).toBeFocused();
@@ -92,15 +103,20 @@ test("Add channel continues a prefix when the menu takes focus between letters",
 
 test("a delayed channel menu runs the second action once before loading", async ({ startupPage: page }) => {
   const release = await delayMenu(page);
+  const grid = page.getByRole("group", { name: "Piano roll note grid" });
   try {
     await page.locator(".channel-name").first().press("Shift+F10");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("group", { name: "Piano roll note grid" })).toBeFocused();
+    await expect(grid).toBeFocused();
   } finally {
+    const response = page.waitForResponse(/\/assets\/MenuPopup-/);
     release();
+    await (await response).finished();
   }
+  await nextFrame(page);
   await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(grid).toBeFocused();
   await expect(page.locator(".channel-name")).toHaveCount(names.length);
 });
 
