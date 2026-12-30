@@ -63,7 +63,7 @@ fn anchor(
     }
     crate::music::blend(
         out,
-        section.dest.clone(),
+        section.dest.start..section.dest.end + 1,
         &attack,
         dry,
         dry - join..=dry + join,
@@ -78,7 +78,10 @@ pub(crate) fn drums(
     cancel: &AtomicBool,
 ) -> Result<(), RenderError> {
     let mut cache = crate::music::PitchCache::default();
+    let mut tail = None;
     for section in sections {
+        let start = section.dest.start;
+        let incoming = tail.take();
         if section.tempo == 1. && section.cents == 0 && section.source.len() == section.dest.len() {
             for block in section.source.clone().step_by(1024) {
                 check(cancel)?;
@@ -86,18 +89,43 @@ pub(crate) fn drums(
                 out.left.extend_from_slice(&input.left[block..end]);
                 out.right.extend_from_slice(&input.right[block..end]);
             }
-            continue;
+        } else {
+            // Keep the first continuation sample even at the largest shift.
+            stretch(
+                input,
+                section,
+                input.rate as usize / 200 + 1,
+                None,
+                &mut cache,
+                cancel,
+                out,
+            )?;
+            anchor(input, section, out, cancel)?;
+            tail = Some((
+                [out.left.pop().unwrap(), out.right.pop().unwrap()],
+                section.dest.len() / 2,
+            ));
         }
-        stretch(
-            input,
-            section,
-            input.rate as usize / 200,
-            None,
-            &mut cache,
-            cancel,
-            out,
-        )?;
-        anchor(input, section, out, cancel)?;
+        if let Some((next, previous)) = incoming {
+            for (ch, samples) in [&mut out.left, &mut out.right].into_iter().enumerate() {
+                if section.protected {
+                    // Match the source just before the hit. Correcting the
+                    // attack itself would flatten an impulse or boost a peak.
+                    let length = (input.rate as usize / 1000).min(previous);
+                    let delta = [input.left, input.right][ch][section.source.start - 1]
+                        - samples[start - 1];
+                    for i in 0..length {
+                        samples[start - 1 - i] += delta * (1. - i as f32 / length as f32);
+                    }
+                } else {
+                    let length = (input.rate as usize / 200).min(section.dest.len());
+                    let delta = next[ch] - samples[start];
+                    for i in 0..length {
+                        samples[start + i] += delta * (1. - i as f32 / length as f32);
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

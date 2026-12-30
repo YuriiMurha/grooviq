@@ -414,11 +414,11 @@ fn prepared_pcm_matches_fixed_stereo_digests() {
             ),
             (
                 20000,
-                "93bf97baed6da580b1590c470ad994cf4c010eaa2e21e5e988bee02004db1d00".into()
+                "823bef4d65ed2cdb170ba046cf135388e22c371f578f99cf3f93e43e03324da1".into()
             ),
             (
                 20000,
-                "e30cdd619cc8675838794309015fa65ded103df60631073446658e8430ad75ea".into()
+                "1b5a43ef1bc057587490daa78869383e9f7ad72300649ff2597d09418f00af48".into()
             )
         ]
     );
@@ -527,7 +527,13 @@ fn drums_keep_the_bass_under_and_between_hits() {
         let slot = frames as usize / 8;
         let mut worst = 0f64;
         let mut step = 0f32;
+        let mut boundary = 0f32;
         for start in (0..a.frames()).step_by(slot) {
+            if start > 0 {
+                // Remove the intentional impulse before measuring the bass step.
+                boundary = boundary.max((a.left()[start] - 0.4 - a.left()[start - 1]).abs());
+                boundary = boundary.max((a.right()[start] - a.right()[start - 1]).abs());
+            }
             for j in (2160..4320).step_by(240).chain([slot - 240]) {
                 let w = start + j..start + j + 240;
                 let level = rms(&a.left()[w.clone()], &a.right()[w.clone()]);
@@ -541,8 +547,11 @@ fn drums_keep_the_bass_under_and_between_hits() {
                 }
             }
         }
-        eprintln!("{frames} frames: bass {worst:.3} dB, max step {step:.5}");
+        eprintln!(
+            "{frames} frames: bass {worst:.3} dB, max step {step:.5}, boundary {boundary:.5}"
+        );
         assert!(worst <= 1. && step < 0.008);
+        assert!(boundary <= 3. * 0.25 * std::f32::consts::TAU * 55. / 48000.);
     }
 }
 
@@ -640,5 +649,185 @@ fn drums_merge_neighbors_on_a_destination_frame_or_cut() {
         p.hits = vec![expected];
         let b = render(&l, &l, 48000, &p).unwrap();
         assert!(a.left() == b.left());
+    }
+}
+
+#[test]
+fn converted_tape_rejects_collapsed_slots_but_keeps_subframe_trims() {
+    let mut p = plan(32, 16, WarpMode::Tape);
+    p.source.insert(1, 6);
+    p.destination.insert(1, 3);
+    p.cents.push(0);
+    assert_eq!(
+        p.resolve(32, 384000).unwrap_err(),
+        RenderError::InvalidPlan { interval: 0 }
+    );
+    p.source[1] = 3;
+    p.destination = vec![0, 5, 32];
+    assert_eq!(
+        p.resolve(32, 384000).unwrap_err(),
+        RenderError::InvalidPlan { interval: 0 }
+    );
+    let mut p = plan(32, 16, WarpMode::Tape);
+    for (trim, expected) in [(0..1, 0..1), (16..17, 1..2), (31..32, 1..2)] {
+        p.trim = trim;
+        assert_eq!(p.resolve(32, 384000).unwrap().trim(), expected);
+    }
+    p.source.insert(1, 16);
+    p.destination.insert(1, 8);
+    p.cents.push(0);
+    p.trim = 15..16;
+    assert_eq!(p.resolve(32, 384000).unwrap().trim(), 0..1);
+}
+
+#[test]
+fn equal_tape_slots_restart_at_the_cut() {
+    let mut p = plan(960, 960, WarpMode::Tape);
+    p.source.insert(1, 480);
+    p.destination = p.source.clone();
+    p.cents = vec![1200; 2];
+    let mut s = [0.; 960];
+    s[720] = 1.;
+    let a = render(&s, &s, 48000, &p).unwrap();
+    assert!(a.left()[..480].iter().all(|&v| v == 0.));
+    assert!(a.left()[600] > 0.4);
+    let mut p = plan(5, 5, WarpMode::Tape);
+    p.cents[0] = -1200;
+    let a = render(&[1.; 5], &[1.; 5], 48000, &p).unwrap();
+    for (&v, y) in a.left().iter().zip([1., 0.75, 0.5, 0.25, 0.]) {
+        assert!((v - y).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn music_pitch_at_the_low_ratio_corner() {
+    let s = tone(96000, 96000, 3520.);
+    let mut p = plan(96000, 59520, WarpMode::Music);
+    p.cents[0] = -1200;
+    let a = render(&s, &s, 96000, &p).unwrap();
+    let error = 1200. * libm::log2(spectrum_peak(a.left(), 96000) / 1760.);
+    eprintln!("corner {error:.4} cents");
+    assert!(error.abs() <= 4.);
+}
+
+#[test]
+fn music_joins_preserve_stereo_power_across_pitch_and_speed_changes() {
+    for (hz, cents, factor) in [
+        (220., 1200, 1.),
+        (440., 700, 1.5),
+        (440., 1200, 1.),
+        (220., 1200, 2.),
+        (55., -1200, 1.),
+        (35., 300, 1.),
+    ] {
+        let l = tone(48000, 48000, hz);
+        let r: Vec<_> = (0..48000)
+            .map(|i| (0.25 * libm::cos(std::f64::consts::TAU * hz * i as f64 / 48000.)) as f32)
+            .collect();
+        let mut worst = 0f64;
+        for at in [12000, 24000, 27131] {
+            let mut p = plan(
+                48000,
+                at + ((48000 - at) as f64 * factor) as u64,
+                WarpMode::Music,
+            );
+            p.source.insert(1, at);
+            p.destination.insert(1, at);
+            p.cents.push(cents);
+            let a = render(&l, &r, 48000, &p).unwrap();
+            let k = at as usize;
+            for i in k - 96..=k + 240 {
+                let level = rms(&a.left()[i..i + 96], &a.right()[i..i + 96]);
+                worst = worst.min(20. * libm::log10(level * std::f64::consts::SQRT_2 / 0.25));
+            }
+        }
+        eprintln!("{hz} Hz {cents} x{factor} join {worst:.3} dB");
+        assert!(worst >= -3.);
+    }
+}
+
+#[test]
+fn drums_bridge_stretched_tails_into_stretched_and_copied_attacks() {
+    let l = tone(48000, 48000, 55.);
+    let r: Vec<_> = (0..48000)
+        .map(|i| (0.25 * libm::cos(std::f64::consts::TAU * 55. * i as f64 / 48000.)) as f32)
+        .collect();
+    for (first, second) in [
+        (12000, 48000),
+        (48000, 12000),
+        (12000, 24000),
+        (48000, 24000),
+    ] {
+        let mut p = plan(48000, first + second, WarpMode::Drums);
+        p.source.insert(1, 24000);
+        p.destination.insert(1, first);
+        p.cents.push(0);
+        let a = render(&l, &r, 48000, &p).unwrap();
+        let k = first as usize;
+        let step = [a.left(), a.right()]
+            .into_iter()
+            .map(|ch| (ch[k] - ch[k - 1]).abs())
+            .fold(0f32, f32::max);
+        eprintln!("Drums {first} → {second} step {step:.6}");
+        assert!(step <= 3. * 0.25 * std::f32::consts::TAU * 55. / 48000.);
+    }
+}
+
+#[test]
+fn music_after_silence_keeps_its_nominal_position() {
+    let mut s = vec![0.; 48000];
+    s[36000] = 1.;
+    let mut p = plan(48000, 48000, WarpMode::Music);
+    p.source.insert(1, 24000);
+    p.destination = p.source.clone();
+    p.cents = vec![300, 0];
+    let a = render(&s, &s, 48000, &p).unwrap();
+    assert!(a.left()[36000] > 0.5);
+}
+
+#[test]
+fn music_click_timing_tracks_the_plan_at_both_clocks() {
+    for rate in [32000, 48000, 96000, 192000] {
+        let n = rate as usize / 2;
+        let mut s = vec![0.; n];
+        s[n / 2] = 1.;
+        for (cents, percent) in [
+            (600, 200),
+            (1200, 137),
+            (1200, 200),
+            (-1200, 50),
+            (-700, 150),
+        ] {
+            let boundary = n / 2 * percent / 100;
+            let mut p = plan(n as u64, (boundary + n / 2) as u64, WarpMode::Music);
+            p.source.insert(1, n as u64 / 2);
+            p.destination.insert(1, boundary as u64);
+            p.cents = vec![cents, 0];
+            let a = render(&s, &s, rate, &p).unwrap();
+            let (index, peak) = a
+                .left()
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                .unwrap();
+            let error = index.abs_diff(boundary);
+            eprintln!("{rate} Hz {cents} x{percent}% click error {error} frames");
+            assert!(peak.abs() > 0.1 && error <= rate as usize / 1000);
+        }
+    }
+}
+
+#[test]
+fn drums_keep_a_sharp_hit_after_a_loud_tail() {
+    let mut s = tone(24000, 48000, 55.);
+    s[12000..].fill(0.);
+    s[12000] = 0.8;
+    for frames in [12000, 24000, 36000, 48000] {
+        let mut p = plan(24000, frames, WarpMode::Drums);
+        p.hits = vec![12000];
+        let a = render(&s, &s, 48000, &p).unwrap();
+        let k = frames as usize / 2;
+        assert_eq!(a.left()[k], s[12000]);
+        assert!((a.left()[k - 1] - s[11999]).abs() < 1e-6);
     }
 }

@@ -167,10 +167,10 @@ impl ResolvedWarp {
     }
     fn capacity(&self) -> usize {
         self.frames()
-            + if self.mode != WarpMode::Tape {
-                self.rate as usize / 200
-            } else {
-                0
+            + match self.mode {
+                WarpMode::Music => 3 * (self.rate as usize / 200),
+                WarpMode::Drums => self.rate as usize / 200 + 1,
+                WarpMode::Tape => 0,
             }
     }
     /// Retained heap bytes, including any spare samples at the end of the vectors.
@@ -264,10 +264,11 @@ impl RenderPlan {
             let den = u128::from(len) * u128::from(input_rate);
             ((u128::from(pos) * u128::from(rate) + den / 2) / den) as u64
         };
-        let trim = project(self.trim.start)..project(self.trim.end);
-        if trim.is_empty() {
-            return Err(invalid(interval(self.trim.start)));
-        }
+        // Keep a subframe selection inside its last source interval, even
+        // when both ends round onto the following cut.
+        let limit = dest[interval(self.trim.end - 1) + 1];
+        let start = project(self.trim.start).min(limit - 1);
+        let trim = start..project(self.trim.end).max(start + 1);
         let mut cuts = [(0, 0, false); CUTS];
         for i in 0..count {
             cuts[i] = (source[i], dest[i], false);
@@ -296,6 +297,7 @@ impl RenderPlan {
             let section = Section {
                 source: s as usize..pair[1].0 as usize,
                 dest: d as usize..pair[1].1 as usize,
+                protected,
                 cents: self.cents[i],
                 tempo: (self.source[i + 1] - self.source[i]) as f64
                     / (self.destination[i + 1] - self.destination[i]) as f64,

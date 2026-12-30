@@ -19,6 +19,7 @@ pub(crate) struct Section {
     pub dest: Range<usize>,
     pub cents: i16,
     pub tempo: f64,
+    pub protected: bool,
 }
 
 #[derive(Default)]
@@ -57,8 +58,9 @@ impl PitchCache {
             best * tempo
         };
         // At large expansions the short analysis window can split a
-        // sustained fundamental into sidebands. Equal input/output clocks
-        // select the 8192-frame kernel without changing the PCM timebase.
+        // sustained fundamental into sidebands. A 96 kHz clock selects 8192
+        // samples without rate conversion. Above 96 kHz this can be shorter
+        // in real time than the usual 4096 samples converted to 48 kHz.
         let clock = if combined > 3.2 || (1200. * libm::log2(nearest(rate) / desired)).abs() > 3. {
             96000
         } else {
@@ -70,6 +72,24 @@ impl PitchCache {
         self.0.push((cents, tempo, clock, control));
         (clock, control)
     }
+}
+
+// The hybrid scheduler feeds the splitter in FFT/8 blocks. Above 2.2x
+// the spectral hop shrinks, but the session discards the splitter delay
+// in pitch-scaled frames. Correct the difference on the output clock.
+fn alignment(clock: u32, native: u32, stretch: f64, pitch: f64) -> f64 {
+    let combined = stretch * pitch;
+    let block = if native == 96000 { 1024. } else { 512. };
+    let hop = if combined <= 2.2 {
+        block
+    } else if combined <= 3.2 {
+        block / 2.
+    } else {
+        block / 4.
+    };
+    let extra = if hop < block { block } else { 0. };
+    let delay = (block - hop) * (stretch - 1. + 1. / pitch) - extra * stretch / pitch;
+    (delay + 2. / pitch - 2.) * f64::from(clock) / f64::from(native)
 }
 
 // Read the original planar channels on demand. No full-size interleaved
@@ -92,7 +112,9 @@ pub(crate) fn stretch(
         None
     };
     let tempo = section.tempo;
-    let lead = 4096usize;
+    // At 192 kHz the extended search can exceed 4096 source frames
+    // at double speed. Leave room for the pitch resampler's delay too.
+    let lead = 4096usize.max((early as f64 * tempo).ceil() as usize + 16);
     let length = section.dest.len() + overlap + early;
     let total = lead + section.source.len() + (overlap as f64 * tempo).ceil() as usize + lead;
     let (clock, control) = cache.settings(section, input.rate);
@@ -111,8 +133,18 @@ pub(crate) fn stretch(
         ..Default::default()
     };
     let mut session = PreparedSession::new(config)?.activate();
-    let skip =
-        (lead as f64 * session.applied_parameters().achieved_stretch).round() as usize - early;
+    let applied = session.applied_parameters();
+    let correction = if isolated {
+        0.
+    } else {
+        alignment(
+            clock,
+            session.timing().native_sample_rate,
+            applied.achieved_stretch,
+            applied.achieved_pitch,
+        )
+    };
+    let skip = (lead as f64 * applied.achieved_stretch + correction).round() as usize - early;
     let mut buffer = vec![0.; 2048];
     let mut written = 0;
     while !session.finished() && written < length {
@@ -204,17 +236,37 @@ pub(crate) fn blend(
     let nominal = if dry == 0 { *candidates.end() } else { dry };
     let mut best = nominal;
     let mut score = f64::NEG_INFINITY;
-    for start in candidates {
+    // Squaring the fade product keeps fast beating at the edges from
+    // outweighing the center. Attack energy is constant across offsets.
+    let weights: Vec<_> = (0..join)
+        .map(|i| {
+            let mix = f64::from(fade(i, join));
+            let weight = mix * (1. - mix);
+            weight * weight
+        })
+        .collect();
+    let first = *candidates.start();
+    let near = if dry == 0 {
+        nominal.saturating_sub(join)
+    } else {
+        first
+    };
+    for start in (near..=*candidates.end()).chain((first..near).rev()) {
+        // Prefer at most one fade of delay. Extend only while the waves
+        // still oppose each other, stopping at the first safe position.
+        if dry == 0 && nominal - start > join && score >= 0. {
+            break;
+        }
         if start % 16 == 0 {
             check(cancel)?;
         }
         let mut dot = 0.;
         let mut energy = 0.;
-        for (k, &[l, r]) in attack[dry..].iter().enumerate() {
+        for (k, (&[l, r], &weight)) in attack[dry..].iter().zip(&weights).enumerate() {
             let a = f64::from(left[start + k]);
             let b = f64::from(right[start + k]);
-            dot += f64::from(l) * a + f64::from(r) * b;
-            energy += a * a + b * b;
+            dot += weight * (f64::from(l) * a + f64::from(r) * b);
+            energy += weight * (a * a + b * b);
         }
         let similarity = dot / libm::sqrt(energy + 1e-20);
         if similarity > score
@@ -244,6 +296,19 @@ pub(crate) fn blend(
     Ok(())
 }
 
+// Moving a narrow transient to improve the phase of its quiet tail can
+// replay the attack. Keep the nominal offset for a crest above 12 dB.
+fn transient(frames: &[[f32; 2]]) -> bool {
+    let mut peak = 0f64;
+    let mut sum = 0.;
+    for &[l, r] in frames {
+        let power = f64::from(l) * f64::from(l) + f64::from(r) * f64::from(r);
+        peak = peak.max(power);
+        sum += power;
+    }
+    peak * frames.len() as f64 > 16. * sum
+}
+
 pub(crate) fn music(
     input: StereoView<'_>,
     sections: &[Section],
@@ -262,13 +327,18 @@ pub(crate) fn music(
         let attack: Vec<_> = (start..out.left.len())
             .map(|k| [out.left[k], out.right[k]])
             .collect();
+        let preroll = if transient(&attack) {
+            0
+        } else {
+            (3 * previous).min(section.dest.len() / 2)
+        };
         out.left.truncate(start);
         out.right.truncate(start);
         stretch(
             input,
             section,
             overlap,
-            Some(previous),
+            Some(preroll),
             &mut cache,
             cancel,
             out,
@@ -279,10 +349,57 @@ pub(crate) fn music(
                 start..section.dest.end + overlap,
                 &attack,
                 0,
-                0..=previous,
+                0..=preroll,
                 cancel,
             )?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pitch_choices_match_portable_scheduler_across_hop_changes() {
+        for rate in [48000, 96000] {
+            let mut cache = PitchCache::default();
+            for cents in [-1200, -37, 100, 160, 300, 600, 800, 950, 1200] {
+                for tempo in [0.5, 0.62, 0.9, 1., 1.37, 2.] {
+                    let section = Section {
+                        cents,
+                        tempo,
+                        ..Default::default()
+                    };
+                    let (clock, control) = cache.settings(&section, rate);
+                    let reported = |ratio| {
+                        PreparedSession::new(SessionConfig {
+                            backend: Backend::Portable,
+                            source_sample_rate: clock,
+                            output_sample_rate: clock,
+                            parameters: Parameters {
+                                tempo: TempoRate::new(tempo).unwrap(),
+                                pitch: PitchRatio::new(ratio).unwrap(),
+                                constraint: RatioConstraint::PreserveDuration,
+                            },
+                            ..Default::default()
+                        })
+                        .unwrap()
+                        .activate()
+                        .applied_parameters()
+                        .achieved_pitch
+                    };
+                    let actual = reported(control);
+                    let desired = pitch(cents);
+                    let error = |v| libm::log2(v / desired).abs();
+                    assert!((actual - control).abs() < 1e-6, "{clock} {tempo} {cents}");
+                    assert!(
+                        error(actual) <= error(reported(desired)) + 1e-7,
+                        "{clock} {tempo} {cents}"
+                    );
+                }
+            }
+        }
+    }
 }
