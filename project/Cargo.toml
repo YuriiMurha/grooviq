@@ -11,6 +11,7 @@ description = "Grooviq project model, the .grooviq file format (zip with version
 name = "grooviq_project"
 
 [features]
+test-hooks = []
 ipc-contract = ["dep:ts-rs"]
 
 [dependencies]

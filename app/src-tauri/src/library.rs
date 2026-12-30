@@ -86,7 +86,7 @@ pub struct Folder {
     pub scanning: Option<Progress>,
 }
 
-fn display(text: &str) -> String {
+pub(crate) fn display(text: &str) -> String {
     text.chars().map(|c| {
         if c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { '\u{fffd}' } else { c }
     }).collect()
