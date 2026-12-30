@@ -1,6 +1,6 @@
 import type { ArrangementStamp } from "../../api/arrangement";
 import { isMac } from "../../project/shortcuts";
-import type { PlaylistResult } from "../store";
+import type { PlaylistResult, PlaylistSnapshot } from "../store";
 import type { DropPlatform } from "./dropPosition";
 
 export type AudioImportInput = Readonly<{ track: number; startTick: number; name: string; path: string }>;
@@ -29,4 +29,20 @@ export function dropNotice(status: PlaylistResult["status"], skipped: number): D
 // A refreshed snapshot can be a new object for the same published clip.
 export function audioRevealKey(stamp: ArrangementStamp, clip: number) {
   return `${stamp.generation}/${stamp.revision}/${clip}`;
+}
+
+/** A warning alone never identifies a clip. Check the complete page again when it changes. */
+export function missingClips(generation: number, assets: Set<number>, latest: () => PlaylistSnapshot | null) {
+  let checked: PlaylistSnapshot | null = null;
+  let found = false;
+  return () => {
+    const page = latest();
+    if (!page || page.generation !== generation) return false;
+    if (page !== checked) {
+      checked = page;
+      const ids = new Set(page.audioAssets.filter(a => a.missing && assets.has(a.id)).map(a => a.id));
+      found = page.clips.some(c => c.content.type === "audio" && ids.has(c.content.asset));
+    }
+    return found;
+  };
 }

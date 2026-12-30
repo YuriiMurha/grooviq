@@ -1,3 +1,4 @@
+import { damagedAudio } from "../rack/audioFiles";
 import { audioInspectorEdit, type InspectorResize, type SliderField } from "./audio/inspector";
 import { applyClipPatch } from "./clipPatch";
 import { IPC_LIMITS } from "../api/generated/contract";
@@ -221,10 +222,10 @@ export class PlaylistController {
   };
 
   importAudio = (expected: ArrangementStamp, input: AudioImportInput): Promise<PlaylistResult> =>
-    this.mediaEdit(expected, "import", (stamp, ticket) => this.adapter.importAudio(stamp, input, ticket));
+    this.mediaEdit(expected, "import", input.path, (stamp, ticket) => this.adapter.importAudio(stamp, input, ticket));
 
   relinkAudio = (expected: ArrangementStamp, asset: number, path: string): Promise<PlaylistResult> =>
-    this.mediaEdit(expected, "relink", (stamp, ticket) => this.adapter.relinkAudio(stamp, asset, path, ticket), asset);
+    this.mediaEdit(expected, "relink", path, (stamp, ticket) => this.adapter.relinkAudio(stamp, asset, path, ticket), asset);
 
   cancelMedia = async (): Promise<void> => {
     const flight = this.mediaFlight;
@@ -242,7 +243,7 @@ export class PlaylistController {
   };
 
   private mediaEdit(
-    expected: ArrangementStamp, kind: MediaKind, invoke: (stamp: ArrangementStamp, ticket: number) => Promise<ArrangementReply>,
+    expected: ArrangementStamp, kind: MediaKind, path: string, invoke: (stamp: ArrangementStamp, ticket: number) => Promise<ArrangementReply>,
     relinkedAsset?: number,
   ): Promise<PlaylistResult> {
     if (this.value.busy || this.mediaFlight || this.value.requiresRefresh || this.adapter.blocked() || this.adapter.seekBlocked()) {
@@ -295,10 +296,10 @@ export class PlaylistController {
           if (reply.status === "refused") {
             const cancelled = flight.cancelRequested && mediaCancellationReasons.has(reply.message ?? "");
             const requiresRefresh = reply.reload && reply.revision !== stamp.revision;
-            const cancelledMessage = requiresRefresh ? `The project changed during the audio ${kind}. Refresh the playlist.` : null;
+            const cancelledMessage = requiresRefresh ? "The project changed while loading audio. Refresh the Playlist." : null;
             this.set({ ...this.value, requiresRefresh,
               cancelledMedia: cancelled ? kind : null,
-              message: cancelled ? cancelledMessage : reply.message ?? (kind === "import" ? "The audio import was refused" : "The audio file couldn’t be loaded") });
+              message: cancelled ? cancelledMessage : damagedAudio(reply.message ?? "", path) ?? reply.message ?? (kind === "import" ? "The audio import was refused" : "The audio file couldn’t be loaded") });
             return { status: cancelled ? "cancelled" : "refused", reply };
           }
           if (reply.status !== "applied" || !reply.changed || reply.revision <= stamp.revision) throw new Error("Invalid native audio outcome");

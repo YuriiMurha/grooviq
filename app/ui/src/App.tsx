@@ -197,7 +197,7 @@ export function App({ resume = false }: { resume?: boolean }) {
   }, [releaseHeld]);
   const flows = useProjectFlows({
     resume,
-    view,
+    view, playlist,
     adopt: session.adopt,
     enqueue: session.enqueue,
     toast,
