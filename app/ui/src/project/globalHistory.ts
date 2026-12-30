@@ -6,7 +6,7 @@ import type { ProjectView } from "../api/project";
 import type { ProjectStamp } from "./context";
 
 export type HistoryEffect = Extract<ProjectHistoryReply, { status: "applied" }>["effect"];
-export type HistoryResult = (ProjectHistoryReply & { requested?: ArrangementStamp }) | { status: "blocked" | "stale" | "unsettled" };
+export type HistoryResult = (ProjectHistoryReply & { requested?: ArrangementStamp; missingPattern?: true }) | { status: "blocked" | "stale" | "unsettled" };
 export type GlobalHistoryAdapter = Readonly<{
   isCurrent: (origin: ProjectStamp) => boolean;
   blocked: () => boolean;
@@ -134,7 +134,10 @@ export async function runHistoryLane(origin: ProjectStamp, command: () => Promis
           requireCurrent();
           if (patterns.generation !== captured.generation) throw new HistoryOutcome({ status: "stale" });
           const target = patterns.patterns.find((pattern) => pattern.id === patternId);
-          if (!target) throw new Error("The affected pattern is no longer available. Refresh the project.");
+          if (!target) {
+            adapter.adopt(view);
+            return { ...reply, missingPattern: true };
+          }
           notes = { generation: patterns.generation, patternId, revision: target.revision };
         }
       }
