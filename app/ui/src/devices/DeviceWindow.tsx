@@ -21,6 +21,7 @@ interface Props {
   /** Where focus goes back to on close. */
   opener: HTMLElement | null;
   onClose: () => void;
+  onEscape?: () => boolean;
   onRaise: () => void;
   children: ReactNode;
 }
@@ -28,7 +29,7 @@ interface Props {
 /** An in-app floating window for a device: laid out at the design size and scaled down to fit,
  * dragged by its title bar, closed with × or Escape. Focus moves in when it opens, Tab stays
  * inside it, and focus goes back to the opener when it closes. */
-export function DeviceWindow({ title, device, color, channelId, z, toolbar, reflow, opener, onClose, onRaise, children }: Props) {
+export function DeviceWindow({ title, device, color, channelId, z, toolbar, reflow, opener, onClose, onEscape, onRaise, children }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const location = useDeviceLocation(channelId);
   const drag = useRef<{ x: number; y: number; start: Placement; view: DeviceViewport } | null>(null);
@@ -53,7 +54,11 @@ export function DeviceWindow({ title, device, color, channelId, z, toolbar, refl
     if (e.key === "Escape") {
       e.stopPropagation();
       e.preventDefault();
-      if (!e.repeat) onClose();
+      if (e.repeat) return;
+      if (drag.current && onEscape) {
+        moveDevice(channelId, drag.current.start, drag.current.view);
+        drag.current = null;
+      } else if (!onEscape?.()) onClose();
     } else moveTab(e.currentTarget, e, true);
   };
 

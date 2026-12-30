@@ -9,6 +9,8 @@ import { useBlockDrag } from "./useBlockDrag";
 import { useFlags } from "./useFlags";
 import { useShape } from "./useShape";
 import { ShapeStrip } from "./ShapeStrip";
+import { PreviewLine } from "./PreviewLine";
+import type { PreviewCursor } from "./usePreview";
 import type { useSamplerCommands } from "../useDeviceParams";
 import { subscribeThemeChange } from "../../theme/changes";
 import { useBoxSize } from "../controls/gesture";
@@ -24,6 +26,7 @@ import "./blocks.css";
 interface Props {
   command: ReturnType<typeof useSamplerCommands>;
   channel: number;
+  cursor: PreviewCursor;
   name: string;
   sound: BlockSound;
   controls: MarkerControls;
@@ -134,7 +137,7 @@ const SliceHit = memo(function SliceHit({ slice, left, top, width, height, selec
   </button>;
 });
 
-export function SliceBlocks({ channel, command, name, sound, controls, beats, unit, peaks, suggestions, onError }: Props) {
+export function SliceBlocks({ channel, command, name, sound, controls, beats, unit, peaks, suggestions, onError, cursor }: Props) {
   const { frames, rate, slices } = sound;
   const { reverse } = controls.region;
   const cuts = useCuts(sound, channel, command, onError, !!controls.busy);
@@ -370,6 +373,7 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         }}
         onKeyDown={key} {...shape.pointer}>
         <canvas ref={canvas} role="img" aria-label={name + " waveform"} />
+        <PreviewLine cursor={cursor} sound={picture} view={view} />
         <WaveMarkers host={surface} w={w} zoom={{ position, source, reveal, span: span / frames }} {...controls}
           busy={cuts.busy || !!flags.held || !!amount.draft || shape.held} />
         {marks.map(({ start: frame, trigger }) => {

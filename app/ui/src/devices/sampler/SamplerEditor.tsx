@@ -18,6 +18,8 @@ import { CHOKE_GROUPS, formatValue, samplerParam, section, type Placement, type 
 import { WaveformView, type MarkerControls, type MarkerInfo } from "./WaveformView";
 import { SliceBlocks } from "./SliceBlocks";
 import { useSampler } from "./useSampler";
+import { PreviewLine } from "./PreviewLine";
+import { usePreview } from "./usePreview";
 import { useRecipeTrim } from "./useRecipeTrim";
 import { trimRepairState } from "./trimRepair";
 import { useTrimRepair } from "./useTrimRepair";
@@ -95,6 +97,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
   useAutomationGestureGuard(params.hasActiveChanges);
   const revision = useSampleRevision(channel.id);
   const sampler = useSampler(channel, generation, revision, onError);
+  const preview = usePreview(channel, sampler);
   const repair = useTrimRepair(`${channel.id}:${channel.sampleName}:${channel.missing}:${revision}`, channel.sampler.start ?? 0, channel.sampler.end ?? 1, channel.sampler, params.trim, onError);
   const diagnosis = trimRepairState({ start:v("start"), end:v("end"), frames:channel.missing || !channel.sampleName ? null : channel.sampleFrames, loopStart:v("loop_start"), reverse:v("reverse") >= 0.5 });
   const ctl = (id: string): ParamControl => ({ begin: () => params.begin(id), set: (x) => params.set(id, x) });
@@ -213,6 +216,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
   };
   const wave = (
     <WaveformView {...controls} peaks={missing ? null : (peaks ?? EMPTY)}>
+      {sampler.sound && !missing && <PreviewLine cursor={preview.cursor} sound={sampler.sound} />}
       {missing && (
         <div className="sample-missing">
           <span>{channel.missing ? `${channel.sampleName ?? "The sample"} is missing.` : "No sample yet."}</span>
@@ -252,10 +256,12 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
       z={z}
       opener={opener}
       onClose={onClose}
+      onEscape={preview.stop}
       onRaise={onRaise}
       toolbar={
         <>
           <span className="dspacer" />
+          {preview.toolbar}
           <Segmented name="Sampler view" min={0} value={sampler.face === "blocks" ? 0 : 1}
             className="sampler-face" options={["Blocks", "Sound"]} disabled={!sampler.sound}
             does="Show the slices or shape the whole sound."
@@ -267,7 +273,7 @@ export function SamplerEditor({ channel, generation, z, opener, onClose, onRaise
       {sampler.loading ? <div className="sampler" aria-busy="true" /> :
         sampler.sound && sampler.view && sampler.face === "blocks" && !missing ?
         <SliceBlocks key={sampler.identity} command={sampler.command} channel={channel.id} name={channel.sampleName ?? channel.name}
-          suggestions={sampler.suggestions} onError={onError}
+          suggestions={sampler.suggestions} onError={onError} cursor={preview.cursor}
           controls={controls} sound={sampler.sound} beats={sampler.view.beats} unit={sampler.view.unit} peaks={peaks ?? EMPTY} /> :
       <div className="sampler" ref={soundPanel}>
         <div className="sampler-r1">

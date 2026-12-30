@@ -5,6 +5,7 @@ import { useFindBindings, type FindBinding } from "./find/bindings";
 import { flushSync } from "react-dom";
 import { isSoundUndo } from "./browser/placementUndo";
 import { useSoundPlacement } from "./browser/useSoundPlacement";
+import { samplerPreviews } from "./devices/useDeviceParams";
 import { arrangementHistory, stepHistoryHead } from "./api/arrangement";
 import { dispatchGlobalHistory, orderHistoryStep } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
@@ -169,6 +170,12 @@ export function App({ resume = false }: { resume?: boolean }) {
     model.stop();
   }, [releaseHeld, cancelDrag, model]);
   useEffect(() => () => { void testSignal.stop(toneFailed); }, [testSignal, toneFailed]);
+  useLayoutEffect(() => {
+    const disconnect = samplerPreviews.connect(sounds.model);
+    const off = onProjectReplacing(samplerPreviews.stop);
+    window.addEventListener("pagehide", samplerPreviews.stop);
+    return () => { off(); disconnect(); window.removeEventListener("pagehide", samplerPreviews.stop); };
+  }, [sounds.model]);
   const { historyStamp, publishHistory, seek } = playlist;
   const [songReader] = useState(() => new SongReader());
   useLayoutEffect(() => {
@@ -223,6 +230,7 @@ export function App({ resume = false }: { resume?: boolean }) {
     );
   }, [setPlayingNow, toast]);
   const stop = useCallback(() => {
+    samplerPreviews.stop();
     // Every Stop that succeeds lets go of held keys, whether or not the UI thought it played.
     transportStop().then(
       () => {
@@ -475,6 +483,7 @@ export function App({ resume = false }: { resume?: boolean }) {
           } else if (believed && (before?.playing === true || playingRef.current)) {
             // The engine stopped: seen as an edge, or only against the UI's own state (a stall,
             // a stop the UI did not ask for). The UI follows and lets go of held keys.
+            if (playingRef.current) samplerPreviews.stop();
             playingRef.current = false;
             setPlaying(false);
             releaseHeld();
