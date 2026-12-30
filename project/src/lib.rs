@@ -65,3 +65,5 @@ pub use file::{load_budgeted, read_sample_file_budgeted};
 pub use session::decode_samples_budgeted;
 
 pub use session::decode_samples_budgeted_checked;
+
+pub mod probe;

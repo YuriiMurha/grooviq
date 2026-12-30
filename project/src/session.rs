@@ -3433,6 +3433,7 @@ impl Session {
     ) -> Result<(), SessionError> {
         // Before anything changes: the generic song fallback below must never take a mixer
         // the engine cannot play and open it dry.
+        let token = crate::probe::mark("state");
         self.admit_media(&files, &decoded)?;
         let (mix, gates) =
             crate::mixer_compile::compile_with_gates(&project).map_err(mixer_error)?;
@@ -3462,12 +3463,16 @@ impl Session {
             }
         }
         self.settle_recording()?;
+        crate::probe::finish("state", token);
+        let token = crate::probe::mark("song");
         let (song, error) =
             match crate::compile_song::compile_song(&project, &decoded, None, self.song_note_limit)
             {
                 Ok(song) => (song, None),
                 Err(error) => (Default::default(), Some(error)),
             };
+        crate::probe::finish("song", token);
+        let token = crate::probe::mark("copies");
         state.song = song.clone();
         state.playback_mode = if error.is_some() {
             grooviq_engine::PlaybackMode::Pattern
@@ -3479,6 +3484,8 @@ impl Session {
         } else {
             Self::timeline(&project, song.clone()).region
         };
+        crate::probe::finish("copies", token);
+        let token = crate::probe::mark("publish");
         let mark = {
             let mut controller = lock(&self.controller);
             // `load_state` stops the transport, then swaps the graph: opening never plays.
@@ -3487,6 +3494,7 @@ impl Session {
         };
         // The new notes get a revision above the old ones, so an edit made against the old
         // project reads as stale.
+        crate::probe::finish("publish", token);
         let revision = self.current().revision.wrapping_add(1);
         for p in &mut project.patterns {
             p.revision = revision;
@@ -3572,6 +3580,7 @@ impl Session {
             unchanged_at,
         } = loaded.into();
         let warnings = self.replace_loaded(path, loaded, decoded)?;
+        let token = crate::probe::mark("saved");
         if warnings.is_empty()
             && unchanged_at.as_deref() == Some(path)
             && path
@@ -3580,10 +3589,11 @@ impl Session {
         {
             self.remember_saved_state();
         }
-        Ok(OpenReport {
-            view: self.view(),
-            warnings,
-        })
+        crate::probe::finish("saved", token);
+        let token = crate::probe::mark("view");
+        let view = self.view();
+        crate::probe::finish("view", token);
+        Ok(OpenReport { view, warnings })
     }
 
     fn replace_loaded(
@@ -3597,6 +3607,7 @@ impl Session {
             samples,
             mut warnings,
         } = loaded;
+        let token = crate::probe::mark("revalidate");
         warnings.extend(project.validate());
         warnings.extend(decoded.warnings);
         for asset in &project.arrangement.audio_assets {
@@ -3607,6 +3618,7 @@ impl Session {
                 warnings.push(format!("Audio asset {}: decoded geometry differs from saved source metadata; saved trim duration is preserved.", asset.id));
             }
         }
+        crate::probe::finish("revalidate", token);
         self.replace(project, samples, decoded.samples, &mut warnings)?;
         if let Some(error) = &self.song_error {
             warnings.push(error.clone());

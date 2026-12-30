@@ -844,8 +844,9 @@ fn load_inner(
     budget: Option<&grooviq_engine::media_budget::MediaBudget>,
     check_unchanged: bool,
 ) -> Result<LoadedForOpen, LoadError> {
+    let token = crate::probe::mark("zip");
     let mut left = limits.total;
-    let mut file = File::open(path)?;
+    let mut file = crate::probe::Reader(File::open(path)?);
     // A zip starts with "PK"; anything else is not one of ours, and says so plainly instead of
     // as a zip parser's complaint.
     let mut magic = Vec::with_capacity(2);
@@ -866,6 +867,8 @@ fn load_inner(
         }
         _ => json_error(e),
     };
+    crate::probe::finish("zip", token);
+    let token = crate::probe::mark("header");
     let header = outline::read_header(project_json(&mut zip, limits.json)?)
         .map_err(does_not_fit)?
         .ok_or(LoadError::NotAProject)?;
@@ -873,6 +876,8 @@ fn load_inner(
         return Err(LoadError::NotAProject);
     }
     checked_version(header.version)?;
+    crate::probe::finish("header", token);
+    let token = crate::probe::mark("outline");
     let outline = outline::read(project_json(&mut zip, limits.json)?)
         .map_err(does_not_fit)?
         .ok_or(LoadError::NotAProject)?;
@@ -880,6 +885,8 @@ fn load_inner(
         return Err(LoadError::NotAProject);
     }
     let version = checked_version(outline.version)?;
+    crate::probe::finish("outline", token);
+    let token = crate::probe::mark("typed");
     let (project, drops, mixer) = reading::with_context_mixer(version, outline.channels, || {
         let json = project_json(&mut zip, limits.json)?;
         let result = if version < 4 {
@@ -895,6 +902,8 @@ fn load_inner(
     if version >= 4 && !mixer {
         return Err(LoadError::Corrupt(format!("{PROJECT_JSON} has no mixer")));
     }
+    crate::probe::finish("typed", token);
+    let token = crate::probe::mark("validate");
     migrate(&mut project, version)?;
 
     // What each pattern lost while it was read, by pattern. The typed pass read the `notes` of
@@ -923,6 +932,8 @@ fn load_inner(
     project
         .validate_mixer()
         .map_err(|e| LoadError::Corrupt(e.to_string()))?;
+    crate::probe::finish("validate", token);
+    let token = crate::probe::mark("entries");
     let mut samples = SampleFiles::new();
     let mut entries: HashMap<String, EntryRead> = HashMap::new();
     // Channels whose embedded sample is too big: their entry name stays.
@@ -1004,6 +1015,8 @@ fn load_inner(
             asset.sample.file = None;
         }
     }
+    crate::probe::finish("entries", token);
+    let token = crate::probe::mark("unchanged");
     project.quarantine_sampler_edits(&samples, &mut warnings);
     // Advisory only: a failed read or mismatch just keeps the session dirty, never fails the load.
     let unchanged = check_unchanged
@@ -1019,6 +1032,7 @@ fn load_inner(
                 BufReader::new(reader),
             )
         });
+    crate::probe::finish("unchanged", token);
     Ok(LoadedForOpen {
         loaded: Loaded {
             project,

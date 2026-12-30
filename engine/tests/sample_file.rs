@@ -1132,3 +1132,83 @@ fn stereo_float_packets_preserve_bits_and_budget_on_a_short_tail() {
         assert!(decode_sample_budgeted(input, None, 600., &MediaBudget::with_limit(peak)).is_ok());
     }
 }
+
+#[test]
+fn paired_float_decoder_paths() {
+    use grooviq_engine::{
+        DIRECT, SKIPPED, decode_project_sample, decode_sample_budgeted, media_budget::MediaBudget,
+    };
+    let mut wav = std::io::Cursor::new(Vec::new());
+    let mut w = hound::WavWriter::new(
+        &mut wav,
+        hound::WavSpec {
+            channels: 2,
+            sample_rate: 48000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        },
+    )
+    .unwrap();
+    for i in 0..10007 {
+        w.write_sample(if i == 0 { -0. } else { 2. * value(i, 0) })
+            .unwrap();
+        w.write_sample(if i == 1 { -0. } else { -2. * value(i, 1) })
+            .unwrap();
+    }
+    w.finalize().unwrap();
+    let bytes = wav.into_inner();
+    let at = bytes.windows(4).position(|w| w == b"data").unwrap() + 4;
+    for case in 0..8 {
+        let mut data = bytes.clone();
+        match case {
+            0 => {}
+            1 => {
+                data[4..8].fill(0);
+                data[at..at + 4].fill(0);
+            }
+            2 => data.truncate(data.len() - 37),
+            3 => data.truncate(at + 2),
+            4 => data[0..12].fill(0),
+            _ => {
+                let pos = at + 4 + 8 * 5000;
+                data[pos..pos + 4].copy_from_slice(
+                    &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY][case - 5].to_le_bytes(),
+                );
+            }
+        }
+        let run = |direct, limit| {
+            DIRECT.set(direct);
+            SKIPPED.set(0);
+            let budget = MediaBudget::with_limit(limit);
+            let bits = |s: &SampleBuf| {
+                (
+                    s.rate.to_bits(),
+                    s.l.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                    s.r.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                )
+            };
+            let strict =
+                decode_sample_budgeted(&data, Some("wav"), 600., &budget).map(|s| bits(&s));
+            assert_eq!(budget.used(), 0);
+            let embedded = decode_project_sample(&data, Some("wav"), Some(&budget))
+                .map(|(s, repair)| (bits(&s), repair));
+            assert_eq!(budget.used(), 0);
+            if case == 0 && limit == usize::MAX {
+                assert_eq!(SKIPPED.get(), if direct { 2 * 10007 * 8 } else { 0 });
+            }
+            (strict, embedded, budget.high_water())
+        };
+        let old = run(false, usize::MAX);
+        assert!(
+            run(true, usize::MAX) == old,
+            "different output for case {case}"
+        );
+        for limit in [old.2, old.2.saturating_sub(1), 0] {
+            assert!(
+                run(false, limit) == run(true, limit),
+                "different admission for case {case} at {limit}"
+            );
+        }
+    }
+    DIRECT.set(true);
+}

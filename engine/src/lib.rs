@@ -249,3 +249,5 @@ pub use sample_file::{decode_project_sample, decode_sample_budgeted};
 pub mod mixer;
 
 pub mod rt_workers;
+
+pub use sample_file::{DECODE_COUNT, DIRECT, SKIPPED};

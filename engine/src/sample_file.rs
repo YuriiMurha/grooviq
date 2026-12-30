@@ -221,6 +221,11 @@ fn decode_shared(
 fn media_error(e: crate::media_budget::MediaLimit) -> SampleError {
     SampleError::Unreadable(e.to_string())
 }
+thread_local! {
+    pub static DIRECT:std::cell::Cell<bool>=const{std::cell::Cell::new(true)};
+    pub static DECODE_COUNT:std::cell::Cell<u64>=const{std::cell::Cell::new(0)};
+    pub static SKIPPED:std::cell::Cell<u64>=const{std::cell::Cell::new(0)};
+}
 fn decode_sample_inner(
     bytes: &[u8],
     extension: Option<&str>,
@@ -230,6 +235,8 @@ fn decode_sample_inner(
         &crate::media_budget::MediaBudget,
     )>,
 ) -> Result<SamplePlanes, SampleError> {
+    let direct = DIRECT.get();
+    DECODE_COUNT.set(DECODE_COUNT.get() + 1);
     let mut repairs = if let Some((_, budget)) = &quota {
         Some(budget.reserve(0).map_err(media_error)?)
     } else {
@@ -412,10 +419,12 @@ fn decode_sample_inner(
                 s.resize(wanted.max(retained)).map_err(media_error)?;
             }
         }
-        if let GenericAudioBufferRef::F32(audio) = &buf
+        if direct
+            && let GenericAudioBufferRef::F32(audio) = &buf
             && audio.spec().channels() == &CHANNEL_LAYOUT_STEREO
             && let Some((left, right)) = audio.plane_pair(0, 1)
         {
+            SKIPPED.set(SKIPPED.get() + (audio.frames() * 8) as u64);
             // The next packet's quota includes retained scratch capacity.
             // Match Symphonia's growth even for a shorter final packet.
             if quota.is_some() {
