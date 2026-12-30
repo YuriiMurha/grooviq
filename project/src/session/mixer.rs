@@ -1,20 +1,88 @@
 use super::*;
 use crate::compile::channel_setups;
-use crate::mixer::{Level, Mode, Track};
+use crate::mixer::{Level, Mixer, Mode, Track};
 use crate::mixer_compile::{compile_live, track_gain};
 use crate::mixer_edit::{
     FaderMove, FaderRelease, FaderRetry, IdRef, MixerAck, MixerEdit, MixerView, valid_fader,
 };
-use grooviq_engine::mixer::MixSetup;
+use grooviq_engine::mixer::{ChannelGates, MixSetup, MixerControls, RoutedMix};
 use grooviq_engine::{SongData, SourceEdit};
 
+// A control-only edit cannot change the playback schedule. Check both the
+// stored delta and the actual routed graph, including live preview overlays.
+fn controls_only(before: &Mixer, after: &Mixer, previous: &MixSetup, next: &MixSetup) -> bool {
+    let Mixer {
+        mode,
+        tracks,
+        sends,
+        sidechains,
+        sources,
+        next_track_id,
+        next_insert_id,
+        next_send_id,
+    } = before;
+    if *mode != Mode::Routed
+        || after.mode != *mode
+        || *sends != after.sends
+        || *sidechains != after.sidechains
+        || *sources != after.sources
+        || *next_track_id != after.next_track_id
+        || *next_insert_id != after.next_insert_id
+        || *next_send_id != after.next_send_id
+        || tracks.len() != after.tracks.len()
+    {
+        return false;
+    }
+    if !tracks.iter().zip(&after.tracks).all(|(track, new)| {
+        let Track {
+            id,
+            name,
+            auto_channel,
+            color,
+            output,
+            inserts,
+            level: _,
+            pan: _,
+            mute: _,
+            solo: _,
+        } = track;
+        *id == new.id
+            && *name == new.name
+            && *auto_channel == new.auto_channel
+            && *color == new.color
+            && *output == new.output
+            && *inserts == new.inserts
+    }) {
+        return false;
+    }
+    let MixSetup::Controlled {
+        mix: RoutedMix {
+            mixer,
+            devices,
+            gains: _,
+        },
+        controls:
+            MixerControls {
+                bypass,
+                muted_detectors,
+                muted_tracks: _,
+                soloed_tracks: _,
+            },
+    } = previous
+    else {
+        return false;
+    };
+    let MixSetup::Controlled { mix, controls } = next else {
+        return false;
+    };
+    *mixer == mix.mixer
+        && *devices == mix.devices
+        && *bypass == controls.bypass
+        && *muted_detectors == controls.muted_detectors
+}
+
 impl Session {
-    pub(super) fn publish_prepared_candidate(
-        &mut self,
-        candidate: &Project,
-        song: SongData,
-        decoded: Option<&HashMap<u32, Arc<SampleBuf>>>,
-    ) -> Result<(), SessionError> {
+    fn candidate_mix(&self, candidate: &Project) -> Result<(MixSetup, ChannelGates), SessionError> {
         // Preserve the return ramp even when the next edit removes a channel
         // before the neutral Master install reaches the audio thread.
         let routed = candidate.mixer.mode == Mode::LegacyDirect
@@ -30,6 +98,57 @@ impl Session {
                 }
             }
         }
+        Ok((mix, gates))
+    }
+
+    fn accept_mix(&mut self, candidate: &Project, gates: ChannelGates) {
+        self.live_faders.retain(|id, hold| {
+            hold.retry = false;
+            hold.active() && candidate.mixer.tracks.iter().any(|t| t.id == *id)
+        });
+        self.channel_gates = gates;
+    }
+
+    // Only the mixer edit path and a proven mixer-only history step enter here.
+    pub(super) fn publish_mixer(&mut self, candidate: &Project) -> Result<(), SessionError> {
+        if self.song_error.is_some()
+            || self.compiled_song.arrangement.notes.len() > self.song_note_limit
+            || self.project.mixer.mode != Mode::Routed
+            || candidate.mixer.mode != Mode::Routed
+        {
+            return self.publish_candidate(candidate);
+        }
+        self.arrangement_stamp(self.generation, self.arrangement_revision)
+            .map_err(SessionError::InvalidValue)?;
+        self.validate_candidate(candidate)?;
+        let (mix, gates) = self.candidate_mix(candidate)?;
+        let mut controller = lock(&self.controller);
+        // The edit cannot change notes or clips. Check the installed bank by
+        // identity so the controller lock never covers a walk over decoded PCM.
+        let state = controller.state();
+        if !controls_only(&self.project.mixer, &candidate.mixer, &state.mix, &mix)
+            || !state.song.audio.shares_bank(&self.compiled_song.audio)
+            || state.bpm != candidate.bpm
+        {
+            drop(controller);
+            let song = self.prepare_song(candidate)?;
+            return self.publish_prepared_candidate(candidate, song, None);
+        }
+        mix.check_sample_rate(controller.sample_rate())
+            .map_err(|e| SessionError::InvalidValue(e.to_string()))?;
+        controller.set_mix(mix)?;
+        drop(controller);
+        self.accept_mix(candidate, gates);
+        Ok(())
+    }
+
+    pub(super) fn publish_prepared_candidate(
+        &mut self,
+        candidate: &Project,
+        song: SongData,
+        decoded: Option<&HashMap<u32, Arc<SampleBuf>>>,
+    ) -> Result<(), SessionError> {
+        let (mix, gates) = self.candidate_mix(candidate)?;
         let before: HashSet<_> = self.project.channels.iter().map(|c| c.id).collect();
         let after: HashSet<_> = candidate.channels.iter().map(|c| c.id).collect();
         let remove = self
@@ -68,11 +187,7 @@ impl Session {
             }
         }
         self.previews.retain(|(id, _), _| after.contains(id));
-        self.live_faders.retain(|id, hold| {
-            hold.retry = false;
-            hold.active() && candidate.mixer.tracks.iter().any(|t| t.id == *id)
-        });
-        self.channel_gates = gates;
+        self.accept_mix(candidate, gates);
         self.compiled_song = song;
         self.song_error = None;
         Ok(())
@@ -179,7 +294,7 @@ impl Session {
         histories.arrangement.undo.push(change);
         self.admit_histories(&mut histories)?;
 
-        self.publish_candidate(&candidate)?;
+        self.publish_mixer(&candidate)?;
         self.project = candidate;
         self.install_histories(histories);
         if playlist_pages_unchanged {
