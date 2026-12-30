@@ -91,7 +91,12 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
         // Save waits this ticket through publication; an admitted reply cannot arrive after its clean view.
         const accepted = next.canonical !== null && publishPatterns(next.canonical, at, "admitted");
         update({ ...next, canonical: accepted ? next.canonical : current.current.canonical });
-        if (reply.status === "refused") setMessage(reply.message);
+        if (reply.status === "refused") {
+          if (reply.reason === "staleRevision" || reply.reason === "unknownPattern") {
+            setMessage("The pattern list changed. Choose a pattern again.");
+            void reload();
+          } else setMessage(reply.message);
+        }
         return accepted && reply.status === "applied";
       } catch (error) {
         if (isCurrent()) setMessage(errorText(error));
@@ -100,7 +105,7 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
         if (current.current.pending?.identity === intent.identity) update({ ...current.current, pending: null });
       }
     }, (accepted) => accepted);
-  }, [still, update, publishPatterns, work]);
+  }, [still, update, publishPatterns, work, reload]);
 
   useEffect(() => {
     if (generation === undefined) return;
@@ -125,10 +130,11 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
       try {
         if (!await work.settleOthers()) throw new Error("Pending edits were refused. The playback mode was not changed.");
         // The session reports the specific reason if this command fails.
-        return await run(() => applyPlaybackMode(generation, next, currentMode, (confirmed, message) => {
+        return await run(() => applyPlaybackMode(generation, next, currentMode, (confirmed, message, stale) => {
           // Project view observers must be able to refresh after the mode change is published.
           finish();
           setMode(confirmed);
+          if (stale) void reload();
           if (message) setMessage(message);
         }));
       } catch (error) { if (currentMode()) setMessage(errorText(error)); return false; }
@@ -137,7 +143,7 @@ export function usePatterns({ view, publishPatterns, enqueue, run }: SessionAdap
         if (modeRequest.current === identity) { modeRequest.current = null; setModePending(false); }
       }
     }, (accepted) => accepted);
-  }, [generation, run, work]);
+  }, [generation, run, work, reload]);
 
   return { state, loading, loadError, message, dismissMessage: () => setMessage(null),
     ...playbackSelection(mode), modePending, act, reload, changeMode, unsettled: work.unsettled };

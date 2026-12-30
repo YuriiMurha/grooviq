@@ -1,7 +1,7 @@
 import { registerSettlement, trackPendingInput } from "../project/pending";
 import type { PatternStamp } from "../api/patterns";
 import type { NewNote, NotesAck, NotesEdit, WireNote } from "../api/notes";
-import { errorText, type ProjectView } from "../api/project";
+import { changedPattern, errorText, type ProjectView } from "../api/project";
 import type { LocalEdit, NoteStore } from "./noteStore";
 
 /** The engine's notes commands (api/notes.ts), passed in so tests and the bench can stand in. */
@@ -101,7 +101,7 @@ export class CommitQueue {
   }
   rejectHeld() {
     this.failures += 1; this.reload = true;
-    this.hooks.onError("The pattern changed before this gesture finished. Reload its notes.");
+    this.hooks.onError(changedPattern);
     this.pump();
   }
   accepts(origin: PatternStamp): boolean {
