@@ -1,12 +1,18 @@
+import type { Notify } from "../toast/action";
+import { saveNotice } from "./saveNotice";
 import { useEffect, useState } from "react";
 import { autosaveStatus, onAutosaved, onAutosaveFailed, type AutosaveStatus } from "../api/project";
 import { autosaveHealth } from "./autosaveHealth";
 
-export function useAutosaveHealth(toast: (message: string, warn: boolean) => void) {
+export function useAutosaveHealth(toast: Notify) {
   const [status, setStatus] = useState<AutosaveStatus>({ disabled: null, failure: null });
   useEffect(() => {
     let active = true;
-    const health = autosaveHealth(setStatus, (message) => toast(message, true));
+    let latest: AutosaveStatus;
+    const health = autosaveHealth(next => { latest = next; setStatus(next); }, message => {
+      const problem = latest;
+      saveNotice(toast, message, () => latest === problem, true);
+    });
     const listeners = [
       onAutosaveFailed((message) => { if (active) health.failed(message); }),
       onAutosaved(() => { if (active) health.succeeded(); }),

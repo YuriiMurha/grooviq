@@ -3,7 +3,7 @@ import { AudioReplay } from "./audioReplay";
 import type { AudioEvent, LogEntry } from "../audio";
 
 const entry = (id: number, level: LogEntry["level"] = "warn"): LogEntry => ({ id, level, atMs: 7, message: "episode" });
-const event = (id: number): AudioEvent => ({ id, kind: "no-device", message: "episode" });
+const event = (id: number): AudioEvent => ({ id, kind: "silenced", message: "episode" });
 const deferred = <T>() => { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
 

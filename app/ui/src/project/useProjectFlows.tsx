@@ -1,3 +1,5 @@
+import type { Notify } from "../toast/action";
+import { saveNotice } from "./saveNotice";
 import { beginProjectTransition, finishAdjustments, hasProjectDraft } from "./pending";
 import { closeRequests, settleForClose } from "./closeRequest";
 import { settlePattern } from "../api/patterns";
@@ -48,7 +50,7 @@ interface Deps {
   view: ProjectView | null;
   adopt: (view: ProjectView) => void;
   enqueue: <T>(fn: () => Promise<T>) => Promise<T>;
-  toast: (message: string, warn: boolean) => void;
+  toast: Notify;
   /** Stops the transport if it plays (a project that is replaced must not keep playing). */
   stopIfPlaying: () => Promise<void>;
   /** A change was sent (or queued) and its view is not in yet: the project counts as unsaved. */
@@ -124,10 +126,11 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
     } catch (e) {
       // A rename may have succeeded before directory sync failed.
       await enqueue(projectView).then(adopt).catch(() => {});
-      fail(e);
+      saveNotice(toast, errorText(e), () => viewRef.current?.generation === current.generation &&
+        viewRef.current.path === current.path);
       return false;
     } finally { finish(); }
-  }, [adopt, enqueue, fail, settled]);
+  }, [adopt, enqueue, toast, settled]);
 
   /** Saves in place (an untitled project asks for a path); `true` only if it is saved. */
   const save = useCallback(async (): Promise<boolean> => {
@@ -142,10 +145,11 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
     } catch (e) {
       // A rename may have succeeded before directory sync failed.
       await enqueue(projectView).then(adopt).catch(() => {});
-      fail(e);
+      saveNotice(toast, errorText(e), () => viewRef.current?.generation === current.generation &&
+        viewRef.current.path === current.path);
       return false;
     } finally { finish(); }
-  }, [adopt, enqueue, fail, saveAs, settled]);
+  }, [adopt, enqueue, toast, saveAs, settled]);
 
   /** Sends a command that replaces the project (New, Open, Restore), telling what is keyed by
    * the old project's channels before it goes and once it succeeded or failed. */
