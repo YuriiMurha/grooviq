@@ -1009,7 +1009,47 @@ fn sustained_before_hit() {
                 );
             }
         }
-        assert!(worst.is_finite());
+        assert!(worst >= -2.65, "{hz} Hz {cents} x{factor} {worst:.3} dB");
         eprintln!("sustained before hit {hz} {cents} {factor} {worst:.3}");
     }
+}
+
+#[test]
+fn cut_attack_and_protected_bass_digest() {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut music = tone(19200, 48000, 220.);
+    for (i, x) in music[12000..].iter_mut().enumerate() {
+        let t = i as f64 / 48000.;
+        *x = (0.8 * libm::cos(std::f64::consts::TAU * 130. * t) * libm::exp(-110. * t)) as f32;
+    }
+    let mut p = plan(19200, 15600, WarpMode::Music);
+    p.source.insert(1, 12000);
+    p.destination.insert(1, 8400);
+    p.cents = vec![-600, 0];
+    let a = render(&music, &music, 48000, &p).unwrap();
+    let bass: Vec<_> = tone(10000, 48000, 31.)
+        .into_iter()
+        .map(|x| 2. * x)
+        .collect();
+    let mut p = plan(10000, 10691, WarpMode::Drums);
+    p.source.insert(1, 1728);
+    p.destination.insert(1, 2419);
+    p.cents.push(0);
+    p.hits.push(1728);
+    let b = render(&bass, &bass, 48000, &p).unwrap();
+    for audio in [a, b] {
+        for (l, r) in audio.left().iter().zip(audio.right()) {
+            hash.update(l.to_le_bytes());
+            hash.update(r.to_le_bytes());
+        }
+    }
+    let digest = format!("{:x}", hash.finalize());
+    eprintln!("Attack and bass {digest}");
+    // Disabling the pre-cut fade, accepting an unmatched repeat, or forcing
+    // a 1 ms correction changed this digest to 480e43ea, 7f1ac3f2, 36ff376e.
+    assert_eq!(
+        digest,
+        "c557077e5d87fea645607488811b83e23ca2758158a2f044444781e6f5b2f885"
+    );
 }

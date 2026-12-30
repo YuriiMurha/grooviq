@@ -27,6 +27,7 @@ fn steady_sources_and_slow_swells_hold_their_phase_search() {
             view(&signal, &signal),
             &(4800..24000),
             &AtomicBool::new(false),
+            false,
         )
         .unwrap()
         {
@@ -85,7 +86,7 @@ fn percussion_over_sustained_audio_triggers_on_either_channel() {
         ("kick", view(&open, &open)),
     ] {
         assert!(
-            has_onset(input, &(4800..12000), &AtomicBool::new(false)).unwrap(),
+            has_onset(input, &(4800..12000), &AtomicBool::new(false), false).unwrap(),
             "missed {name}"
         );
     }
@@ -108,7 +109,13 @@ fn burst_position_and_difference_floor() {
     let cancel = AtomicBool::new(false);
     for offset in 0..240 {
         assert!(
-            has_onset(view(&signal, &signal), &(4800 - offset..9600), &cancel).unwrap(),
+            has_onset(
+                view(&signal, &signal),
+                &(4800 - offset..9600),
+                &cancel,
+                false
+            )
+            .unwrap(),
             "missed hat at offset {offset}"
         );
     }
@@ -119,15 +126,24 @@ fn burst_position_and_difference_floor() {
             _ => 0.,
         };
     }
-    assert!(!has_onset(view(&signal, &signal), &(2400..9600), &cancel).unwrap());
+    assert!(!has_onset(view(&signal, &signal), &(2400..9600), &cancel, false).unwrap());
     // A constant offset raises only the signal floor, leaving a tiny
     // difference burst detectable when there was no louder noise.
     signal[..9360].fill(0.);
     for x in &mut signal {
         *x += 0.5;
     }
-    assert!(has_onset(view(&signal, &signal), &(2400..9600), &cancel).unwrap());
+    assert!(has_onset(view(&signal, &signal), &(2400..9600), &cancel, false).unwrap());
 }
+
+const ROWS: [(i16, usize); 6] = [
+    (-600, 70),
+    (-300, 85),
+    (300, 100),
+    (500, 120),
+    (700, 140),
+    (0, 110),
+];
 
 #[test]
 fn pad_before_hit() {
@@ -157,14 +173,7 @@ fn pad_before_hit() {
                 .sum::<f64>()) as f32;
         }
         let silent = vec![0.; hit.len()];
-        for (cents, percent) in [
-            (-600, 70),
-            (-300, 85),
-            (300, 100),
-            (500, 120),
-            (700, 140),
-            (0, 110),
-        ] {
+        for (cents, percent) in ROWS {
             let cut = 12000 + 120 * percent;
             let sections = [
                 Section {
@@ -335,7 +344,7 @@ fn hats_over_bass_keep_cut_and_midpoint_timing() {
                 worst = worst.max(delay);
                 late_count += usize::from(delay > ms);
             }
-            if i > 0 && !has_onset(input, &section.source, &cancel).unwrap() {
+            if i > 0 && !has_onset(input, &section.source, &cancel, false).unwrap() {
                 missed += 1;
             }
         }
@@ -363,12 +372,13 @@ fn late_cuts() {
                 view(&s, &s),
                 &(4800 + 48 * ms..9600),
                 &AtomicBool::new(false),
+                false,
             )
             .unwrap();
             assert!(yes, "missed {kind} cut {ms} ms late");
         }
         assert!(
-            has_onset(view(&s, &s), &(4800..4992), &AtomicBool::new(false)).unwrap(),
+            has_onset(view(&s, &s), &(4800..4992), &AtomicBool::new(false), false).unwrap(),
             "4 ms {kind}"
         );
     }
@@ -379,14 +389,14 @@ fn attack_can_keep_growing() {
     let mut x = vec![0.1; 9600];
     x[4800..5040].fill(0.3);
     x[5040..].fill(0.33);
-    assert!(has_onset(view(&x, &x), &(4800..9600), &AtomicBool::new(false)).unwrap());
+    assert!(has_onset(view(&x, &x), &(4800..9600), &AtomicBool::new(false), false).unwrap());
 }
 
 #[test]
 fn compare_nonoverlapping_windows() {
     let mut x = vec![0.5; 9600];
     x[4800..].fill(1.);
-    assert!(has_onset(view(&x, &x), &(4800..9600), &AtomicBool::new(false)).unwrap());
+    assert!(has_onset(view(&x, &x), &(4800..9600), &AtomicBool::new(false), false).unwrap());
 }
 
 #[test]
@@ -397,5 +407,132 @@ fn detuned_saws_are_steady() {
             ((t * 55.).fract() + (t * 55.1).fract() - 1.) as f32
         })
         .collect();
-    assert!(!has_onset(view(&x, &x), &(4800..24000), &AtomicBool::new(false)).unwrap());
+    assert!(!has_onset(view(&x, &x), &(4800..24000), &AtomicBool::new(false), false).unwrap());
+}
+
+#[test]
+fn isolated_hat_before_cut_stays_in_the_first_render() {
+    let cancel = AtomicBool::new(false);
+    let mut random = noise();
+    let mut changed = 0;
+    for gap in [24, 48, 96, 144, 192] {
+        let mut data = vec![0.; 19200];
+        for v in &mut data[12000 - gap - 24..12000 - gap] {
+            *v = random() as f32 * 0.4;
+        }
+        let input = view(&data, &data);
+        for (cents, percent) in ROWS {
+            let cut = 120 * percent;
+            let sections = [
+                Section {
+                    source: 0..12000,
+                    dest: 0..cut,
+                    cents,
+                    tempo: 100. / percent as f64,
+                    ..Default::default()
+                },
+                Section {
+                    source: 12000..19200,
+                    dest: cut..cut + 7200,
+                    tempo: 1.,
+                    ..Default::default()
+                },
+            ];
+            let mut reference = Stereo::new(cut + 240);
+            stretch(
+                input,
+                &sections[0],
+                240,
+                Some(0),
+                &mut PitchCache::default(),
+                &cancel,
+                &mut reference,
+            )
+            .unwrap();
+            let mut joined = Stereo::new(cut + 8000);
+            music(input, &sections, &mut joined, &cancel).unwrap();
+            let range = cut - 240..cut;
+            changed += usize::from(
+                joined.left[range.clone()]
+                    .iter()
+                    .zip(&reference.left[range])
+                    .any(|(x, y)| x.to_bits() != y.to_bits()),
+            );
+        }
+    }
+    assert_eq!(changed, 0, "changed hat tails");
+}
+
+#[test]
+fn search_range_depends_on_where_the_attack_lands() {
+    let cancel = AtomicBool::new(false);
+    let mut shifts = [Vec::new(), Vec::new()];
+    for (row, at) in [21600, 24000].into_iter().enumerate() {
+        let mut data: Vec<_> = (0..31200)
+            .map(|i| (0.15 * libm::sin(TAU * 55. * i as f64 / 48000.)) as f32)
+            .collect();
+        for (j, x) in data[at..].iter_mut().enumerate() {
+            let t = j as f64 / 48000.;
+            *x += (0.7 * libm::cos(TAU * 130. * t) * libm::exp(-110. * t)) as f32;
+        }
+        let input = view(&data, &data);
+        for cents in [-1200, -600, 300, 700, 1200] {
+            let sections = [
+                Section {
+                    source: 0..12000,
+                    dest: 0..12000,
+                    tempo: 1.,
+                    cents,
+                    ..Default::default()
+                },
+                Section {
+                    source: 12000..24000,
+                    dest: 12000..24000,
+                    tempo: 1.,
+                    ..Default::default()
+                },
+                Section {
+                    source: 24000..31200,
+                    dest: 24000..31200,
+                    tempo: 1.,
+                    cents: 300,
+                    ..Default::default()
+                },
+            ];
+            let mut reference = Stereo::new(12240);
+            stretch(
+                input,
+                &sections[1],
+                240,
+                Some(0),
+                &mut PitchCache::default(),
+                &cancel,
+                &mut reference,
+            )
+            .unwrap();
+            let mut joined = Stereo::new(32000);
+            music(input, &sections, &mut joined, &cancel).unwrap();
+            let shift = (0..=720)
+                .find(|&d| joined.left[12480 + d..12720 + d] == reference.left[480..720])
+                .unwrap();
+            shifts[row].push(shift);
+        }
+    }
+    eprintln!("search shifts {shifts:?}");
+    assert!(shifts[0].iter().any(|&x| x > 0));
+    assert!(shifts.iter().flatten().all(|&x| x <= 48));
+}
+
+#[test]
+fn c1_bass_finds_its_full_period() {
+    let bass: Vec<_> = (0..5760)
+        .map(|i| (0.5 * libm::sin(TAU * 32.7 * i as f64 / 48000.)) as f32)
+        .collect();
+    let lag = crate::drums::tail_period(
+        view(&bass, &bass),
+        &(0..bass.len()),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(lag, Some(1468));
 }

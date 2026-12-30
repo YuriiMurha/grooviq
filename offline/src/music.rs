@@ -302,6 +302,7 @@ fn has_onset(
     input: StereoView<'_>,
     source: &Range<usize>,
     cancel: &AtomicBool,
+    pre_fade: bool,
 ) -> Result<bool, RenderError> {
     const SIX_DB_POWER: f64 = 3.981_071_705_534_972_2;
     // Stagger 5 ms windows by half a window to catch split attacks.
@@ -314,9 +315,7 @@ fn has_onset(
     let mut peak = [0f64; 2];
     let mut rising = [0f64; 2];
     let first = source.start - (source.start / half).min(12) * half;
-    for start in (first..source.end).step_by(half) {
-        check(cancel)?;
-        let end = (start + half).min(source.end);
+    let measure = |start: usize, end: usize| {
         let mut block = [0.; 3];
         for ch in [input.left, input.right] {
             for i in start..end {
@@ -327,6 +326,14 @@ fn has_onset(
                 block[2] += d.abs();
             }
         }
+        block
+    };
+    // A hit that ended before the cut must stay entirely in the earlier render.
+    let after = pre_fade.then(|| measure(source.start, (source.start + 2 * half).min(source.end)));
+    for start in (first..source.end).step_by(half) {
+        check(cancel)?;
+        let end = (start + half).min(source.end);
+        let block = measure(start, end);
         let [signal, diff, variation] = std::array::from_fn(|b| previous[b] + block[b]);
         previous = block;
         let power = [signal, diff];
@@ -348,7 +355,9 @@ fn has_onset(
                 // dense high-frequency changes to the last 5 ms in that case.
                 let fast = band == 1 && diff > 0.01 * scale * scale * signal;
                 let threshold = if fast { prior } else { loudest };
-                pending[1][band] = (band == 0 || dense) && now > SIX_DB_POWER * threshold;
+                let continues = start > source.start || after.is_none_or(|p| 2. * p[band] >= now);
+                pending[1][band] =
+                    continues && (band == 0 || dense) && now > SIX_DB_POWER * threshold;
                 if pending[1][band] && source.end - end < 2 * half {
                     rising[band] = rising[band].max(now);
                 }
@@ -381,7 +390,7 @@ pub(crate) fn music(
         let covered = section.source.start..end.min(input.left.len());
         // Finish the crossfade before a hit so it comes from just one render.
         let at_cut = section.source.start..(section.source.start + 2 * window).min(covered.end);
-        let pre_fade = if previous > 0 && has_onset(input, &at_cut, cancel)? {
+        let pre_fade = if previous > 0 && has_onset(input, &at_cut, cancel, true)? {
             previous
         } else {
             0
@@ -393,7 +402,7 @@ pub(crate) fn music(
         let mut preroll = (3 * previous).min(section.dest.len() / 2);
         if pre_fade > 0 {
             preroll = 0;
-        } else if preroll > 0 && has_onset(input, &covered, cancel)? {
+        } else if preroll > 0 && has_onset(input, &covered, cancel, false)? {
             preroll = preroll.min(input.rate as usize / 1000);
         }
         out.left.truncate(start);
@@ -516,6 +525,7 @@ mod tests {
                 },
                 &(12000..48000),
                 &cancel,
+                false,
             )
             .unwrap()
         };
