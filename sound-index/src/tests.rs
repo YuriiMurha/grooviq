@@ -740,3 +740,86 @@ fn losing_access_during_the_root_recheck_is_not_a_missing_drive() {
         matches!(result, Err(OpenError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
     );
 }
+
+#[test]
+fn starter_manifest_filters_stale_entries_and_preserves_normal_ids() {
+    let f = Fixture::new();
+    let pack = f.folder.join("starter-sounds");
+    assert!(Index::starter(&f.folder).unwrap().is_none());
+    fs::create_dir_all(pack.join("Drums")).unwrap();
+    fs::write(pack.join("Drums/Kick.wav"), b"kick").unwrap();
+    fs::write(pack.join("stale.wav"), b"old").unwrap();
+    let manifest = pack.join("manifest.txt");
+    for bad in [
+        "",
+        "Grooviq starter sounds v2\n1\nDrums/Kick.wav",
+        "Grooviq starter sounds v1\n1\n",
+        "Grooviq starter sounds v1\n0\nDrums/Kick.wav",
+        "Grooviq starter sounds v1\n1\nDrums/Kick.wav\nDrums/Kick.wav",
+        "Grooviq starter sounds v1\n1\n../Kick.wav",
+        "Grooviq starter sounds v1\n1\nmissing.wav",
+    ] {
+        fs::write(&manifest, bad).unwrap();
+        assert!(Index::starter(&f.folder).is_err(), "{bad}");
+    }
+    // Zero-pad a valid revision so the extra newline is the only difference.
+    let header = "Grooviq starter sounds v1\n";
+    let tail = "42\nDrums/Kick.wav";
+    let padding = "0".repeat(65_536 - header.len() - tail.len());
+    let limit = format!("{header}{padding}{tail}");
+    fs::write(&manifest, &limit).unwrap();
+    assert_eq!(Index::starter(&f.folder).unwrap().unwrap().0, 42);
+    fs::write(&manifest, format!("{limit}\n")).unwrap();
+    assert!(Index::starter(&f.folder).is_err());
+    fs::write(&manifest, "Grooviq starter sounds v1\n42\nDrums/Kick.wav\n").unwrap();
+    let (version, index) = Index::starter(&f.folder).unwrap().unwrap();
+    assert_eq!(version, 42);
+    assert_eq!(index.progress().sounds, 1);
+    let all = Index::new(&pack)
+        .unwrap()
+        .scan(&Cancel::default(), |_| {})
+        .unwrap()
+        .accept()
+        .unwrap();
+    let id = index.search("kick", Some(Category::Drums), 0).unwrap().hits[0].id;
+    assert_eq!(all.search("kick", None, 0).unwrap().hits[0].id, id);
+    assert!(!index.contains(all.search("stale", None, 0).unwrap().hits[0].id));
+    let mut bytes = Vec::new();
+    index.open(id).unwrap().read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"kick");
+}
+
+#[cfg(unix)]
+#[test]
+fn starter_never_follows_the_pack_manifest_folder_or_file_through_a_link() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let pack = f.folder.join("starter-sounds");
+    let other = f.folder.join("outside");
+    fs::create_dir_all(other.join("Drums")).unwrap();
+    let manifest = "Grooviq starter sounds v1\n42\nDrums/Kick.wav\n";
+    fs::write(other.join("manifest.txt"), manifest).unwrap();
+    fs::write(other.join("Drums/Kick.wav"), b"outside").unwrap();
+    symlink(&other, &pack).unwrap();
+    assert!(Index::starter(&f.folder).is_err());
+    fs::remove_file(&pack).unwrap();
+    fs::create_dir(&pack).unwrap();
+    symlink(other.join("manifest.txt"), pack.join("manifest.txt")).unwrap();
+    fs::create_dir(pack.join("Drums")).unwrap();
+    let kick = pack.join("Drums/Kick.wav");
+    fs::write(&kick, b"inside").unwrap();
+    assert!(Index::starter(&f.folder).is_err());
+    fs::remove_file(pack.join("manifest.txt")).unwrap();
+    fs::write(pack.join("manifest.txt"), manifest).unwrap();
+    let (_, index) = Index::starter(&f.folder).unwrap().unwrap();
+    let id = index.search("kick", None, 0).unwrap().hits[0].id;
+    fs::remove_file(&kick).unwrap();
+    symlink(other.join("Drums/Kick.wav"), &kick).unwrap();
+    assert!(index.open(id).is_err());
+    assert!(Index::starter(&f.folder).is_err());
+    fs::remove_file(&kick).unwrap();
+    fs::remove_dir(pack.join("Drums")).unwrap();
+    symlink(other.join("Drums"), pack.join("Drums")).unwrap();
+    assert!(index.open(id).is_err());
+    assert!(Index::starter(&f.folder).is_err());
+}

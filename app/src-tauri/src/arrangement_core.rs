@@ -241,6 +241,9 @@ fn serialize_json_numbers<S: serde::Serializer>(
 )]
 pub enum ProjectHistoryReply {
     Applied {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ipc-contract", ts(optional))]
+        applied_token: Option<String>,
         /// JSON range: 0 through 2^53 - 1 project replacements in a JS session.
         #[cfg_attr(feature = "ipc-contract", ts(type = "number"))]
         generation: u64,
@@ -502,6 +505,7 @@ fn history_reply(
 ) -> ProjectHistoryReply {
     match result {
         Ok(ack) => ProjectHistoryReply::Applied {
+            applied_token: ack.applied_token,
             patch: clip_patch(s, ack.clip_change),
             generation: ack.state.generation,
             revision: ack.state.revision,

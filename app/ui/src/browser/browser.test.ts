@@ -1,5 +1,9 @@
 import { afterEach, expect, test, vi } from "vitest";
+import type { invokeCommand } from "../api/ipc";
 import { BrowserModel, limitQuery, nameParts, pageSize, peakHeight, soundName, visibleRange, type BrowserHost, type Folder, type Page, type Sound } from "./browser";
+import { folderAction } from "./folderHelp";
+import { placementHost } from "./host";
+import { nativeLibrary } from "./native";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -12,7 +16,7 @@ function deferred<T>() {
 
 function fixture() {
   const folder: Folder = { id: 8, revision: 1, name: "Kit", sounds: 40000, status: "ready" };
-  let update!: (folders: Folder[]) => void;
+  let update!: Parameters<BrowserHost["watch"]>[0];
   const searches: { start: number; reply: ReturnType<typeof deferred<Page>> }[] = [];
   const plays: { sound: Sound; ticket: number; reply: ReturnType<typeof deferred<void>> }[] = [];
   const stops: number[] = [];
@@ -754,4 +758,179 @@ test("reusing the same pick clears its previous cloud failure", async () => {
   expect(f.model.canPlace).toBe(false);
   f.model.listen(sound);
   expect(f.model.canPlace).toBe(true);
+});
+
+test("adding another personal folder preserves the current search without a starter pack", () => {
+  const { model, folder, update } = fixture();
+  model.filter("rim");
+  update([folder, { ...folder, id: 9 }]);
+  expect(model.text).toBe("rim");
+});
+
+test("the first personal folder takes priority without displacing a later starter selection", async () => {
+  const { model, folder, update, row, plays, stops } = fixture();
+  const starter: Folder = { ...folder, id: 0, name: "Starter sounds", sounds: 8 };
+  update([starter]);
+  expect(model.folder).toBe(starter);
+  model.filter("kick", "Drums");
+  model.listen({ ...row(0), root: starter.id });
+  expect(model.playing).toBe(true);
+  update([folder, starter]);
+  expect(stops).toEqual([plays[0].ticket]);
+  expect(model.playing).toBe(false);
+  expect(model.category).toBe("All");
+  expect(model.text).toBe("");
+  expect(model.folder).toBe(folder);
+  model.selectFolder(0);
+  update([{ ...folder, revision: 2 }, starter]);
+  expect(model.folder).toBe(starter);
+  for (const action of ["remove", "cancel", "refresh"] as const) {
+    const invoke = vi.spyOn(model.host, action);
+    await model.manage(action);
+    expect(invoke).not.toHaveBeenCalled();
+  }
+  model.selectFolder(folder.id);
+  update([starter]);
+  expect(model.folder).toBe(starter);
+  update([]);
+  expect(model.folder).toBeUndefined();
+});
+
+test("a lasting list notice leaves a completed empty search actionable", async () => {
+  const { model, folder, update, searches } = fixture();
+  update([folder], "notice");
+  model.filter("absent");
+  expect(model.showEmpty).toBe(false);
+  searches.at(-1)!.reply.resolve({ hits: [], next: null });
+  await Promise.resolve();
+  expect(model.alert?.text).toBeTruthy();
+  expect(model.showEmpty).toBe(true);
+  update([folder], "notice", "choose");
+  expect(model.showEmpty).toBe(false);
+});
+
+test("a failed search is not an empty result", async () => {
+  const { model, searches } = fixture();
+  model.filter("absent");
+  searches.at(-1)!.reply.reject("failed");
+  await Promise.resolve();
+  expect(model.loading).toBe(false);
+  expect(model.showEmpty).toBe(false);
+});
+
+test("only the folder status offers refresh for the current missing folder", async () => {
+  const { model, folder, update, row } = fixture();
+  const missing = { ...folder, status: "missing" } as const;
+  update([missing]);
+  model.listen(row(2));
+  await model.place();
+  expect(model.error).toBeTruthy();
+  expect(folderAction(missing)).toBe("refresh");
+  expect(model.alert).toBeUndefined();
+});
+
+test("a failed placement targets its source even before the list reports a missing drive", async () => {
+  const { model, folder, row, place } = fixture();
+  model.listen(row(2));
+  const result = model.place();
+  place.reject({ kind: "library", reason: "missing" });
+  await result;
+  expect(model.alert).toMatchObject({ action: "refresh", folder });
+  expect(model.showFolderControl).toBe(false);
+});
+
+test("help for a waiting sound clears on refresh and a stale button cannot refresh again", async () => {
+  const { model, folder, update, row } = fixture();
+  const missing: Folder = { ...folder, status: "missing" };
+  const other = { ...folder, id: 9 };
+  update([missing, other]);
+  model.listen(row(2));
+  model.selectFolder(other.id);
+  await model.place();
+  const refresh = vi.spyOn(model.host, "refresh");
+  const source = model.helpFolder;
+  expect(source).toBe(missing);
+  expect(model.alert?.action).toBe("refresh");
+  expect(model.showFolderControl).toBe(true);
+  await model.manage("refresh", source);
+  expect(refresh.mock.calls).toEqual([[missing.id]]);
+  expect(model.error).toBe("");
+  expect(model.alert?.action).toBeUndefined();
+  update([{ ...missing, revision: 2 }, other]);
+  await model.manage("refresh", source);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(model.folder).toBe(other);
+});
+
+test("a rescan retires a placement refusal while browsing another folder", async () => {
+  const { model, folder, update, row } = fixture();
+  const other = { ...folder, id: 9 };
+  update([{ ...folder, status: "missing" }, other]);
+  model.listen(row(2));
+  model.selectFolder(other.id);
+  await model.place();
+  expect(model.error).toBeTruthy();
+  update([{ ...folder, revision: 2 }, other]);
+  expect(model.error).toBe("");
+});
+
+test("preview help expires when the source revision changes", () => {
+  const { model, folder, update, row } = fixture();
+  const sound = row(2);
+  update([folder], "notice", sound);
+  expect(model.helpFolder).toBe(folder);
+  update([{ ...folder, revision: 2 }], "notice", sound);
+  expect(model.helpFolder).toBeUndefined();
+  expect(model.alert).toBeUndefined();
+});
+
+async function invalidFolder() {
+  const invoke = vi.fn().mockResolvedValue({ ticket: "0", folders: [], restoring: false, notice: null });
+  const model = new BrowserModel(placementHost({
+    current: () => null, waiting: vi.fn(), report: vi.fn(), submit: vi.fn(),
+  }, nativeLibrary(invoke as typeof invokeCommand)));
+  model.connect();
+  invoke.mockRejectedValueOnce("invalidFolder");
+  await model.manage("choose");
+  return model;
+}
+
+test("a rejected folder choice offers another choice", async () => {
+  const model = await invalidFolder();
+  expect(model.alert?.text).toBeTruthy();
+  expect(model.alert?.action).toBe("choose");
+});
+
+test("choosing again removes the previous action as soon as the picker opens", async () => {
+  const model = await invalidFolder();
+  expect(model.alert?.action).toBe("choose");
+  const pending = model.manage("choose");
+  expect(model.alert?.text).toBeFalsy();
+  expect(model.alert?.action).toBeUndefined();
+  await pending;
+});
+
+test("a stalled scan still offers cancellation", () => {
+  const { folder } = fixture();
+  expect(folderAction({ ...folder, status: "stalled" })).toBe("cancel");
+});
+
+test("a limited scan offers a new folder instead of an empty result", () => {
+  const { model, folder, update } = fixture();
+  const limited = { ...folder, sounds: 0, limits: ["depth"], warning: "partial" };
+  update([limited]);
+  expect(folderAction(limited)).toBe("choose");
+  expect(model.showEmpty).toBe(false);
+});
+
+test("a delayed cancel cannot stop a later scan or act on a removed folder", async () => {
+  const { model, folder, update } = fixture();
+  const stalled: Folder = { ...folder, status: "stalled" };
+  const cancel = vi.spyOn(model.host, "cancel");
+  update([stalled]);
+  update([{ ...stalled, status: "scanning" }]);
+  await model.manage("cancel", stalled);
+  update([{ ...folder, id: 9 }]);
+  await model.manage("cancel", stalled);
+  expect(cancel).not.toHaveBeenCalled();
 });

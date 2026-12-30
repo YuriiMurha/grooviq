@@ -127,6 +127,7 @@ struct List {
 #[derive(Default)]
 struct State {
     folders: Folders,
+    starter: Option<(u64, Arc<Index>)>,
     lists: BTreeMap<u32, List>,
     queue: VecDeque<u32>,
     restoring: bool,
@@ -281,6 +282,13 @@ impl Library {
         Self(shared)
     }
 
+    // Root zero never enters the user's grant list, scan queue or disk cache.
+    pub(crate) fn install_starter(&self, resources: &Path) -> std::io::Result<()> {
+        let starter = Index::starter(resources)?;
+        lock(&self.0.state).starter = starter.map(|(revision, index)| (revision, Arc::new(index)));
+        Ok(())
+    }
+
     pub fn notice(&self) -> Option<Error> {
         lock(&self.0.state).notice
     }
@@ -369,7 +377,7 @@ impl Library {
     pub fn overview(&self) -> (Vec<Folder>, bool, Option<Error>) {
         let state = lock(&self.0.state);
         let now = Instant::now();
-        let folders = state
+        let mut folders: Vec<_> = state
             .folders
             .entries()
             .map(|(id, root)| {
@@ -393,11 +401,24 @@ impl Library {
                 }
             })
             .collect();
+        if let Some((revision, index)) = &state.starter {
+            folders.push(Folder {
+                id: 0,
+                name: "Starter sounds".into(),
+                revision: *revision,
+                status: Status::Ready,
+                indexed: index.progress(),
+                scanning: None,
+            });
+        }
         (folders, state.restoring, state.notice)
     }
 
     pub fn granted(&self, id: u32) -> Result<(), Error> {
-        lock(&self.0.state).folders.root(id)?;
+        let state = lock(&self.0.state);
+        if id != 0 || state.starter.is_none() {
+            state.folders.root(id)?;
+        }
         Ok(())
     }
 
@@ -415,11 +436,17 @@ impl Library {
         apply: impl FnOnce(&Arc<Index>) -> T,
     ) -> Result<T, Error> {
         let state = lock(&self.0.state);
-        let list = state.lists.get(&id).ok_or(Error::UnknownFolder)?;
-        if list.revision != revision {
+        let (current, index) = if id == 0 {
+            let (version, index) = state.starter.as_ref().ok_or(Error::UnknownFolder)?;
+            (*version, index)
+        } else {
+            let list = state.lists.get(&id).ok_or(Error::UnknownFolder)?;
+            (list.revision, &list.index)
+        };
+        if current != revision {
             return Err(Error::StalePage);
         }
-        Ok(apply(&list.index))
+        Ok(apply(index))
     }
 
     /// Search without holding the manager lock. Cursors never cross snapshots.

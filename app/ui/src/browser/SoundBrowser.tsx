@@ -2,10 +2,12 @@ import { memo, useCallback, useEffect, useEffectEvent, useId, useImperativeHandl
 import type { KeyboardEvent, Ref, RefObject } from "react";
 import { historyDragActive } from "../project/noteHistory";
 import { isTypingTarget, modalIsOpen } from "../project/shortcuts";
-import { placementEscape } from "./placement";
+import { allowPanelStep, placementEscape } from "./placement";
+import { hitStepGridDrop } from "./soundDropTargets";
 import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
-import { BrowserModel, busy, categories, nameParts, peakHeight, problem, soundName, time, visibleRange } from "./browser";
+import { BrowserModel, busy, categories, nameParts, peakHeight, soundName, time, visibleRange } from "./browser";
+import { folderAction, limitDescription, problem, starterRoot } from "./folderHelp";
 import type { Detail, Folder, Sound } from "./browser";
 import type { StartDrag } from "./soundDrag";
 import "./browser.css";
@@ -185,16 +187,32 @@ function Announcements({ folder, model }: { folder: Folder; model: BrowserModel 
   </div>;
 }
 
+type RecoveryAction = "refresh" | "cancel" | "choose";
+
+function Recovery({ action, target, folder, run }: {
+  action: RecoveryAction;
+  target?: Folder;
+  folder?: Folder;
+  run: (action: RecoveryAction, target?: Folder) => void;
+}) {
+  if (action !== "choose" && (!target || target.id === starterRoot)) return null;
+  const label = action === "choose" ? "Add folder" : action === "cancel" ? "Cancel scan" :
+    target && target.id !== folder?.id ? "Refresh “" + target.name + "”" : "Refresh folder";
+  return <button type="button" className="sb-recover" key={action + target?.id + ":" + target?.revision}
+    onClick={() => run(action, target)}>{label}</button>;
+}
+
 function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
+  const starter = folder.id === starterRoot;
   const scanning = busy(folder);
   const action = scanning ? "Cancel scan" : "Refresh folder";
   return (
-    <div className="sb-folders">
+    <div className="sb-folders" data-starter={starter || undefined}>
       <Menu<string> label="Sound folders" title={folder.name} triggerClass="sb-picker"
         items={[
           ...model.folders.map(f => ({ action: String(f.id), label: f.name, icon: "folder-open" as const,
             shortcut: f.status === "missing" ? "Missing" : f.sounds.toLocaleString("en-US") })),
-          { action: "remove", label: "Remove from library", icon: "x" },
+          ...(starter ? [] : [{ action: "remove", label: "Remove from library", icon: "x" as const }]),
         ]}
         onAction={choice => {
           if (choice === "remove") void model.manage("remove");
@@ -202,12 +220,25 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
         }}>
         <Glyph name="folder-open" /><span>{folder.name}</span>
       </Menu>
-      <button type="button" className="sb-icon" title={action} aria-label={action}
-        onClick={() => void model.manage(scanning ? "cancel" : "refresh")}>
+      {model.showFolderControl && <button type="button" className="sb-icon" title={action} aria-label={action}
+        onClick={() => void model.manage(scanning ? "cancel" : "refresh", folder)}>
         <Glyph name={scanning ? "x" : "refresh-cw"} />
-      </button>
+      </button>}
     </div>
   );
+}
+
+// A double click lands on the uncovered grid after its first hit closes Sounds.
+function guardSecondPress({ clientX, clientY, timeStamp }: PointerEvent) {
+  function next(event: PointerEvent) {
+    clearTimeout(timer);
+    if (!event.isPrimary || event.button !== 0 || event.timeStamp - timeStamp > 500 ||
+      Math.hypot(event.clientX - clientX, event.clientY - clientY) > 5) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  const timer = setTimeout(() => document.removeEventListener("pointerdown", next, true), 500);
+  document.addEventListener("pointerdown", next, { capture: true, once: true });
 }
 
 // The workspace and the panel share one model so a drop and Enter go
@@ -221,14 +252,25 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
   const [expanded, setExpanded] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLElement>(null);
+  const shield = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const addFolder = useRef<HTMLButtonElement>(null);
   const hadFolder = useRef(false);
   const open = !narrow || expanded;
   const folder = model.folder;
+  const starterOnly = folder?.id === starterRoot && model.folders.length === 1;
   const status = folder && problem(folder);
-  const showEmpty = folder && !model.count && !model.loading && !model.error && !busy(folder);
+  const alert = model.alert;
+  const help = folder && folderAction(folder);
+  const showEmpty = model.showEmpty;
+  const clearable = model.filtered && !!folder?.sounds;
+  const inlineAdd = help === "choose" || alert?.action === "choose" || (showEmpty && !clearable);
+
+  const recover = (action: RecoveryAction, target?: Folder) => {
+    search.current?.focus({ preventScroll: true });
+    void model.manage(action, target);
+  };
   const pitch = density === "compact" ? 34 : 50;
   const panelId = useId();
 
@@ -262,20 +304,60 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
   useLayoutEffect(() => {
     if (!expanded || !narrow) return;
     (search.current ?? addFolder.current)?.focus();
+    const layer = shield.current!;
+    const opening = model.openPanel();
+    // Hit-test behind the shield without sending a pointer event to any control.
+    function stepAt(e: PointerEvent) {
+      const x = e.clientX, y = e.clientY;
+      layer.style.pointerEvents = "none";
+      try {
+        const button = document.elementFromPoint(x, y)?.closest<HTMLButtonElement>("button[data-waiting-step]");
+        const owner = button?.parentElement?.dataset.waitingOwner;
+        if (button && owner) return { owner, step: Number(button.dataset.waitingStep), add: () => button.click() };
+        const hit = hitStepGridDrop({ x, y });
+        if (!hit?.empty || hit.destination.kind !== "hit") return null;
+        const { generation, patternId, revision } = hit.destination.pattern;
+        return { ...hit.empty, owner: [generation, patternId, revision, hit.layout].join(":"), step: hit.destination.step };
+      } finally { layer.style.pointerEvents = ""; }
+    }
+    let down: ReturnType<typeof stepAt> = null;
+    function finish(event: PointerEvent) {
+      if (!down || !layer.hasPointerCapture(event.pointerId)) return;
+      const up = event.type === "pointerup" ? stepAt(event) : null;
+      if (up && allowPanelStep(down, up, opening.added)) {
+        guardSecondPress(event);
+        up.add();
+      }
+      down = null;
+      close();
+    }
     function outside(event: Event) {
       if (modalIsOpen() || (event.target instanceof Element && event.target.closest(".find-button"))) return;
+      if (event.target === layer && event instanceof PointerEvent && event.isPrimary && event.button === 0 && !down) {
+        down = stepAt(event);
+        if (allowPanelStep(down, down, opening.added)) {
+          event.preventDefault();
+          try { layer.setPointerCapture(event.pointerId); } catch { close(); }
+          return;
+        }
+      }
       if (event.target instanceof Node && !panel.current?.contains(event.target) && !trigger.current?.contains(event.target)) {
         model.stop();
         setExpanded(false);
       }
     }
+    layer.addEventListener("pointerup", finish);
+    layer.addEventListener("pointercancel", finish);
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside, true);
     return () => {
+      model.closePanel();
+      layer.removeEventListener("pointerup", finish);
+      layer.removeEventListener("pointercancel", finish);
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside, true);
     };
-  }, [expanded, narrow, model]);
+  }, [expanded, narrow, model, close]);
 
   const escape = useEffectEvent((event: globalThis.KeyboardEvent, silenced: boolean) => {
     if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing ||
@@ -337,13 +419,20 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
         aria-expanded={expanded} ref={trigger} title="Sounds" aria-label="Sounds" onClick={() => expanded ? close() : setExpanded(true)}>
         <Glyph name="audio-waveform" />
       </button>}
-      {narrow && expanded && <div aria-hidden="true" className="sb-dismiss" />}
+      {narrow && expanded && <div aria-hidden="true" className="sb-dismiss" ref={shield}
+        onPointerMove={event => {
+          const under = document.elementsFromPoint(event.clientX, event.clientY)[1];
+          const hint = under?.closest<HTMLElement>("button[data-waiting-step]")?.dataset.hint;
+          if (event.currentTarget.dataset.hint === hint) return;
+          if (hint) event.currentTarget.dataset.hint = hint;
+          else delete event.currentTarget.dataset.hint;
+        }} />}
       {open && <aside className="sb-panel" id={panelId} aria-label="Sound browser" ref={panel}
         data-density={density} style={{ "--sb-pitch": pitch + "px" } as React.CSSProperties}>
         <header className="sb-title">
           <Glyph name="audio-waveform" /><h2>Sounds</h2>
-          {folder && <button type="button" className="sb-icon" title="Add folder" aria-label="Add folder"
-            onClick={() => void model.manage("choose")}><Glyph name="folder-plus" /></button>}
+          {folder && !inlineAdd && <button type="button" className={starterOnly ? "sb-add-folder" : "sb-icon"} title="Add folder" aria-label="Add folder"
+            onClick={() => void model.manage("choose")}><Glyph name="folder-plus" />{starterOnly && "Add folder"}</button>}
           {narrow && <button type="button" className="sb-icon" title="Close" aria-label="Close browser" onClick={close}>
             <Glyph name="x" /></button>}
         </header>
@@ -374,7 +463,16 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
             </div>
           </div>
           <Announcements folder={folder} model={model} />
-          {status && <div className="sb-status" data-busy={busy(folder)}>{status}</div>}
+          {alert?.action && <div role="alert" className="sb-error sb-help">
+            {alert.text}
+            <Recovery action={alert.action} folder={folder} target={alert.folder} run={recover} />
+          </div>}
+          {status && <div className="sb-status" data-busy={busy(folder) && folder.status !== "stalled"}>
+            {status}
+            {help === "choose" && <details><summary>Details</summary>{folder.limits?.map(limitDescription).join(", ")}</details>}
+            {help && (help !== alert?.action || (help === "refresh" && alert.folder?.id !== folder.id)) &&
+              <Recovery action={help} target={folder} folder={folder} run={recover} />}
+          </div>}
           <div className="sb-count">
             {model.loading && !model.count ? "Searching…" :
               model.count.toLocaleString("en-US") + (model.hasMore ? "+" : "") +
@@ -383,21 +481,26 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
           <div className="sb-body">
             <Results model={model} pitch={pitch} list={list} />
             {showEmpty && <div className="sb-nothing">
-              {model.filtered ? <>
-                <span>No sounds found</span>
+              {clearable ? <>
+                <span>No sounds match. Clear the filters to see the whole folder.</span>
                 <button type="button" onClick={() => { model.filter("", "All"); search.current?.focus(); }}>Clear filters</button>
-              </> : <span>{folder.status === "missing" ? "Waiting for drive" : "No audio files here"}</span>}
+              </> : <>
+                <span>Grooviq found no sounds here. Choose a folder with WAV, AIFF, FLAC, MP3 or Ogg files.</span>
+                <Recovery action="choose" run={recover} />
+              </>}
             </div>}
           </div>
           {model.card && <Preview model={model} sound={model.card} list={list} />}
         </> : <div className="sb-empty">
           <Glyph name="folder-open" />
-          <p>Browse your own sounds</p>
+          <p role={alert?.action === "choose" ? "alert" : undefined}>
+            {alert?.action === "choose" ? alert.text : "Browse your own sounds"}
+          </p>
           <button type="button" className="sb-choose" ref={addFolder} onClick={() => void model.manage("choose")}>
             <Glyph name="folder-plus" />Add folder
           </button>
         </div>}
-        <div role="alert" className="sb-error">{model.error || model.notice}</div>
+        <div role="alert" className="sb-error">{!alert?.action && alert?.text}</div>
       </aside>}
     </div>
   );

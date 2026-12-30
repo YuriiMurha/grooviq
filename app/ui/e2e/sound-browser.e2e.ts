@@ -15,7 +15,9 @@ test.use({ seed: {
 
 type Probe = { sliceNotes?: number; searched?: number; preparing: boolean; ready: boolean; release?: () => void };
 type Shell = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
-type Host = Window & { __TAURI_INTERNALS__: Shell; probe: Probe };
+type Host = Window & { __TAURI_INTERNALS__: Shell; probe: Probe;
+  __grooviqMock: { initialHit(channel: number, pattern: number, step: number): ProjectView };
+};
 
 // Supply generated library results to the empty-library mock. Exercise its
 // existing rack, Playlist and history commands for the resulting edits.
@@ -38,7 +40,8 @@ async function openLibrary(app: Page, hold?: "prepare" | "description") {
       ] };
       if (cmd === "library_search") {
         probe.searched = revision;
-        return { revision: String(revision), next: null, hits };
+        const matches = hits.filter(hit => hit.name.toLowerCase().includes(String(args?.text ?? "").toLowerCase()));
+        return { revision: String(revision), next: null, hits: args?.category === "All" ? matches : [] };
       }
       if (cmd === "library_describe") {
         await description;
@@ -76,12 +79,11 @@ async function openLibrary(app: Page, hold?: "prepare" | "description") {
         ? await invoke("channel_set_sample", { generation, channel: destination.channel, path })
         : await invoke("channel_add", { generation, path })) as ProjectView;
       if (destination.kind === "hit") {
-        view = await invoke("project_edit", { generation,
-          stamp: { generation, patternId: destination.pattern, revision: view.notesRevision },
-          edit: { kind: "toggleStep", channel: view.channels.at(-1)!.id, step: destination.step },
-        }) as ProjectView;
+        view = host.__grooviqMock.initialHit(view.channels.at(-1)!.id, destination.pattern, destination.step);
       }
-      return { kind: "sampler", view, pattern: null, undo: await invoke("history_head", { undo: true }) };
+      const pattern = destination.kind === "hit" ? { id: view.pattern.id, name: view.pattern.name,
+        steps: view.pattern.steps, revision: view.notesRevision } : null;
+      return { kind: "sampler", view, pattern, undo: await invoke("history_head", { undo: true }) };
     };
   }, hold);
   await app.getByRole("button", { name: "Add folder" }).click();
@@ -122,9 +124,8 @@ test("a second drag keeps the first prepared sound and the captured step", async
   expect(await mock.calls("channel_add")).toHaveLength(0);
   await app.mouse.up();
   await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Bell", "Rim"]);
-  await expect.poll(async () => (await mock.calls("project_edit")).map(c => c.args.edit)).toContainEqual({
-    kind: "toggleStep", channel: (await mock.view()).channels[2].id, step: 5,
-  });
+  const rim = (await mock.view()).channels[2].id;
+  await expect.poll(async () => (await mock.view()).pattern.cells[rim].findIndex(v => v !== null)).toBe(5);
 });
 
 test("drop a named sound on a Playlist track without adding a channel", async ({ app, mock }) => {
@@ -515,9 +516,8 @@ test("a held drag owns placement until release or a rescan", async ({ app, mock 
   expect(await app.evaluate(() => (window as unknown as Host).probe.preparing)).toBe(false);
   await app.mouse.up();
   await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Rim"]);
-  await expect.poll(async () => (await mock.calls("project_edit")).map(c => c.args.edit)).toEqual([
-    { kind: "toggleStep", channel: (await mock.view()).channels[1].id, step: 3 },
-  ]);
+  const rim = (await mock.view()).channels[1].id;
+  await expect.poll(async () => (await mock.view()).pattern.cells[rim].flatMap((v, i) => v === null ? [] : [i])).toEqual([3]);
   await waiting.press("Enter");
   await expect.poll(async () => (await mock.view()).channels.map(c => c.name)).toEqual(["Kick", "Rim", "Bell"]);
 });
@@ -911,4 +911,181 @@ test.describe("swap preflight with the empty library mock", () => {
     });
     expect(reasons).toEqual([{ kind: "samplerChanged" }, { kind: "library", reason: "unknownFolder" }]);
   });
+});
+
+for (const action of ["shortcut", "button"]) test("a sound notice survives Undo of a step via " + action, async ({ app, mock }) => {
+  await app.clock.install();
+  await openLibrary(app);
+  await startBell(app);
+  const added = app.locator(".sound-message").filter({ hasText: "Added Bell" });
+  await expect(added).toBeVisible();
+  const channels = async () => (await mock.view()).channels.map(c => c.name);
+  const step = async () => (await mock.view()).pattern.cells["1"][2];
+  const undo = async () => {
+    if (action === "shortcut") await app.keyboard.press("ControlOrMeta+z");
+    else await app.getByRole("button", { name: /^Undo:/ }).click();
+  };
+  await clickCell(app, 0, 2);
+  await expect.poll(step).not.toBeNull();
+  await undo();
+  await expect.poll(step).toBeNull();
+  await expect(app.getByRole("button", { name: /^Undo:.*Bell/ })).toBeEnabled();
+  expect(await channels()).toEqual(["Kick", "Bell"]);
+  await expect(added).toBeVisible();
+  await undo();
+  await expect.poll(channels).toEqual(["Kick"]);
+  await expect(added).toHaveCount(0);
+});
+
+test("the first outside click plays a waiting step or a freshly added row only", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 900, height: 620 });
+  const sounds = app.getByRole("button", { name: "Sounds", exact: true });
+  const panel = app.getByRole("complementary", { name: "Sound browser" });
+  const channels = async () => (await mock.view()).channels.map(c => c.name);
+  const cell = async (row: number, step: number) => {
+    const box = (await grid(app).boundingBox())!;
+    const p = (await gridCells(app))(row, step);
+    await app.mouse.click(box.x + p.x, box.y + p.y);
+  };
+  await sounds.click();
+  await openLibrary(app);
+  await app.getByRole("option", { name: /Bell/ }).click();
+  const waiting = app.getByRole("button", { name: "Add Bell at step 5", exact: true });
+  const box = (await waiting.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  await app.mouse.move(x, y);
+  await app.mouse.down();
+  await app.mouse.move(x + box.width + 6, y);
+  await app.mouse.up();
+  await expect(panel).toBeHidden();
+  expect(await mock.calls("channel_add")).toHaveLength(0);
+  await sounds.click();
+  await app.mouse.click(x, y);
+  await expect(panel).toBeHidden();
+  await expect.poll(channels).toEqual(["Kick", "Bell"]);
+  expect((await mock.view()).pattern.cells["2"][4]).not.toBeNull();
+  expect(await mock.calls("channel_add")).toHaveLength(1);
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect.poll(channels).toEqual(["Kick"]);
+
+  await sounds.click();
+  await app.getByRole("option", { name: /Rim/ }).click();
+  await app.getByRole("button", { name: "Add to rack" }).click();
+  await expect.poll(channels).toEqual(["Kick", "Rim"]);
+  const rim = (await mock.view()).channels[1].id;
+  await cell(1, 8);
+  await expect(panel).toBeHidden();
+  await expect.poll(async () => (await mock.view()).pattern.cells[rim][8]).not.toBeNull();
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect.poll(async () => (await mock.view()).pattern.cells[rim][8]).toBeNull();
+  expect(await channels()).toEqual(["Kick", "Rim"]);
+
+  const edits = (await mock.calls("project_edit")).length;
+  await sounds.click();
+  await cell(1, 8);
+  await expect(panel).toBeHidden();
+  await sounds.click();
+  const knob = (await app.getByRole("slider", { name: "Kick pan" }).boundingBox())!;
+  const overlay = (await panel.boundingBox())!;
+  expect(knob.x + 8).toBeGreaterThan(overlay.x + overlay.width);
+  await app.mouse.move(knob.x + 8, knob.y + 8);
+  await app.mouse.down();
+  await app.mouse.move(knob.x + 8, knob.y - 35, { steps: 4 });
+  await app.mouse.up();
+  await expect(panel).toBeHidden();
+  await sounds.click();
+  const playlist = (await app.getByRole("application", { name: "Playlist clips" }).boundingBox())!;
+  await app.mouse.click(playlist.x + 440, playlist.y + 32);
+  await expect(panel).toBeHidden();
+  await expect(app.getByRole("button", { name: /^Undo:.*Rim/ })).toBeEnabled();
+  expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+  expect(await mock.calls("project_edit")).toHaveLength(edits);
+});
+
+test("the panel dismisses a filled step and a double click on a fresh step adds only one hit", async ({ app, mock }) => {
+  await app.setViewportSize({ width: 900, height: 620 });
+  const sounds = app.getByRole("button", { name: "Sounds", exact: true });
+  const panel = app.getByRole("complementary", { name: "Sound browser" });
+  const add = async (name: string) => {
+    await app.getByRole("option", { name }).click();
+    await app.getByRole("button", { name: "Add to rack" }).click();
+    await expect.poll(async () => (await mock.view()).channels.at(-1)?.name).toBe(name);
+    return (await mock.view()).channels.at(-1)!.id;
+  };
+  await sounds.click();
+  await openLibrary(app);
+  const bell = await add("Bell");
+  // A step can arrive while the panel stays open, for example from recording.
+  await mock.eval("m => m.addNote({ channel:" + bell + ", tick:960, key:60, length:240, velocity:0.8 })");
+  await expect.poll(async () => (await mock.view()).pattern.cells[bell][4]).not.toBeNull();
+  const point = async (row: number, step: number) => {
+    const box = (await grid(app).boundingBox())!;
+    const p = (await gridCells(app))(row, step);
+    return { x: box.x + p.x, y: box.y + p.y };
+  };
+  const full = await point(1, 4);
+  await app.mouse.click(full.x, full.y);
+  await expect(panel).toBeHidden();
+  expect(await mock.calls("project_edit")).toHaveLength(0);
+  expect((await mock.view()).pattern.cells[bell][4]).not.toBeNull();
+
+  await sounds.click();
+  const rim = await add("Rim");
+  const empty = await point(2, 8);
+  await app.mouse.dblclick(empty.x, empty.y);
+  await expect(panel).toBeHidden();
+  await expect(app.getByRole("button", { name: /^Undo:.*Rim.*step 9/ })).toBeEnabled();
+  expect(await mock.calls("project_edit")).toHaveLength(1);
+  expect((await mock.view()).pattern.cells[rim][8]).not.toBeNull();
+  await app.keyboard.press("ControlOrMeta+z");
+  await expect.poll(async () => (await mock.view()).pattern.cells[rim][8]).toBeNull();
+  expect((await mock.view()).channels.at(-1)?.id).toBe(rim);
+});
+
+test("a placement refusal is visible while the waiting step keeps keyboard focus", async ({ app }) => {
+  await openLibrary(app);
+  await app.evaluate(() => {
+    const shell = (window as unknown as Host).__TAURI_INTERNALS__;
+    const invoke = shell.invoke;
+    shell.invoke = async (cmd, args) => {
+      if (cmd === "library_prepare_placement") throw { kind: "refused", message: "Couldn’t add Bell. Try again." };
+      return invoke(cmd, args);
+    };
+  });
+  await app.getByRole("option", { name: /Bell/ }).click();
+  const step = app.getByRole("button", { name: "Add Bell at step 5", exact: true });
+  await step.press("Enter");
+  await expect(step).toBeFocused();
+  await expect(app.locator(".sound-message")).toBeVisible();
+});
+
+test("time behind a focused waiting step does not expire a placement notice", async ({ app }) => {
+  await app.clock.install();
+  await openLibrary(app);
+  await startBell(app);
+  const notice = app.locator(".sound-message");
+  await expect(notice).toBeVisible();
+  await app.getByRole("option", { name: /Rim/ }).click();
+  await app.getByRole("button", { name: "Add Rim at step 5", exact: true }).focus();
+  await expect(notice).toBeHidden();
+  await app.clock.runFor(5500);
+  await app.getByRole("textbox", { name: "Search sounds" }).focus();
+  await expect(notice).toBeVisible();
+  await app.clock.runFor(5500);
+  await expect(notice).toHaveCount(0);
+});
+
+test("Clear filters restores the sounds and keyboard without placing the waiting sound", async ({ app, mock }) => {
+  await openLibrary(app);
+  const search = app.getByRole("textbox", { name: "Search sounds" });
+  await app.getByRole("option", { name: /Bell/ }).click();
+  await app.getByRole("button", { name: "Voices" }).click();
+  await search.fill("unknown");
+  const clear = app.getByRole("button", { name: "Clear filters" });
+  await clear.press("Enter");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("");
+  await expect(app.getByRole("option", { name: /Rim/ })).toBeVisible();
+  await expect(app.getByRole("option", { name: /Bell/ })).toBeVisible();
+  expect((await mock.view()).channels).toHaveLength(1);
 });

@@ -738,3 +738,74 @@ test("queued swaps follow only consecutive receipts on their own sampler until r
   model.retirePlacements();
   expect(model.resolveSwap(destination)).toEqual(destination);
 });
+
+test("recovering a later drop preserves the earlier receipt for an outstanding Undo", async () => {
+  const { model, submit, reply, placed } = await undoFixture();
+  const first = model.pendingUndo.snapshot()!.id;
+  let resume!: (head: string) => void;
+  model.host.undoHead = () => new Promise(resolve => { resume = resolve; });
+  const held = model.undoPending(first);
+  model.acceptedPlacement("9:1:47");
+  reply();
+  await placed;
+
+  model.host.undoHead = async () => "9:1:47";
+  submit.mockResolvedValueOnce({ escapeAfterSend: false });
+  model.move(1);
+  const next = model.place();
+  const second = model.pendingUndo.snapshot()!.id;
+  await next;
+  resume("9:1:48");
+  expect(await held).toBe("9:1:47");
+  expect(await model.undoPending(second)).toBeNull();
+  model.retirePlacements();
+  expect(await model.undoPending(first)).toBeNull();
+});
+
+test("a second confirmed placement replaces the first receipt during a held Undo press", async () => {
+  const { model, submit, reply, placed } = await undoFixture();
+  const first = model.pendingUndo.snapshot()!.id;
+  model.acceptedPlacement("9:1:47");
+  reply();
+  await placed;
+  expect(await model.undoPending(first)).toBe("9:1:47");
+
+  let finish!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+  model.host.undoHead = async () => "9:1:47";
+  model.move(1);
+  const next = model.place();
+  const second = model.pendingUndo.snapshot()!.id;
+  let resume!: (head: string) => void;
+  model.host.undoHead = () => new Promise(resolve => { resume = resolve; });
+  const held = model.undoPending(second);
+  model.acceptedPlacement("9:1:48");
+  finish();
+  await next;
+  resume("9:1:48");
+  expect(await held).toBe("9:1:48");
+  expect(await model.undoPending(first)).toBeNull();
+});
+
+test("a replacement retires the panel's fresh channel and a reopened panel cannot inherit a pending add", async () => {
+  const { model, submit } = await fixture();
+  const first = model.openPanel();
+  model.move(0);
+  const add = model.place();
+  model.acceptedPlacement("9:1:1", 7);
+  await add;
+  expect(first.added).toBe(7);
+  model.retirePlacements();
+  expect(first.added).toBeUndefined();
+
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  model.move(1);
+  const pending = model.place();
+  model.closePanel();
+  const reopened = model.openPanel();
+  model.acceptedPlacement("9:1:2", 8);
+  release();
+  await pending;
+  expect(reopened.added).toBeUndefined();
+});

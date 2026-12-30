@@ -1,3 +1,4 @@
+import { folderAction, missingFolder, problem, starterRoot } from "./folderHelp";
 import { finishAdjustments } from "../project/pending";
 import { isSoundUndo, pendingSound, soundIsNext, type PendingSound } from "./placementUndo";
 import { soundSlot, type NoticeSound, type SoundResult } from "./notices";
@@ -16,6 +17,7 @@ export interface Folder {
   status: "ready" | "queued" | "scanning" | "missing" | "stalled" | "cancelled" | "unreadable" | "failed";
   scanned?: number;
   warning?: string;
+  limits?: readonly string[];
 }
 
 export interface SoundRef {
@@ -42,7 +44,7 @@ export interface Query { root: number; revision: number; text: string; category:
 // rate. Every file operation takes an ID and revision, never a display path.
 export interface BrowserHost {
   setOpen?: (open: boolean) => void;
-  watch: (update: (folders: readonly Folder[], notice?: string) => void) => () => void;
+  watch: (update: (folders: readonly Folder[], notice?: string, help?: "choose" | SoundRef) => void) => () => void;
   choose: () => Promise<void>;
   refresh: (id: number) => Promise<void>;
   cancel: (id: number) => Promise<void>;
@@ -66,7 +68,10 @@ export interface BrowserHost {
   place: (sound: SoundRef, target: Omit<Placement, "sound">) => Promise<void | RecoveredPlacement>;
 }
 
+type OpenPanel = { added?: number };
+
 type PendingPlacement = {
+  panel?: OpenPanel;
   request: Placement;
   source: NoticeSound;
   undo?: PendingSound;
@@ -132,19 +137,6 @@ export function busy(folder: Folder) {
   return ["scanning", "queued", "stalled"].includes(folder.status);
 }
 
-export function problem(folder: Folder) {
-  switch (folder.status) {
-    case "missing": return "Drive missing. Reconnect it and refresh.";
-    case "unreadable": return "Can’t read this folder. Check access and refresh.";
-    case "failed": return "Scan failed. Try refreshing this folder.";
-    case "cancelled": return "Scan cancelled. Refresh to try again.";
-    case "stalled": return "Drive not answering.";
-    case "queued": return "Waiting to scan…";
-    case "scanning": return "Scanning · " + (folder.scanned ?? 0).toLocaleString("en-US") + " sounds";
-    default: return folder.warning;
-  }
-}
-
 // Plain state shared by pointer and keyboard input. Unfiltered pages can
 // jump directly to an offset. Filtered pages follow the native scan cursors.
 export class BrowserModel {
@@ -160,6 +152,12 @@ export class BrowserModel {
   get playing() { return !!this.voice; }
   get card() { return this.selected ?? this.voice; }
   private placements: PendingPlacement[] = [];
+  private panel?: OpenPanel;
+  openPanel(): OpenPanel {
+    this.panel = {};
+    return this.panel;
+  }
+  closePanel() { this.panel = undefined; }
   private swaps: { channel: number; from: string; to: string }[] = [];
 
   // Only receipts from this queue can advance a captured plate. A relink or
@@ -182,7 +180,8 @@ export class BrowserModel {
   get placingSound() { return this.placements[0]?.source; }
   private finishProgress?: () => void;
   notice = "";
-  private message = "";
+  private noticeHelp?: "choose" | SoundRef;
+  private message?: { text: string; missing?: SoundRef };
   private failedPage?: number;
   private repeatTimer?: ReturnType<typeof setTimeout>;
   private checking?: Sound;
@@ -190,7 +189,44 @@ export class BrowserModel {
   readonly details: Details;
 
   get error() {
-    return this.message || (this.failedPage !== undefined ? "Can’t load these sounds. Refresh the folder." : "");
+    const target = this.message?.missing;
+    if (target && !this.folders.some(f => f.id === target.root && f.revision === target.revision)) return "";
+    return this.message?.text || (this.failedPage !== undefined ? "Can’t load these sounds. Refresh the folder." : "");
+  }
+
+  private get help() {
+    return this.error ? this.message?.missing : this.noticeHelp;
+  }
+
+  get helpFolder() {
+    const target = this.help;
+    if (!target || target === "choose") return;
+    return this.folders.find(f => f.id === target.root && f.revision === target.revision);
+  }
+
+  get alert() {
+    if (this.help === "choose") return { text: this.notice, action: "choose" as const };
+    if (this.help) {
+      const folder = this.helpFolder;
+      if (!folder || busy(folder) || (folder.id === this.folder?.id && folder.status === "missing")) return;
+      return { text: missingFolder, action: "refresh" as const, folder };
+    }
+    return { text: this.error || this.notice };
+  }
+
+  get showEmpty() {
+    const folder = this.folder;
+    return folder?.status === "ready" && !this.count && !this.loading && !this.error && !this.alert?.action &&
+      (!problem(folder) || (this.filtered && folder.sounds > 0));
+  }
+
+  get showFolderControl() {
+    const folder = this.folder;
+    if (!folder || folder.id === starterRoot) return false;
+    const help = folderAction(folder);
+    const alert = this.alert;
+    return help !== "refresh" && help !== "cancel" &&
+      !(alert?.action === "refresh" && alert.folder?.id === folder.id);
   }
 
   get selectedFolder() { return this.folders.find(f => f.id === this.selected?.root); }
@@ -251,10 +287,12 @@ export class BrowserModel {
 
   connect() {
     this.connected = true;
-    const unwatch = this.host.watch((folders, notice) => {
+    const unwatch = this.host.watch((folders, notice, help) => {
       const current = this.folder;
+      const firstPersonal = current?.id === starterRoot && this.folders.length === 1 && folders.length > 1;
       this.folders = folders;
       this.notice = notice ?? "";
+      this.noticeHelp = help;
       const voice = this.voice;
       if (voice && !folders.some(f => f.id === voice.root)) this.stop();
       const source = this.selectedFolder;
@@ -263,7 +301,12 @@ export class BrowserModel {
         if (source.status === "missing") this.checking = undefined;
         else this.refreshSelection(this.selected, source.revision);
       }
-      this.folder = folders.find(f => f.id === current?.id) ?? folders[0];
+      if (firstPersonal) {
+        this.stop();
+        this.text = "";
+        this.category = "All";
+      }
+      this.folder = firstPersonal ? folders[0] : folders.find(f => f.id === current?.id) ?? folders[0];
       if (current?.id !== this.folder?.id || current?.revision !== this.folder?.revision ||
           current?.status !== this.folder?.status && this.folder?.status === "missing") {
         this.resetResults();
@@ -286,6 +329,7 @@ export class BrowserModel {
     const retired = this.placements;
     this.placements = [];
     this.swaps = [];
+    if (this.panel) this.panel.added = undefined;
     this.pendingUndo.show(null);
     this.receipt = undefined;
     this.host.cancelPlacement?.(true);
@@ -313,7 +357,7 @@ export class BrowserModel {
     }, () => {
       if (!current()) return;
       this.checking = undefined;
-      this.message = "Couldn’t check this sound. Refresh the folder.";
+      this.message = { text: "Couldn’t check this sound. Refresh the folder." };
       this.changed();
     });
   }
@@ -355,7 +399,7 @@ export class BrowserModel {
     this.first = this.end = 0;
     this.cursors = new Map([[0, 0]]);
     this.count = this.filtered ? 0 : this.folder?.sounds ?? 0;
-    this.message = "";
+    this.message = undefined;
     if (this.folder?.sounds) this.fetch(0);
     this.changed();
   }
@@ -456,7 +500,7 @@ export class BrowserModel {
     const stop = toggle && this.playing && this.isSelected(sound);
     this.stop();
     if (stop) return;
-    this.message = "";
+    this.message = undefined;
     this.pick++;
     this.online = undefined;
     this.checking = undefined;
@@ -483,8 +527,7 @@ export class BrowserModel {
     if (!voice || !this.isSelected(voice)) return this.changed();
     if (message === "gone") return this.clearSelection();
     if (message === "online") this.online = this.selected;
-    this.message = message === "online" ? cloudNotice :
-      message ? unreadableNotice : "";
+    this.message = message ? { text: message === "online" ? cloudNotice : unreadableNotice } : undefined;
     this.changed();
   }
 
@@ -509,14 +552,14 @@ export class BrowserModel {
     this.checking = undefined;
     this.online = undefined;
     this.selected = undefined;
-    this.message = "";
+    this.message = undefined;
     this.changed();
   }
 
-  private refuse(reason: unknown, sound?: NoticeSound) {
-    const { message } = placementProblem(reason, sound?.name || undefined, sound?.swap);
+  private refuse(reason: unknown, sound?: NoticeSound, target?: SoundRef) {
+    const { message, code } = placementProblem(reason, sound?.name || undefined, sound?.swap);
     if (!message) return;
-    this.message = message;
+    this.message = { text: message, missing: code === "missing" ? target : undefined };
     this.host.report({ kind: "refused", text: message, sound });
     this.changed();
   }
@@ -533,7 +576,7 @@ export class BrowserModel {
     const source = { root: sound.root, id: sound.id, name, swap };
     const detail = picked ? this.selectedDetail : this.details.get(sound);
     if (typeof detail === "string") return this.refuse(detail, source);
-    if (picked && this.unavailable) return this.refuse(this.selectedFolder?.status === "missing" ? "missing" : "stale", source);
+    if (picked && this.unavailable) return this.refuse(this.selectedFolder?.status === "missing" ? "missing" : "stale", source, sound);
     const current = this.host.current();
     const origin = request?.project ?? current;
     if (!current || !origin || current.generation !== origin.generation || current.replacements !== origin.replacements) {
@@ -547,13 +590,14 @@ export class BrowserModel {
     };
     this.cancelMove();
     if (this.message) {
-      this.message = "";
+      this.message = undefined;
       this.changed();
     }
     // Capture at the gesture, even if another sound still owns preparation.
     let done!: () => void;
     const finished = new Promise<void>(resolve => { done = resolve; });
     const entry: PendingPlacement = { request: item, source, started: performance.now(), pick: picked ? this.pick : undefined, done, finished };
+    if (item.destination.kind === "append") entry.panel = this.panel;
     this.placements.push(entry);
     if (this.host.undoHead) {
       finishAdjustments();
@@ -594,9 +638,13 @@ export class BrowserModel {
     if (item) this.updateUndo(item, { sent: true });
   }
 
-  acceptedPlacement(token?: string) {
+  acceptedPlacement(token?: string, added?: number) {
+    const panel = this.placements[0]?.panel;
+    if (panel && added !== undefined) panel.added = added;
     const id = this.placements[0]?.undo?.id;
-    this.receipt = id && token ? { id, token } : undefined;
+    // A read-back proves the new sound landed but cannot replace an earlier
+    // press's exact receipt. The native head still checks that token.
+    if (id && token) this.receipt = { id, token };
     // Even an intervening step is now below this placement in native history (#1520).
     for (const item of this.placements.slice(1)) this.updateUndo(item, { token });
   }
@@ -675,7 +723,7 @@ export class BrowserModel {
         if (result) {
           this.acceptedPlacement();
           this.host.report({ kind: "added", sound: source,
-            text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend) });
+            text: completionNotice("Added " + (source.name || "sound"), result.escapeAfterSend, destination.kind === "append") });
         }
         if (pick === this.pick && this.selected) this.clearSelection();
       } catch (reason) {
@@ -683,7 +731,7 @@ export class BrowserModel {
         const { code } = placementProblem(reason);
         if (code === "gone" && pick === this.pick && this.isSelected(sound)) this.clearSelection();
         if (code === "online" && pick === this.pick && this.isSelected(sound)) this.online = this.selected;
-        this.refuse(reason, source);
+        this.refuse(reason, source, sound);
       } finally {
         if (queue === this.placements) this.finishProgress?.();
         queue.shift();
@@ -693,14 +741,21 @@ export class BrowserModel {
     }
   }
 
-  async manage(action: "choose" | "refresh" | "cancel" | "remove") {
-    const current = this.folder;
+  async manage(action: "choose" | "refresh" | "cancel" | "remove", target = this.folder) {
+    const current = this.folders.find(folder => folder.id === target?.id);
+    if (action !== "choose") {
+      if (!current || !target || current.revision !== target.revision || current.status !== target.status) return;
+      if (this.message?.missing?.root === current.id) {
+        this.message = undefined;
+        this.changed();
+      }
+    }
     try {
       if (action === "choose") await this.host.choose();
-      else if (current) await this.host[action](current.id);
+      else if (current && current.id !== starterRoot) await this.host[action](current.id);
     } catch {
       if (this.connected && this.folder?.id === current?.id) {
-        this.message = folderNotice;
+        this.message = { text: folderNotice };
         this.changed();
       }
     }

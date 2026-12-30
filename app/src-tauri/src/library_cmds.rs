@@ -1,5 +1,6 @@
 //! Native grants and files stay on the Rust side. No command accepts a path.
 
+use crate::audio_log::{AudioLog, Level};
 use crate::library::{Error, Folder, Library, Status};
 use crate::library_media::{LibraryDetail, Media, Source};
 use grooviq_sound_index::{Category, Limit, SoundId};
@@ -10,6 +11,7 @@ use tauri::{AppHandle, State};
 
 pub struct LibraryState {
     private: Option<PathBuf>,
+    resources: Option<(PathBuf, Arc<Mutex<AudioLog>>)>,
     media: Media,
     manager: OnceLock<Library>,
     picker: Mutex<()>,
@@ -17,9 +19,14 @@ pub struct LibraryState {
 }
 
 impl LibraryState {
-    pub fn new(private: Option<PathBuf>, media: Media) -> Arc<Self> {
+    pub fn new(
+        private: Option<PathBuf>,
+        media: Media,
+        resources: Option<(PathBuf, Arc<Mutex<AudioLog>>)>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             private,
+            resources,
             media,
             manager: OnceLock::new(),
             picker: Mutex::new(()),
@@ -34,8 +41,18 @@ impl LibraryState {
     // Only on a blocking worker. The first call can read settings and acquire
     // the cache writer lock. Concurrent requests share the same initialization.
     fn library(&self) -> &Library {
-        self.manager
-            .get_or_init(|| Library::start_private(self.private.as_deref()))
+        self.manager.get_or_init(|| {
+            let library = Library::start_private(self.private.as_deref());
+            if let Some((dir, log)) = &self.resources
+                && library.install_starter(dir).is_err()
+            {
+                crate::lock(log).push(
+                    Level::Warn,
+                    "Starter sounds unavailable. Check the installed pack.",
+                );
+            }
+            library
+        })
     }
 }
 
@@ -155,6 +172,9 @@ pub async fn library_remove(
     placements: State<'_, crate::library_place_cmds::PlacementState>,
     root: u32,
 ) -> Result<(), Error> {
+    if root == 0 {
+        return Err(Error::UnknownFolder);
+    }
     let result = worker(state, move |library| library.remove(root)).await;
     placements.forget_folder(root);
     result
@@ -336,10 +356,35 @@ mod tests {
     use crate::library_media::tests::FakeOutput;
 
     #[test]
+    fn absent_pack_is_silent_and_a_broken_manifest_is_logged_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let log = Arc::new(Mutex::new(AudioLog::default()));
+        for invalid in [false, true] {
+            if invalid {
+                let pack = dir.join("starter-sounds");
+                std::fs::create_dir(&pack).unwrap();
+                std::fs::write(pack.join("manifest.txt"), "bad").unwrap();
+            }
+            let store = LibraryState::new(
+                Some(dir.join("private")),
+                Media::new(Default::default(), Arc::new(FakeOutput::default())),
+                Some((dir.clone(), log.clone())),
+            );
+            for _ in 0..2 {
+                let (folders, restoring, notice) = store.library().overview();
+                assert!(folders.is_empty() && !restoring && notice.is_none());
+            }
+            assert_eq!(crate::lock(&log).entries().len(), usize::from(invalid));
+        }
+    }
+
+    #[test]
     fn only_a_current_filter_can_start_searching_and_its_pages_coexist() {
         let store = LibraryState::new(
             None,
             Media::new(Default::default(), Arc::new(FakeOutput::default())),
+            None,
         );
         let query = |text: &str| Search {
             root: 1,

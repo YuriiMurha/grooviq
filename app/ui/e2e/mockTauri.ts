@@ -1803,6 +1803,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (token !== undefined && head?.token !== token) throw "The next history action changed. Refresh and try again.";
       const [arrangementSource, arrangementDestination] = undo ? [arrangementUndo, arrangementRedo] : [arrangementRedo, arrangementUndo];
       const targets = () => ({
+        ...(head && { appliedToken: head.token }),
         ...(head?.pattern != null && patternBank.has(head.pattern) && { pattern: head.pattern }),
         ...(head?.channel != null && s.project.channels.some(c => c.id === head.channel) && { channel: head.channel }),
       });
@@ -1881,7 +1882,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (clip.patchIndex !== undefined) {
           const prior = previous.clips.length < candidate.arrangement!.clips.length ? null : previous.clips[clip.patchIndex].id;
           return { status: "applied", generation: s.generation, revision: arrangementRevision, effect,
-            ...clipPatch(clip.patchIndex, previous.clips.length, prior) };
+            ...targets(), ...clipPatch(clip.patchIndex, previous.clips.length, prior) };
         }
       } else if (choice?.kind === "trim") {
         const trim = choice.item;
@@ -3498,6 +3499,14 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   };
   w.__grooviqMock = {
     heardFader: (track: number, field: string) => faderHolds.get(track + ":" + field) ?? faderValue(track, field),
+    // The channel addition already owns its first hit in project history.
+    initialHit(channel: number, pattern: number, step: number) {
+      const current = s.project.pattern;
+      if (current.id !== pattern || s.project.channels.at(-1)?.id !== channel) throw "Placement target changed";
+      current.notes.push(noteBase(current, channel, stepTick(channel, step), DEFAULT_VELOCITY));
+      notesChanged();
+      return view();
+    },
     heardMix: (id: number) => {
       const row = s.project.channels[channelIndex(id)];
       const { volume, pan, mute, solo } = row;
