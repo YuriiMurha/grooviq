@@ -189,7 +189,7 @@ export function Mixer(props: MixerProps & { delayMenu?: ReactNode; insertEditor?
       <div className="mx-console">
         <div className="mx-scroll" ref={scroller} onScroll={measure} role="group" aria-label={`Mixer tracks (${tracks.length})`}>
           {tracks.length === 0 ? (
-            <p className="mx-empty">No tracks yet. The master is always here.</p>
+            <p className="mx-empty">There’s only the Master so far. Add a track, then choose which sounds go through it.</p>
           ) : (
             <div className="mx-row" style={{ width: tracks.length * PITCH }}>
               {drawn.map((i) => {
