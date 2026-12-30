@@ -293,7 +293,7 @@ export function useProjectFlows({ view, adopt, enqueue, toast, stopIfPlaying, un
           message={`Save the changes to "${pending.name}" ${WHY_TEXT[pending.why]}?`}
           actions={[
             { label: "Save", hint: "Saves the project, then carries on.", primary: true, onSelect: () => answer(pending, "save") },
-            { label: "Don't save", hint: "Carries on and loses the unsaved changes.", onSelect: () => answer(pending, "discard") },
+            { label: "Don't save", danger: true, hint: "Carries on and loses the unsaved changes.", onSelect: () => answer(pending, "discard") },
             { label: "Cancel", hint: "Goes back to the project.", onSelect: () => answer(pending, "cancel") },
           ]}
           onDismiss={() => answer(pending, "cancel")}

@@ -110,7 +110,7 @@ export const catalog = [
     semantics: "The menu records local choices here and inside a native dialog. The app fixture covers shortcuts and project actions.",
     states: ["normal", "keyboard-focus", "hover", "compact", "disabled", "open"], notApplicable: { error: leafExclusions.error },
     specimenIds: ["project.menu"], referenceScope: "isolated-local-state" },
-  { id: "project.dialog", title: "Project dialogs", sources: ["src/project/Modal.tsx", "src/project/ConfirmDialog.tsx", "src/project/ExportDialog.tsx"],
+  { id: "project.dialog", title: "Project dialogs", sources: ["src/kit/Dialog.tsx", "src/project/ConfirmDialog.tsx", "src/project/ExportDialog.tsx"],
     semantics: "Modal focus containment, confirm/cancel, export options and progress; device windows are a different family.",
     states: ["normal", "keyboard-focus", "hover", "compact", "disabled", "error", "busy", "open"], notApplicable: {},
     specimenIds: [], referenceScope: "app-fixture" },
