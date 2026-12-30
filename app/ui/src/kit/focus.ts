@@ -32,3 +32,8 @@ export function moveTab(root: HTMLElement, event: Pick<KeyboardEvent, "key" | "s
   event.preventDefault();
   (next ?? items[0])?.focus();
 }
+
+/** A modal dialog is open: shortcuts, the typing keyboard and dropped files stand aside. */
+export function modalIsOpen(): boolean {
+  return typeof document !== "undefined" && document.querySelector("[aria-modal='true']") !== null;
+}

@@ -50,7 +50,7 @@ export const catalog = [
     semantics: "32px output button, warning and latency content; passive 24px metadata is a different family.",
     states: ["normal", "keyboard-focus", "hover", "compact", "warning", "empty"], notApplicable: leafExclusions,
     specimenIds: ["output.status"], referenceScope: "isolated-local-state" },
-  { id: "output.dialog", title: "Output dialog and guard", sources: ["src/output/OutputPopover.tsx", "src/midi/MidiSettings.tsx", "src/output/focus.ts"],
+  { id: "output.dialog", title: "Output dialog and guard", sources: ["src/output/OutputPopover.tsx", "src/midi/MidiSettings.tsx", "src/kit/Popover.tsx"],
     semantics: "Dialog, output radio choices and guard checkbox; opening also mounts the MIDI owner.",
     states: ["normal", "keyboard-focus", "hover", "compact", "open", "warning", "error"], notApplicable: {},
     specimenIds: [], referenceScope: "app-fixture" },

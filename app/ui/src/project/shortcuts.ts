@@ -91,7 +91,4 @@ export function shortcutLabel(action: ModAction, platform: string): string {
   return key.startsWith("Shift+") ? `⇧⌘${key.slice(6)}` : `⌘${key}`;
 }
 
-/** A modal dialog is open: shortcuts, the typing keyboard and dropped files stand aside. */
-export function modalIsOpen(): boolean {
-  return typeof document !== "undefined" && document.querySelector("[aria-modal='true']") !== null;
-}
+export { modalIsOpen } from "../kit/focus";

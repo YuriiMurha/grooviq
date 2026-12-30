@@ -164,3 +164,36 @@ test("the Export hint leaves both answers visible in a 450 × 280 window", async
     await expect(control).toBeInViewport({ ratio: 1 });
   }
 });
+
+test("Shift+Tab from the first Settings control returns to the button that opened it", async ({ app }) => {
+  const projectButton = app.getByRole("button", { name: beat.name });
+  const output = app.getByRole("button", { name: /^Settings/ });
+  const panel = app.getByRole("dialog", { name: "Settings" });
+  for (const opener of [output, projectButton]) {
+    if (opener === projectButton) {
+      await projectButton.press("ArrowUp");
+      await app.getByRole("menuitem", { name: "Settings" }).press("Enter");
+    } else await output.click();
+    await expect(panel.getByRole("radio", { name: /System default/ })).toBeFocused();
+    await tab(app, button(panel, "Close Settings"), true);
+    await tab(app, opener, true);
+    await expect(panel).toBeHidden();
+  }
+});
+
+test("Settings stays open below the Save changes prompt", async ({ app, mock }) => {
+  await app.getByRole("button", { name: "Mute Kick" }).click();
+  await expect.poll(async () => (await mock.view()).dirty).toBe(true);
+  const output = app.getByRole("button", { name: /^Settings/ });
+  const panel = app.getByRole("dialog", { name: "Settings" });
+  const system = panel.getByRole("radio", { name: /System default/ });
+  await output.click();
+  await expect(system).toBeFocused();
+  await mock.eval("m => m.requestClose()");
+  const prompt = app.getByRole("dialog", { name: "Save changes?" });
+  await expect(prompt).toBeVisible();
+  await prompt.getByRole("button", { name: "Cancel" }).click();
+  await expect(prompt).toBeHidden();
+  await expect(panel).toBeVisible();
+  await expect(system).toBeFocused();
+});

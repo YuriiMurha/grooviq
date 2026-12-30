@@ -88,6 +88,7 @@ export function App() {
   const [guard, setGuard] = useState(true);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [open, setOpen] = useState(false);
+  const outputAnchor = useRef<HTMLDivElement>(null);
   const [panelControls, setPanelControls] = useState<HTMLDivElement | null>(null);
   const [appearance, setAppearance] = useState<ThemeApplication>(() => ({
     theme: resolveThemeId(document.documentElement.dataset.theme),
@@ -146,7 +147,11 @@ export function App() {
   const [testSignal] = useState(() => toneSwitch(testTone, setTone));
   const toneFailed = useCallback((error: unknown, on: boolean) => {
     toast(String(error), true);
-    if (!on) setOpen(true);
+    if (!on) {
+      // After a reload there is no opener for the popover to return to.
+      if (document.activeElement === document.body) outputAnchor.current?.querySelector("button")?.focus({ preventScroll: true });
+      setOpen(true);
+    }
   }, [toast]);
   const session = useSession(useCallback((message: string) => toast(message, true), [toast]));
   const { view } = session;
@@ -597,10 +602,11 @@ export function App() {
               onMetronome={toggleMetronome} onKeyboard={toggleKeyboard} onError={rackError} />
           </>}
           <div className="toolbar-audio">
-            <div className="chip-anchor">
+            <div className="chip-anchor" ref={outputAnchor}>
               <OutputChip output={current} latencyMs={latencyMs} open={open} onToggle={toggleOpen} />
               {open && (
                 <OutputPopover
+                  anchor={outputAnchor}
                   outputs={outputs}
                   tone={tone}
                   onTone={() => void testSignal.toggle(toneFailed)}
