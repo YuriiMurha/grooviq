@@ -1,5 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 import { choosePickerOption, pickerButton } from "./listPickerHelpers";
+import { resizeWorkspace } from "./workspaceHelpers";
 import { gridCells, colourDistance, expect, grid, pixelsAt, project, soundsFor, test, workspaceReady } from "./fixture";
 import { boxSelect, canvas, finishTool, keyTools, lane, local, nextFrame, openRoll, stats, twoChannels } from "./rollHelpers";
 import { parseColor } from "../src/rack/palette";
@@ -352,7 +353,7 @@ for (const { id } of themes) {
       }
       await app.screenshot({ path: info.outputPath("rack.png"), scale: "css", animations: "disabled" });
       for (const viewport of [rackViewport, compactViewport]) {
-        await app.setViewportSize(viewport);
+        await resizeWorkspace(app, viewport);
         await nextFrame(app);
         const resized = await gridCells(app);
         const gutter = { x: resized(2, 0).right + 2, y: resized(2, 0).y };
@@ -379,7 +380,7 @@ for (const { id } of themes) {
         expect.soft(contrastRatio(emptyA, emptyB),
           `${viewport.width}px alternating empty beat shades`).toBeGreaterThanOrEqual(1.08);
       }
-      await app.setViewportSize(rackViewport);
+      await resizeWorkspace(app, rackViewport);
       await nextFrame(app);
 
       // Put the focus on Kick's step 5 and the playhead on the same step. Kick and Snare are lit

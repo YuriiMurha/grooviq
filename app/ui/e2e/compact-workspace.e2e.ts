@@ -1,4 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
+import { resizeWorkspace } from "./workspaceHelpers";
 import { expect, project, soundsFor, test, workspaceReady } from "./fixture";
 import { pickerButton } from "./listPickerHelpers";
 import { patternChip } from "./patternHelpers";
@@ -191,7 +192,7 @@ test.describe("compact workspace metadata", () => {
   test.use({ seed: { project: twoChannels([]) } });
   for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080], [900, 560]]) {
     test(`${width}x${height} rack title, note tools and output fit together`, async ({ app }) => {
-      await app.setViewportSize({ width, height });
+      await resizeWorkspace(app, { width, height });
       expect(await app.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([width, height]);
       await bothPanes(app);
       await geometry(app);
@@ -301,11 +302,11 @@ const noteHeight = (page: Page) => page.getByLabel("Piano roll notes", { exact: 
   .evaluate((element) => element.getBoundingClientRect().height);
 
 async function fitFromLarge(page: Page) {
-  await page.setViewportSize({ width: 1920, height: 1080 });
+  await resizeWorkspace(page, { width: 1920, height: 1080 });
   await bothPanes(page);
   await minimumNoteArea(page);
   const height = await noteHeight(page);
-  await page.setViewportSize({ width: 900, height: 560 });
+  await resizeWorkspace(page, { width: 900, height: 560 });
   await expect(page.getByRole("region", { name: "Playlist", exact: true })).toBeInViewport();
   await minimumNoteArea(page);
   return height;
@@ -366,7 +367,7 @@ test.describe("actual note-area minimum with both panes", () => {
   });
 
   test("fresh 900x560 keeps actual note body and canvas at least 112px", async ({ app }) => {
-    await app.setViewportSize({ width: 900, height: 560 });
+    await resizeWorkspace(app, { width: 900, height: 560 });
     expect(await app.evaluate(() => [innerWidth, innerHeight])).toEqual([900, 560]);
     await bothPanes(app);
     await minimumNoteArea(app);
@@ -374,7 +375,7 @@ test.describe("actual note-area minimum with both panes", () => {
 
   for (const [width, height] of [[1280, 800], [1440, 900], [1920, 1080]]) {
     test(`${width}x${height} to 900x560 retains actual 112px note body and canvas`, async ({ app }, info) => {
-      await app.setViewportSize({ width, height });
+      await resizeWorkspace(app, { width, height });
       await bothPanes(app);
       await minimumNoteArea(app);
       await info.attach("initial-large-panel-chrome", {
@@ -383,7 +384,7 @@ test.describe("actual note-area minimum with both panes", () => {
       const initialImage = info.outputPath(`initial-note-area-${width}x${height}.png`);
       await app.screenshot({ path: initialImage, animations: "disabled", scale: "css" });
       await info.attach("initial-large-note-area", { path: initialImage, contentType: "image/png" });
-      await app.setViewportSize({ width: 900, height: 560 });
+      await resizeWorkspace(app, { width: 900, height: 560 });
       expect(await app.evaluate(() => [innerWidth, innerHeight])).toEqual([900, 560]);
       await expect(app.getByRole("region", { name: "Channel rack" })).toBeVisible();
       await expect(app.getByRole("region", { name: "Playlist", exact: true })).toBeInViewport();
@@ -394,7 +395,7 @@ test.describe("actual note-area minimum with both panes", () => {
   test("growing back after compact fitting restores notes and the Playlist", async ({ app }) => {
     const original = await fitFromLarge(app);
     expect(await noteHeight(app)).toBeLessThan(original);
-    await app.setViewportSize({ width: 1920, height: 1080 });
+    await resizeWorkspace(app, { width: 1920, height: 1080 });
     await minimumNoteArea(app);
     await expect.poll(() => noteHeight(app)).toBe(original);
     await expect(app.getByRole("region", { name: "Playlist", exact: true })).toBeInViewport();
@@ -408,7 +409,7 @@ test.describe("actual note-area minimum with both panes", () => {
     expect(await noteHeight(app)).toBe(compactHeight);
     expect(await rackPaneHeight(app)).toBe(rackHeight);
     await minimumNoteArea(app);
-    await app.setViewportSize({ width: 1920, height: 1080 });
+    await resizeWorkspace(app, { width: 1920, height: 1080 });
     await expect.poll(() => noteHeight(app)).toBe(original);
   });
 
@@ -429,14 +430,14 @@ test.describe("actual note-area minimum with both panes", () => {
   });
 
   test("a held channel preview survives resizing and stops on release", async ({ app, mock }) => {
-    await app.setViewportSize({ width: 1280, height: 800 });
+    await resizeWorkspace(app, { width: 1280, height: 800 });
     await bothPanes(app);
     const name = app.getByRole("button", { name: /^Bass Init/ });
     await name.hover();
     await app.mouse.down();
     try {
       await expect.poll(async () => (await mock.calls("channel_note")).at(-1)?.args.on).toBe(true);
-      await app.setViewportSize({ width: 900, height: 560 });
+      await resizeWorkspace(app, { width: 900, height: 560 });
       await minimumNoteArea(app);
       const height = await rackPaneHeight(app);
       await app.mouse.move(400, 200, { steps: 4 });
@@ -454,7 +455,7 @@ test.describe("actual note-area minimum with both panes", () => {
     await app.getByRole("button", { name: /^Bass Init/ }).click();
     expect(await rackPaneHeight(app)).toBe(height);
     await minimumNoteArea(app);
-    await app.setViewportSize({ width: 1920, height: 1080 });
+    await resizeWorkspace(app, { width: 1920, height: 1080 });
     await expect.poll(() => noteHeight(app)).toBe(original);
   });
 
@@ -473,12 +474,12 @@ test.describe("actual note-area minimum with both panes", () => {
     await minimumNoteArea(app);
     expect(await noteHeight(app)).toBe(before);
     expect(await roll.locator(".roll-lane").evaluate((element) => element.getBoundingClientRect().height)).toBe(36);
-    await app.setViewportSize({ width: 1920, height: 1080 });
+    await resizeWorkspace(app, { width: 1920, height: 1080 });
     await expect.poll(() => noteHeight(app)).toBe(original);
   });
 
   test("short-height scrolling stays inside the workspace viewport", async ({ app }) => {
-    await app.setViewportSize({ width: 900, height: 360 });
+    await resizeWorkspace(app, { width: 900, height: 360 });
     await bothPanes(app);
     await minimumNoteArea(app);
     await app.setViewportSize({ width: 900, height: 320 });
@@ -496,7 +497,7 @@ test.describe("actual note-area minimum with both panes", () => {
   });
 
   test("single-pane toggles preserve note minimum and both-pane operation", async ({ app }) => {
-    await app.setViewportSize({ width: 900, height: 560 });
+    await resizeWorkspace(app, { width: 900, height: 560 });
     await bothPanes(app);
     await minimumNoteArea(app);
     await app.keyboard.press("F6");
@@ -514,7 +515,7 @@ test.describe("actual note-area minimum with both panes", () => {
   });
 
   test("the compact note canvas supports draw, select, move and exact Undo", async ({ app, mock }) => {
-    await app.setViewportSize({ width: 900, height: 560 });
+    await resizeWorkspace(app, { width: 900, height: 560 });
     await bothPanes(app);
     await minimumNoteArea(app);
     await settled(app);
