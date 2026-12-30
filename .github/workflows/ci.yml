@@ -36,6 +36,7 @@ jobs:
       pull-requests: read
       actions: read
     outputs:
+      superseded: ${{ steps.superseded.outcome }}
       browser_run: ${{ steps.select.outputs.browser_run }}
       rust: ${{ steps.select.outputs.rust }}
       mac: ${{ steps.select.outputs.mac }}
@@ -50,6 +51,13 @@ jobs:
         id: select
         with:
           script: |
+            const { browserPlan } = require('./scripts/ci-browser-source.cjs');
+            const plan = await browserPlan(context, github.rest, process.env.GITHUB_RUN_ATTEMPT);
+            if (plan.superseded) {
+              core.setOutput('superseded', plan.superseded);
+              for (const key of ['rust', 'mac', 'wasm', 'e2e']) core.setOutput(key, 'false');
+              return;
+            }
             const { selectJobs } = require('./scripts/ci-paths.cjs');
             const jobs = await selectJobs({
               eventName: context.eventName,
@@ -61,10 +69,15 @@ jobs:
               rest: github.rest,
               paginate: github.paginate,
             });
-            const { browserPlan } = require('./scripts/ci-browser-source.cjs');
-            Object.assign(jobs, await browserPlan(context, github.rest));
+            Object.assign(jobs, plan);
             core.info(JSON.stringify(jobs));
             for (const [job, run] of Object.entries(jobs)) core.setOutput(job, run);
+      - name: Skip superseded main push
+        id: superseded
+        if: steps.select.outputs.superseded
+        env:
+          NEWER: ${{ steps.select.outputs.superseded }}
+        run: echo "Main advanced to $NEWER"
 
   # Explicit job names keep the required check contexts stable when skipped.
   rust-macos:
@@ -231,7 +244,7 @@ jobs:
   rust-windows:
     name: rust (windows-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.rust != 'false') }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -245,7 +258,7 @@ jobs:
   # Not a required check: it only has to stay green, and the `rust` jobs gate merging.
   dsp-wasm32:
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.wasm != 'false' }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.wasm != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -258,6 +271,8 @@ jobs:
       - run: cargo build -p grooviq-dsp --target wasm32-unknown-unknown
 
   ui:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.superseded != 'success') }}
     # Keep the host make binary compatible with the container's Ubuntu release.
     runs-on: ubuntu-24.04
     container:

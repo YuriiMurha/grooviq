@@ -205,6 +205,8 @@ class AgentTests(unittest.TestCase):
             (jobs, lambda row: row['jobs'][0].update(id=0)),
             (jobs, lambda row: row['jobs'][0].update(run_id=780)),
             (jobs, lambda row: row['jobs'][0].update(run_attempt=2)),
+            # A superseded main run can be green with no render comparison.
+            (jobs, lambda row: row['jobs'][0].update(conclusion='skipped', runner_id=None, steps=[])),
             (jobs, lambda row: row['jobs'][0].update(steps=[])),
             (jobs, lambda row: row['jobs'][0].update(steps='unexpected evidence')),
             (jobs, lambda row: row['jobs'][0]['steps'].extend(row['jobs'][0]['steps'][:])),

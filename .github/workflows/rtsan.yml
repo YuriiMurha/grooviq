@@ -28,14 +28,28 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
-      run: ${{ steps.select.outputs.result }}
+      run: ${{ steps.tip.outputs.result && 'false' || steps.select.outputs.result }}
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/github-script@v8
+        id: tip
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          result-encoding: string
+          script: |
+            const { supersedingRun } = require('./scripts/ci-browser-source.cjs');
+            const tip = await supersedingRun(context, github.rest, process.env.GITHUB_RUN_ATTEMPT, "rtsan.yml");
+            if (tip) core.info(`Main advanced to ${tip}`);
+            return tip;
       - run: rustup toolchain install
+        if: &current ${{ !steps.tip.outputs.result }}
         timeout-minutes: 3
       - run: make optional-rust-policy-test
+        if: *current
       - uses: actions/github-script@v8
+        if: *current
         id: select
         with:
           script: |
@@ -54,7 +68,7 @@ jobs:
   loom:
     needs: optional-inputs
     # A failed selector must retain coverage; only an explicit false skips work.
-    if: ${{ always() && !cancelled() && needs.optional-inputs.outputs.run != 'false' }}
+    if: ${{ always() && !cancelled() && (needs.optional-inputs.result != 'success' || needs.optional-inputs.outputs.run != 'false') }}
     name: loom (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 15

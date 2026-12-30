@@ -212,6 +212,28 @@ function failedRecord(run, job) {
   };
 }
 
+const SKIP_MARKER = "Skip superseded main push";
+
+// A skipped matrix need not expand. Only the marked selector can run.
+// No dependent display name or skipped job can supply native evidence.
+function supersededMain(page, run) {
+  if (!success(run) || run.run_attempt !== 1 || !matchingJob(page, "changes") || page.jobs.length < 2 ||
+      new Set(page.jobs.map(j => j.id)).size !== page.jobs.length) return false;
+  return page.jobs.every(job => {
+    if (!isId(job.id) || job.head_sha !== run.head_sha ||
+        job.run_id !== run.id || job.run_attempt !== 1 || job.status !== "completed" ||
+        !Array.isArray(job.steps) || timestamp(job.completed_at) < timestamp(run.created_at) ||
+        timestamp(job.completed_at) > timestamp(run.updated_at)) return false;
+    if (job.name !== "changes") {
+      return job.conclusion === "skipped" && (job.runner_id === null || job.runner_id === 0) &&
+        (job.runner_name == null || job.runner_name === "") && job.steps.length === 0;
+    }
+    const markers = job.steps.filter(s => s.name === SKIP_MARKER);
+    return success(job) && isId(job.runner_id) && markers.length === 1 && success(markers[0]) &&
+      job.steps.every(s => s.status === "completed" && ["success", "skipped"].includes(s.conclusion));
+  });
+}
+
 const BROWSER_JOBS = [
   "e2e-browser (chromium, 1, 2)", "e2e-browser (chromium, 2, 2)",
   "e2e-browser (webkit, 1, 3)", "e2e-browser (webkit, 2, 3)", "e2e-browser (webkit, 3, 3)",
@@ -262,6 +284,11 @@ function assess(page, run, policy, runs) {
   const name = kind === "full" ? `${MAC_JOB} (full verification)` : policy.name;
   const job = matchingJob(page, name);
   const record = failedRecord(run, job);
+  if (kind === "main" && page.jobs.some(j => j.name === "changes" && Array.isArray(j.steps) &&
+      j.steps.some(s => s.name === SKIP_MARKER && success(s)))) {
+    if (!supersededMain(page, run)) return record;
+    return { ...failedRecord(run, null), result: "superseded", selector: matchingJob(page, "changes").id };
+  }
   const replacement = nextBatchStart(runs, run);
   if (policy === MAC && replacement && run.status === "completed" &&
       unassignedBatch(page.jobs, run, run.run_attempt, replacement) &&
@@ -371,8 +398,8 @@ async function reconcile(get, context, now = Date.now(), pause = delay) {
   const queue = await stage("source selection", () => selectRuns(runs, trigger));
   if (queue.length > 72) throw new AuditFailure("unproven audit: source limit");
   const records = [];
-  // Both policies assess the same snapshot. Older readers reject the new
-  // unassigned result and run the full suite during rollout.
+  // Both policies assess the same snapshot. Older readers reject unknown
+  // results and run the full suite during rollout.
   const windows = {};
   for (let i = 0; i < queue.length; i += 6) {
     const group = queue.slice(i, i + 6);
@@ -436,8 +463,12 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
   requireProof(new Set(audit.records.map(r => r.id)).size === audit.records.length);
   for (const record of audit.records) {
     requireProof(isId(record.id) && isId(record.attempt) && isSha(record.sha) && isSha(record.tree) &&
-      [WORKFLOW_ID, FULL].includes(record.workflow) && ["full", "reused", "fail", "unassigned"].includes(record.result) &&
-      (record.result === "fail" || isId(record.job)));
+      [WORKFLOW_ID, FULL].includes(record.workflow) && ["full", "reused", "fail", "unassigned", "superseded"].includes(record.result) &&
+      (["fail", "superseded"].includes(record.result) || isId(record.job)));
+    const superseded = record.result === "superseded";
+    requireProof(superseded === (audit.windows?.[record.id]?.result === "superseded"));
+    if (superseded) requireProof(record.workflow === WORKFLOW_ID && record.branch === "main" &&
+      record.attempt === 1 && record.job === null && record.jobConclusion === null && isId(record.selector));
   }
   return audit;
 }
@@ -467,7 +498,7 @@ function policyRecords(audit, policy) {
   requireProof(policy === WINDOWS && audit.windows && !Array.isArray(audit.windows));
   return audit.records.filter(record => record.workflow === WORKFLOW_ID).map(record => {
     const { job, jobConclusion, result } = audit.windows[record.id];
-    requireProof(["full", "fail"].includes(result));
+    requireProof(["full", "fail", "superseded"].includes(result));
     return { ...record, job, jobConclusion, result };
   });
 }
@@ -512,7 +543,8 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
     }
     const before = applicable(initial);
     const verified = await Promise.all(before.map(async r => assess(await attemptJobs(get, r), r, policy, initial)));
-    requireProof(verified.every((r, i) => r.result === "full" || (r.result === "unassigned" && predecessor(before[i]))) &&
+    requireProof(verified.every((r, i) => r.result === "full" || r.result === "superseded" ||
+      (r.result === "unassigned" && predecessor(before[i]))) &&
       equal(records.sort((a, b) => a.id - b.id), verified));
     const [final, latest, direct] = await Promise.all([
       sources(get, clock()), latestGuard(get, workflow, clock(), landing), get(`actions/runs/${guard.id}`),
