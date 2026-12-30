@@ -148,7 +148,7 @@ export function App() {
     toast(String(error), true);
     if (!on) setOpen(true);
   }, [toast]);
-  const session = useSession(useCallback((message: string) => toast(message, true), [toast]));
+  const session = useSession(toast);
   const { view } = session;
   const patterns = usePatterns({ view, publishPatterns: session.publishPatterns, enqueue: session.enqueue, run: session.context.run });
   const playlist = usePlaylist(session);

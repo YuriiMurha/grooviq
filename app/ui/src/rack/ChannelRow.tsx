@@ -32,6 +32,7 @@ interface Props {
   onError: (message: string) => void;
   selected: boolean;
   onSelect: () => void;
+  onFindFile: () => void;
   onNotes?: () => void;
   onMixer?: (channel: ChannelView, opener: HTMLElement) => void;
   onExpand?: () => void;
@@ -47,7 +48,7 @@ const PREVIEW_KEY = 60;
 /** One channel of the rack: mute, the name (press to hear it), volume, pan and solo. The steps
  * are drawn by the step grid beside the rows. Pressing a row selects it; Delete on a focused row
  * or its context menu asks to remove it. */
-export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMix, onError, selected, onSelect, onNotes, onMixer, onExpand, onMenu, onRemove, menuOpen }: Props) {
+export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMix, onError, selected, onSelect, onFindFile, onNotes, onMixer, onExpand, onMenu, onRemove, menuOpen }: Props) {
   /** The preview sounding now (its press), while the name is held. */
   const previewing = useRef<{ press: Press; off: (press: number) => Promise<unknown> } | null>(null);
   const pointer = useRef<number | null>(null);
@@ -58,7 +59,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
   const [mute, submitMute] = useSubmittedValue(channel.mute, mute => onMix({ mute }));
   const [solo, submitSolo] = useSubmittedValue(channel.solo, solo => onMix({ solo }));
   const route = channel.mixerNumber === undefined ? "Master" : `Mixer track ${channel.mixerNumber}`;
-  const detail = channel.missing ? "Missing" : synth ? (channel.preset ?? "Modified") : (channel.sampleName ?? "No sample");
+  const detail = channel.missing ? "Missing sound" : synth ? (channel.preset ?? "Modified") : (channel.sampleName ?? "No sample");
   const draw = emptySynth && !after;
   const showDetail = channel.missing || (!draw && detail !== name && (synth || soundName(detail) !== name));
   const notesLabel = `${draw ? "Draw notes" : "Notes"} for ${name}`;
@@ -216,19 +217,20 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
           type="button"
           className="channel-name"
           data-channel={id}
-          data-tooltip={showDetail || (draw && detail !== name) ? `${name} · ${detail}` : name}
-          aria-label={`${name} ${detail}`}
-          onDoubleClick={onExpand}
+          data-tooltip={channel.missing ? `Find file… · ${name}` : showDetail || (draw && detail !== name) ? `${name} · ${detail}` : name}
+          aria-label={`${name} ${detail}${channel.missing ? " · Find file…" : ""}`}
+          onClick={channel.missing ? onFindFile : undefined}
+          onDoubleClick={channel.missing ? undefined : onExpand}
           aria-current={selected ? "true" : undefined}
           aria-keyshortcuts="Shift+F10 ContextMenu"
           data-hint={channel.missing
             ? `${name} · Missing sound. Choose Find file… to hear it again.`
             : `${name} · Hold to preview. Release to stop. Shift+F10 opens the channel menu. Delete removes the channel.`}
-          onPointerDown={onPointerDown}
+          onPointerDown={channel.missing ? undefined : onPointerDown}
           onPointerUp={onPointerEnd}
           onPointerCancel={onPointerEnd}
           onLostPointerCapture={onPointerEnd}
-          onKeyDown={onKeyDown}
+          onKeyDown={channel.missing ? undefined : onKeyDown}
           onKeyUp={onKeyUp}
           onBlur={(e) => {
             // Focus loss releases Enter, but WebKit may blur after pointerdown while

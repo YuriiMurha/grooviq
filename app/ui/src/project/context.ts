@@ -30,7 +30,7 @@ export interface ProjectContextValue {
    * decoding): dropped quietly (resolving `false`) if, when its turn comes, a New, Open or
    * Restore is on its way or done since; `command` gets the engine's generation to send, so the
    * engine refuses it too. */
-  runFor: (stamp: ProjectStamp, command: (generation: number) => Promise<ProjectView>) => Promise<boolean>;
+  runFor: (stamp: ProjectStamp, command: (generation: number) => Promise<ProjectView>, still?: () => boolean) => Promise<boolean>;
 }
 
 /** A project as a request names it: the engine's generation (`ProjectView.generation`) and the

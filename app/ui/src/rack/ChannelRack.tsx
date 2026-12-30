@@ -18,7 +18,7 @@ import { registerProjectDraft } from "../project/pending";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { useProject, type ProjectStamp } from "../project/context";
 import { AddChannelMenu } from "./AddChannelMenu";
-import { pickSounds } from "./audioFiles";
+import { loadSound, pickSounds, relinkChannel } from "./audioFiles";
 import { ChannelRow } from "./ChannelRow";
 import { rackMixPreview } from "./mixPreview";
 import { useFileDrop } from "./fileDrop";
@@ -163,13 +163,18 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
   // picked; one that cannot load shows the loader's sentence. Each file is checked at its turn:
   // after a New, Open or Restore (or while one is on its way) the rest are dropped.
   const addFiles = useCallback(
-    async (paths: string[], at: ProjectStamp) => {
+    async function addFiles(paths: string[] | null, at: ProjectStamp) {
+      if (!paths) {
+        try { paths = await pickSounds(); }
+        catch (error) { onError(errorText(error)); return; }
+      }
       for (const path of paths) {
-        const made = await addInstrument(at, (g) => channelAdd(path, g));
+        const made = await addInstrument(at, (g) => loadSound(path, () => channelAdd(path, g),
+          { label: "Choose file…", current: () => stamp().replacements === at.replacements, command: () => void addFiles(null, at) }));
         if (made !== undefined && stamp().replacements === at.replacements) onAdded?.(made, "sampler");
       }
     },
-    [addInstrument, onAdded, stamp],
+    [addInstrument, onAdded, onError, stamp],
   );
   const dropFiles = useCallback((paths: string[]) => void addFiles(paths, stamp()), [addFiles, stamp]);
   useFileDrop(dropFiles, setDropping);
@@ -222,10 +227,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
   const open = layout.open;
   const instrument = open ? channels[open.row] : null;
 
-  const addSamples = () => {
-    const at = stamp();
-    pickSounds().then((paths) => addFiles(paths, at), (e: unknown) => onError(errorText(e)));
-  };
+  const addSamples = () => void addFiles(null, stamp());
   // The new synth becomes the selected channel: the one the typing keyboard plays.
   const addSynth = (preset: string) => {
     const at = stamp();
@@ -341,6 +343,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
                 onError={onError}
                 selected={ch.id === selected}
                 onSelect={() => select(ch.id)}
+                onFindFile={() => relinkChannel(ch, project, onError)}
                 onNotes={() => onOpenRoll(ch.id)}
                 onMixer={onOpenMixer}
                 onExpand={() => onExpand?.(ch.id)}
