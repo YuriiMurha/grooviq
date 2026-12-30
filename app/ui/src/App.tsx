@@ -552,7 +552,7 @@ export function App() {
 
   return (
     <ProjectContext.Provider value={session.context}>
-      <AutomationCreation model={playlist} rulerPosition={rulerLive.position}>
+      <AutomationCreation onError={rackError} model={playlist} rulerPosition={rulerLive.position}>
       <div className="app">
         <header className="toolbar">
           {view && (

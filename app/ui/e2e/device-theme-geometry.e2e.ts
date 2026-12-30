@@ -1,3 +1,4 @@
+import { expectChoicesReachable } from "./listPickerHelpers";
 import { readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 import { parseColor } from "../src/rack/palette";
@@ -160,3 +161,26 @@ for (const device of Object.keys(editors) as (keyof typeof editors)[]) {
     }
   });
 }
+
+test("the preset list takes the first Escape and leaves its device open in every theme", async ({ app, mock }, info) => {
+  await installInsert(app, (await mock.view()).generation, "bitcrusher");
+  await app.getByRole("button", { name: "Mixer", exact: true }).click();
+  await app.getByRole("button", { name: "Master", exact: true }).first().press("Enter");
+  const inspector = app.getByRole("complementary", { name: "Selected mixer track" });
+  await inspector.getByRole("button", { name: "Open Bitcrusher" }).press("Enter");
+  const picker = inspector.getByRole("button", { name: /^Factory preset:/ });
+  const list = inspector.getByRole("listbox", { name: "Factory preset" });
+  for (const { id } of themes) {
+    await measure(inspector, id);
+    await picker.click();
+    await expect(list).toBeFocused();
+    await app.keyboard.press("End");
+    await expect(list.getByRole("option").last()).toBeInViewport({ ratio: 1 });
+    await expectChoicesReachable(list);
+    await info.attach(`preset-${id}-1280.png`, { body: await app.screenshot({ scale: "css" }), contentType: "image/png" });
+    await app.keyboard.press("Escape");
+    await expect(list).toBeHidden();
+    await expect(picker).toBeFocused();
+  }
+  expect(await mock.calls("mixer_edit")).toHaveLength(0);
+});

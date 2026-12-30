@@ -955,10 +955,22 @@ test("meters change through MeterSource without React subtree commits", async ({
   await expect.poll(async () => (await stats()).mixerCommits).toBeGreaterThan(before.mixerCommits);
 });
 
-test("the master: pinned, output disabled, no sends", async ({ fixture }) => {
+test("the master: pinned, output disabled, no sends", async ({ fixture }, info) => {
   const page = await fixture("?tracks=35");
   await page.getByRole("region", { name: "Master" }).getByRole("button", { name: "Master", exact: true }).click();
-  await expect(inspector(page).getByLabel("Main output")).toBeDisabled();
+  const output = inspector(page).getByRole("button", { name: "Main output: Stereo out" });
+  await expect(output).toBeDisabled();
+  await clearLog(page);
+  for (const id of ["riso", "slate-system"]) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, id);
+    await output.focus();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(output).toBeFocused();
+    await expect(page.getByRole("listbox")).toBeHidden();
+    await info.attach(`master-${id}-1280.png`, { body: await page.screenshot({ scale: "css" }), contentType: "image/png" });
+  }
+  expect(await log(page)).toEqual([]);
   await expect(strip(page, "Master").getByRole("combobox")).toHaveCount(0);
   // Scrolling the tracks never moves the master.
   const before = await page.getByRole("region", { name: "Master" }).boundingBox();

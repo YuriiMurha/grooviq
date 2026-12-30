@@ -1,5 +1,7 @@
 // Owner checklist 9, 10 and 12: Space after the transport fields, swing released outside, and
 // the pattern length changed while playing.
+import { expectChoicesReachable } from "./listPickerHelpers";
+import { themes } from "../src/theme/preference";
 import type { Locator, Page } from "@playwright/test";
 import { expect, position, project, soundsFor, test, type Mock } from "./fixture";
 
@@ -207,4 +209,28 @@ test.describe("pattern length while playing (check 12)", () => {
     const transport = (await mock.calls()).filter((c) => c.cmd.startsWith("transport_"));
     expect(transport.map((c) => c.cmd)).toEqual(["transport_play"]);
   });
+});
+
+test("the time signature list stays on screen and scrolls to the highlight without starting a note", async ({ app, mock }, info) => {
+  const trigger = app.getByRole("button", { name: /^Beats per bar:/ });
+  const list = app.getByRole("listbox", { name: "Beats per bar" });
+  for (const { id } of themes) {
+    await app.evaluate(theme => { document.documentElement.dataset.theme = theme; }, id);
+    for (const width of id === "riso" ? [1280, 450] : [1280]) {
+      await app.setViewportSize({ width, height: width === 450 ? 280 : 800 });
+      await app.evaluate(() => document.fonts.ready.then(() => true));
+      await trigger.press("ArrowDown");
+      await expect(list).toBeFocused();
+      await app.keyboard.press("z");
+      await app.keyboard.press("End");
+      await expect(list.getByRole("option").last()).toBeInViewport({ ratio: 1 });
+      await expect(list).toBeInViewport({ ratio: 1 });
+      await expectChoicesReachable(list);
+      await info.attach(`picker-${id}-${width}.png`, { body: await app.screenshot({ scale: "css" }), contentType: "image/png" });
+      await app.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+    }
+  }
+  expect(await mock.calls("channel_note")).toHaveLength(0);
+  expect(await mock.calls("project_edit")).toHaveLength(0);
 });

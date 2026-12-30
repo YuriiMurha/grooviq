@@ -121,8 +121,7 @@
 }
 
 .mx-tool,
-.mx-icon-btn,
-.mx select {
+.mx-icon-btn {
   min-width: 0;
   background: var(--raised);
   border: 1px solid var(--line);
@@ -140,8 +139,7 @@
 }
 
 .mx-tool:hover:not(:disabled, [aria-disabled="true"], :where([aria-pressed]:not(.solo))),
-.mx-icon-btn:hover:not(:disabled, [aria-disabled="true"]),
-.mx select:hover:not(:disabled) {
+.mx-icon-btn:hover:not(:disabled, [aria-disabled="true"]) {
   border-color: var(--muted);
 }
 
@@ -171,8 +169,7 @@
 .mx-tool:disabled,
 .mx-tool[aria-disabled="true"],
 .mx-icon-btn:disabled,
-.mx-icon-btn[aria-disabled="true"],
-.mx select:disabled {
+.mx-icon-btn[aria-disabled="true"] {
   color: var(--faint);
   cursor: default;
 }
@@ -643,7 +640,6 @@
   font-size: 11px;
 }
 
-.mx-field > select,
 .mx-field > .list-picker {
   width: 100%;
   height: 30px;

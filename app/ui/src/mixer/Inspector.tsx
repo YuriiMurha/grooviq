@@ -35,7 +35,8 @@ export function Inspector({ track, master, masterOutput, removed, effects, error
           <div className="mx-rack-fields">
             <div className="mx-field">
               <span>Main output</span>
-              {master ? <select aria-label="Main output" disabled><option>{masterOutput}</option></select> : <OutputChoice track={track} nodes={nodes} command={actions.command} />}
+              {master ? <ListPicker label="Main output" disabled value={null} options={[]} placeholder={masterOutput} onCommit={() => {}} />
+                : <OutputChoice track={track} nodes={nodes} command={actions.command} />}
             </div>
             <div className="mx-field">
               <span>Insert chain</span>

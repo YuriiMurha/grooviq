@@ -1,3 +1,4 @@
+import { useContextDismiss } from "./useContextDismiss";
 import { useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { openingIndex } from "./openingIndex";
 import { Icon, type IconName } from "./icons";
@@ -27,6 +28,7 @@ interface Props<Action extends string> {
   label: string;
   triggerClass: string;
   title?: string;
+  tooltip?: string;
   triggerRef?: Ref<HTMLButtonElement>;
   openRef?: Ref<(button: HTMLButtonElement, index: number) => void>;
   sideFallback?: boolean;
@@ -112,16 +114,14 @@ function useSurface(label: string, button: HTMLElement | null, items: ContextPro
       trigger.focus({ preventScroll: true });
     }
     function outside(event: PointerEvent) {
-      const toggle = !context || trigger.matches('[aria-haspopup="menu"]');
+      const toggle = !context || trigger.matches('button[aria-haspopup="menu"]');
       if (!(toggle && trigger.contains(event.target as Node)) && !popup.current?.contains(event.target as Node)) {
         dismissMenu();
       }
     }
-    if (context) window.addEventListener("blur", dismissMenu);
     window.addEventListener("keydown", dismiss, true);
     window.addEventListener("pointerdown", outside, true);
     return () => {
-      if (context) window.removeEventListener("blur", dismissMenu);
       window.removeEventListener("keydown", dismiss, true);
       window.removeEventListener("pointerdown", outside, true);
     };
@@ -137,18 +137,20 @@ interface ContextProps {
   label: string;
   button: HTMLElement;
   point?: { x: number; y: number };
+  dismissOnWheel?: boolean;
   items: (MenuEntry<string> & { pick: () => void })[];
   onClose: () => void;
   onError: (message: string) => void;
 }
 
-export function ContextMenu({ label, button, point, items, onClose, onError }: ContextProps) {
+export function ContextMenu({ label, button, point, items, onClose, onError, dismissOnWheel }: ContextProps) {
   const { popup, Popup, initialIndex, continueTyping } = useSurface(label, button, items, onClose, onError, true);
+  useContextDismiss(popup, onClose, dismissOnWheel);
   return Popup && <Popup label={label} initialIndex={initialIndex} button={button} popup={popup} continueTyping={continueTyping}
     context point={point} items={items} onClose={onClose} />;
 }
 
-export function Menu<Action extends string>({ label, triggerClass, triggerRef, openRef, sideFallback, title, hint, children, items, onAction, onError }: Props<Action>) {
+export function Menu<Action extends string>({ label, triggerClass, triggerRef, openRef, sideFallback, title, tooltip, hint, children, items, onAction, onError }: Props<Action>) {
   const [button, setButton] = useState<HTMLButtonElement | null>(null);
 
   const entries = button ? items.map(item => ({ ...item, pick: () => onAction(item.action) })) : [];
@@ -162,6 +164,7 @@ export function Menu<Action extends string>({ label, triggerClass, triggerRef, o
   return (
     <>
       <button ref={triggerRef} type="button" className={triggerClass} title={title} data-hint={hint}
+        data-tooltip={tooltip} aria-label={tooltip}
         aria-haspopup="menu" aria-expanded={!!button}
         onMouseDown={(event) => {
           if (event.button !== 0) return;

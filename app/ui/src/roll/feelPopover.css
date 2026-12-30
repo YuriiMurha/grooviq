@@ -2,7 +2,8 @@
 .roll-feel summary { cursor: pointer; }
 
 .roll-feel-panel {
-  position: fixed;
+  max-width: var(--available-width);
+  max-height: var(--available-height);
   z-index: var(--z-overlay);
   inset: auto;
   margin: 0;
