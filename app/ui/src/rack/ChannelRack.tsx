@@ -20,10 +20,10 @@ import { registerProjectDraft } from "../project/pending";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { useProject, type ProjectStamp } from "../project/context";
 import { AddChannelMenu } from "./AddChannelMenu";
-import { loadSound, pickSounds, relinkChannel } from "./audioFiles";
+import { addedChannel, loadSound, pickSounds, relinkChannel } from "./audioFiles";
 import { ChannelRow } from "./ChannelRow";
 import { rackMixPreview } from "./mixPreview";
-import { useFileDrop } from "./fileDrop";
+import { useDroppedSampler, useFileDrop } from "./fileDrop";
 import { EDGE, rackColumns, rackRows } from "./rackLayout";
 import { emptySynth } from "./rollPreview";
 import { PianoRoll } from "../roll/PianoRoll";
@@ -109,7 +109,8 @@ function usePatternNotes(revision: number | undefined, onError: (message: string
 export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, songReader, onError = () => {}, onOpenRoll = () => {},
   onExpand, onAdded, onOpenMixer, editor, focusNotes, keyboard, releaseKeys, onPreviewHeight, onCommitHeight, createRenderer }: Props) {
   const project = useProject();
-  const { view, apply, runFor, stamp, enqueueMixPreview } = project;
+  const { view, apply, runFor, stamp, enqueueMixPreview, acceptedView } = project;
+  const openDropped = useDroppedSampler(view);
   const previews = useMemo(() => enqueueMixPreview ? rackMixPreview(enqueueMixPreview) : null, [enqueueMixPreview]);
   const { channel: selected, select } = useSelection();
   const [dropping, setDropping] = useState(false);
@@ -121,7 +122,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
   const rowsRef = useRef<HTMLDivElement>(null);
   const reveal = sounds.reveal;
   useLayoutEffect(() => {
-    if (reveal !== undefined) rowsRef.current?.lastElementChild?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (reveal !== undefined) rowsRef.current?.querySelector(`.channel-name[data-channel="${reveal}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [reveal]);
   const editorId = useId();
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
@@ -148,24 +149,27 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
   // Both fresh additions append exactly one row. Only the successful command can
   // report a full Mixer, never a project refresh, duplicate, or history step.
   const addInstrument = useCallback(async (at: ProjectStamp, add: (generation: number) => Promise<ProjectView>) => {
-    let reply: ProjectView | undefined;
+    let channel: ChannelView | undefined;
+    let fallback: number | undefined;
     const added = await runFor(at, async (generation) => {
-      reply = await add(generation);
+      const before = acceptedView?.()?.channels.map(c => c.id);
+      const reply = await add(generation);
+      if (reply.generation === generation) channel = addedChannel(before, reply);
+      fallback = reply.mixerFallback;
       return reply;
     });
-    const channel = reply?.channels.at(-1);
     if (!added || !channel) return;
-    if (reply?.mixerFallback === channel.id) {
+    if (fallback === channel.id) {
       onError(`All mixer tracks are in use. ${channel.name} plays straight to the Master.`);
     }
-    return channel.id;
-  }, [runFor, onError]);
+    return channel;
+  }, [runFor, onError, acceptedView]);
 
   // Each file becomes a channel, in order, in the project shown when the files were dropped or
   // picked; one that cannot load shows the loader's sentence. Each file is checked at its turn:
   // after a New, Open or Restore (or while one is on its way) the rest are dropped.
   const addFiles = useCallback(
-    async function addFiles(paths: string[] | null, at: ProjectStamp) {
+    async function addFiles(paths: string[] | null, at: ProjectStamp, open = false) {
       if (!paths) {
         try { paths = await pickSounds(); }
         catch (error) { onError(errorText(error)); return; }
@@ -173,13 +177,15 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
       for (const path of paths) {
         const made = await addInstrument(at, (g) => loadSound(path, () => channelAdd(path, g),
           { label: "Choose file…", current: () => stamp().replacements === at.replacements, command: () => void addFiles(null, at) }));
-        if (made !== undefined && stamp().replacements === at.replacements) onAdded?.(made, "sampler");
+        if (made && stamp().replacements === at.replacements) {
+          onAdded?.(made.id, "sampler");
+          if (open) openDropped(made);
+        }
       }
     },
-    [addInstrument, onAdded, onError, stamp],
+    [addInstrument, onAdded, onError, stamp, openDropped],
   );
-  const dropFiles = useCallback((paths: string[]) => void addFiles(paths, stamp()), [addFiles, stamp]);
-  useFileDrop(dropFiles, setDropping);
+  useFileDrop((paths, open) => void addFiles(paths, stamp(), open), setDropping);
 
   const grid = useRef<HTMLDivElement>(null);
   const gridLeft = useRef(0);
@@ -235,8 +241,8 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
     const at = stamp();
     void addInstrument(at, (g) => channelAddSynth(preset, g)).then((made) => {
       if (made === undefined || at.replacements !== stamp().replacements) return;
-      if (onAdded) onAdded(made, "synth");
-      else select(made);
+      if (onAdded) onAdded(made.id, "synth");
+      else select(made.id);
     });
   };
 
@@ -319,6 +325,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
           </button>
         }
         <Swing key={`swing:${view.generation}:${pattern.id}`} swing={pattern.swing} onCommit={(swing, origin) => apply({ kind: "setSwing", swing }, undefined, origin)} />
+        <span className="sampler-drop"><Icon name="sliders-horizontal" />Open in Sampler</span>
       </header>
       {channels.length > 0 && (
         <div className="rack-body">

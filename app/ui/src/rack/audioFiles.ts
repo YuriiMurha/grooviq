@@ -7,6 +7,20 @@ import type { ProjectContextValue } from "../project/context";
 export const AUDIO_EXTENSIONS = ["wav", "aif", "aiff", "flac", "mp3", "ogg"];
 const AUDIO_FILTER = [{ name: "Audio", extensions: AUDIO_EXTENSIONS }];
 
+export function singleAudioFile(paths: string[]) {
+  const path = paths.length === 1 ? paths[0] : undefined;
+  return path && AUDIO_EXTENSIONS.some(ext => path.toLowerCase().endsWith("." + ext)) ? path : undefined;
+}
+
+// Both add commands return a project view. Compare with the IDs at the front
+// of the edit queue, before sending this command, never with a later render.
+export function addedChannel(before: readonly number[] | undefined, reply: ProjectView) {
+  if (!before || reply.channels.length !== before.length + 1) return;
+  const known = new Set(before);
+  const added = reply.channels.filter(c => !known.has(c.id));
+  if (added.length === 1) return added[0];
+}
+
 let picking = false;
 async function choose(title: string, multiple: boolean) {
   if (picking) return null;

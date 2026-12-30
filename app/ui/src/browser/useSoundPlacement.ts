@@ -5,6 +5,8 @@ import type { PlacementReply, PlacementRequest } from "../api/generated/contract
 import { invokeCommand } from "../api/ipc";
 import { arrangementView } from "../api/arrangement";
 import { projectView } from "../api/project";
+import { addedChannel } from "../rack/audioFiles";
+import { useDroppedSampler } from "../rack/fileDrop";
 import { readArrangement } from "../playlist/store";
 import type { PlaylistModel } from "../playlist/usePlaylist";
 import { rollEditsUnsettled } from "../roll/commitQueue";
@@ -33,7 +35,7 @@ function describeClip(destination: { startTick: number; trackName?: string }, { 
 
 function bind(
   latest: Binding, waiting: (sound: Sound | null) => void,
-  reveal: (id: number) => void, toast: Notify,
+  reveal: (id: number) => void, toast: Notify, openDropped: ReturnType<typeof useDroppedSampler>,
 ) {
   const notices = soundNotices();
   const question = soundSlot<{ name: string; notes: number; answer: (yes: boolean) => void }>();
@@ -135,7 +137,7 @@ function bind(
         return page.clips.map(row => row.id);
       } finally { finish(); }
     },
-    async publish(reply, origin, late) {
+    async publish(reply, origin, late, openFrom) {
       const view = reply.kind === "sampler" ? reply.view : await projectView().catch(() => null);
       if (!sameProject(stamp(), origin) || (view && view.generation !== origin.generation)) return;
       if (view) latest.session.adopt(view);
@@ -143,7 +145,8 @@ function bind(
         // The clip receipt already proves success. Do not invite a second drop.
         void latest.playlist.reload();
       }
-      model.acceptedPlacement(reply.undo?.token, reply.kind === "sampler" ? reply.view.channels.at(-1)?.id : undefined);
+      const added = reply.kind === "sampler" ? openFrom ? addedChannel(openFrom, reply.view) : reply.view.channels.at(-1) : undefined;
+      model.acceptedPlacement(reply.undo?.token, added?.id);
       const destination = pending?.destination;
       let message: string;
       if (reply.kind === "sampler" && destination?.kind === "swap") {
@@ -152,8 +155,10 @@ function bind(
         message = "Swapped the sound of " + (channel?.name || "the sampler");
       } else if (reply.kind === "sampler") {
         const { view } = reply;
-        const channel = view.channels.at(-1)!;
+        const channel = added;
+        if (!channel) return;
         reveal(channel.id);
+        if (openFrom) openDropped(channel);
         message = "Added " + channel.name;
         if (reply.pattern && destination?.kind === "hit") {
           const { id, revision, name } = reply.pattern;
@@ -194,7 +199,8 @@ function bind(
   const preview = soundSlot<DragPreview & { text: string }>();
   const drag = soundDrag(model, () => latest.session.latest.current.view, target => {
     if (!target) return preview.show(null);
-    const text = target.clip?.reason ?? (target.swap ? "Swap the sound of " + target.swap.name :
+    const text = target.clip?.reason ?? (target.openSampler ? "Open " + soundName(target.sound.name) + " in Sampler" :
+      target.swap ? "Swap the sound of " + target.swap.name :
       target.offTrack ? "Drop on a Playlist track." :
       "Add " + soundName(target.sound.name) + (target.clip ? describeClip(target.clip, latest) :
         target.step !== undefined ? " at step " + (target.step + 1) : " as a new channel"));
@@ -207,7 +213,8 @@ export function useSoundPlacement(session: Session, playlist: PlaylistModel, toa
   const focusBrowser = useRef<() => void>(null);
   const [waiting, setWaiting] = useState<Sound | null>(null);
   const [reveal, setReveal] = useState<number>();
-  const [binding] = useState(() => bind({ session, playlist }, setWaiting, setReveal, toast));
+  const openDropped = useDroppedSampler(session.view);
+  const [binding] = useState(() => bind({ session, playlist }, setWaiting, setReveal, toast, openDropped));
   useLayoutEffect(() => { Object.assign(binding.latest, { session, playlist }); }, [binding, session, playlist]);
   useEffect(() => {
     void binding.flow.start();

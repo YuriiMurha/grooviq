@@ -43,7 +43,7 @@ export type PlacementSession<Reply> = {
   stamp: () => ProjectStamp;
   settle: () => Promise<boolean>;
   ordered: (edit: () => Promise<void>) => Promise<void | "deferred">;
-  publish: (reply: Reply, origin: ProjectStamp, escapeAfterSend: boolean) => void | Promise<void>;
+  publish: (reply: Reply, origin: ProjectStamp, escapeAfterSend: boolean, openFrom?: readonly number[]) => void | Promise<void>;
   ids: (clip: boolean) => readonly number[] | null;
   recover: (origin: ProjectStamp, clip: boolean, signal: AbortSignal) => Promise<readonly number[]>;
 };
@@ -107,6 +107,7 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
 
   async function submit(input: Submission): Promise<void | RecoveredPlacement> {
     const origin = { ...input.project };
+    const open = input.destination.kind === "append" && input.destination.openSampler;
     const request = placementRequest(input);
     let finish!: () => void;
     let stop!: () => void;
@@ -175,7 +176,8 @@ export function placementFlow<Reply>(commands: PlacementCommands<Reply>, session
           return;
         }
         check();
-        await session.publish(reply, origin, job.escapeAfterSend);
+        if (open && before && !job.escapeAfterSend) await session.publish(reply, origin, false, before);
+        else await session.publish(reply, origin, job.escapeAfterSend);
         result = "added";
       };
       for (;;) {

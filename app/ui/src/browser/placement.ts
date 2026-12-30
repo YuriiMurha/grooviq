@@ -21,7 +21,7 @@ export function swapTarget(channel: ChannelView): Swap | null {
 
 export type Destination =
   | Swap
-  | { readonly kind: "append" }
+  | { readonly kind: "append"; readonly openSampler?: true }
   | { readonly kind: "hit"; readonly pattern: Readonly<PatternStamp>; readonly step: number }
   | { readonly kind: "clip"; readonly stamp: ArrangementStamp; readonly track: number; readonly startTick: number };
 
@@ -37,7 +37,7 @@ export type Release =
 
 export function copyDestination(target: Destination): Destination {
   switch (target.kind) {
-    case "append": return { kind: "append" };
+    case "append": return { ...target };
     case "swap": return { ...target };
     case "hit": {
       const { generation, patternId, revision } = target.pattern;
@@ -52,7 +52,7 @@ export function copyDestination(target: Destination): Destination {
 
 function sameTarget(shown: Destination, current: Destination) {
   switch (shown.kind) {
-    case "append": return current.kind === "append";
+    case "append": return current.kind === "append" && current.openSampler === shown.openSampler;
     case "swap": return current.kind === "swap" && shown.channel === current.channel &&
       shown.sampleRevision === current.sampleRevision;
     case "hit": return current.kind === "hit" && shown.step === current.step &&

@@ -2,12 +2,13 @@ import { flushSync } from "react-dom";
 import type { ProjectView } from "../api/project";
 import { registerGestureCancellation } from "../project/pending";
 import { onProjectReplacing } from "../project/replacement";
+import { samplerDropTarget } from "../rack/fileDrop";
 import { placementProblem } from "./placementFlow";
 import { soundName, type BrowserModel, type Sound } from "./browser";
 import { PlacementDrag, swapTarget, type Swap, type DropHit } from "./placement";
 import { createDropLayout, hitPlaylistSoundDrop, hitStepGridDrop, previewPlaylistSoundDrop } from "./soundDropTargets";
 
-export type DragPreview = { sound: Sound; swap?: Swap; step?: number; clip?: { track: number; startTick: number; trackName?: string; reason?: string }; offTrack?: boolean };
+export type DragPreview = { sound: Sound; swap?: Swap; step?: number; clip?: { track: number; startTick: number; trackName?: string; reason?: string }; offTrack?: boolean; openSampler?: boolean };
 export type StartDrag = (event: PointerEvent, host: HTMLElement, sound: Sound, collapse?: () => void) => void;
 
 function rackTarget(view: ProjectView, element: Element, layout: ReturnType<typeof createDropLayout>): DropHit {
@@ -48,6 +49,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     const point = (e: PointerEvent) => ({ pointerId: e.pointerId, x: e.clientX, y: e.clientY });
     const drag = new PlacementDrag(point(event), initial, model.resolveSwap);
     const layout = createDropLayout();
+    const sampler = samplerDropTarget();
     const id = event.pointerId;
     const events = new AbortController();
     const options = { capture: true, signal: events.signal };
@@ -73,10 +75,15 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
     }
     let last = event;
     let frame = 0;
-    function hit(e: PointerEvent) {
+    function hit(e: PointerEvent): DropHit {
       const target = document.elementFromPoint(e.clientX, e.clientY);
       const project = view();
+      const label = sampler.hit(target, point(e));
       if (!target || !project) return null;
+      if (label) {
+        const box = label.getBoundingClientRect();
+        return { layout: layout(label, box.left, box.top, box.width, box.height), destination: { kind: "append", openSampler: true } };
+      }
       return hitStepGridDrop(point(e)) ?? hitPlaylistSoundDrop(point(e)) ?? rackTarget(project, target, layout);
     }
     function preview(target: DropHit) {
@@ -86,6 +93,7 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
         soundName(sound.name), typeof detail === "object" ? detail.seconds : undefined);
     }
     function stop() {
+      sampler.clear();
       outlined?.removeAttribute("data-swap");
       drag.cancel();
       events.abort();
@@ -129,13 +137,14 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
         outlined?.setAttribute("data-swap", "");
       }
       const step = target?.destination.kind === "hit" ? target.destination.step : undefined;
+      const openSampler = target?.destination.kind === "append" && target.destination.openSampler;
       // Keep the requested track in the ticket. The final row depends on occupancy at commit.
       const clip: DragPreview["clip"] = target?.destination.kind === "clip" ? { ...target.destination, ...feedback } : undefined;
       const offTrack = !target && !!document.elementFromPoint(e.clientX, e.clientY)?.closest(".playlist, .panel-mixer");
-      if (!!shown !== (!!target || offTrack) || shown?.step !== step || shown?.swap?.channel !== swap?.channel || !!shown?.offTrack !== offTrack ||
+      if (!!shown !== (!!target || offTrack) || !!shown?.openSampler !== !!openSampler || shown?.step !== step || shown?.swap?.channel !== swap?.channel || !!shown?.offTrack !== offTrack ||
           shown?.clip?.track !== clip?.track || shown?.clip?.startTick !== clip?.startTick ||
           shown?.clip?.trackName !== clip?.trackName || shown?.clip?.reason !== clip?.reason) {
-        shown = target || offTrack ? { sound, step, swap, clip, offTrack } : null;
+        shown = target || offTrack ? { sound, step, swap, clip, offTrack, openSampler } : null;
         show(shown);
       }
     }
