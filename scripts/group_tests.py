@@ -108,8 +108,21 @@ def filters(config, layout):
                 override["filter"] = rewrite(old, layout)
                 config = config.replace(old, override["filter"])
     # Literal TOML strings only. Refuse escapes or overlapping replacements.
-    if tomllib.loads(config) != expected:
+    parsed = tomllib.loads(config)
+    if parsed != expected:
         raise ValueError("Cannot rewrite Nextest filters independently, extend group_tests.py")
+    # Other Nextest settings (including setup scripts) can also select binaries.
+    pending = [parsed]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str):
+            for key in re.findall(r"binary_id\(=([^)]+)\)", value):
+                if key in layout and layout[key][1]:
+                    raise ValueError(f"Unmapped Nextest binary {key}, extend group_tests.py")
     return config
 
 

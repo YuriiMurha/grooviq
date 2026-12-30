@@ -106,6 +106,7 @@ priority = 100
             g.plan(self.metadata)
 
     def test_filters_never_cross_overrides(self):
+        self.add("drum")
         layout, _ = g.plan(self.metadata)
         for expression in ["test(=other)", "not binary_id(=music::beat)", "binary(beat)", "binary_id(music::beat)",
                            "binary_id(=music::beat) & test(/^hits/)", "binary_id(=music::beat) | test(=any)"]:
@@ -114,13 +115,41 @@ priority = 100
         mapped = g.rewrite("(binary_id(=music::beat) & (test(=a) | test(=b))) | binary_id(=music)", layout)
         self.assertIn("(test(=part_beat::a) | test(=part_beat::b))", mapped)
 
+        overlapping = """[[profile.ci.overrides]]
+filter = 'binary_id(=music::beat)'
+[[profile.ci.overrides]]
+filter = 'binary_id(=music::beat) | binary_id(=music::drum)'
+"""
+        with self.assertRaisesRegex(ValueError, "independently"):
+            g.filters(overlapping, layout)
+
+    def test_unmapped_default_filter(self):
+        layout, _ = g.plan(self.metadata)
+        with self.assertRaisesRegex(ValueError, "extend group_tests.py"):
+            g.filters("[profile.ci]\ndefault-filter = 'binary_id(=music::beat)'", layout)
+
+    def test_unmapped_script_filter(self):
+        layout, _ = g.plan(self.metadata)
+        with self.assertRaisesRegex(ValueError, "extend group_tests.py"):
+            g.filters("[[profile.ci.scripts]]\nfilter = 'binary_id(=music::beat)'", layout)
+
+    def test_compile_failure_reaches_make(self):
+        def fail(command, *, check=False):
+            if check:
+                raise subprocess.CalledProcessError(1, command)
+            return subprocess.CompletedProcess(command, 1)
+        with patch.object(g, "packages", return_value=self.metadata), patch.object(subprocess, "run", fail):
+            with self.assertRaises(subprocess.CalledProcessError):
+                g.check_copy()
+
     def test_failed_process_with_complete_report(self):
         def fail(command):
+            self.assertEqual(command[-2:], ["--config-file", "x"])
             g.REPORT.parent.mkdir(parents=True)
             g.REPORT.write_text('<testsuites><testsuite name="music"><testcase name="a"/></testsuite></testsuites>')
             return subprocess.CompletedProcess(command, 1)
         with patch.object(subprocess, "run", fail), self.assertRaises(subprocess.CalledProcessError):
-            g.execute([("music", "a", False)], [])
+            g.execute([("music", "a", False)], ["--config-file", "x"])
 
     def test_success_without_fresh_report(self):
         g.REPORT.parent.mkdir(parents=True)

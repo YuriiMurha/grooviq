@@ -377,6 +377,7 @@ test-instruction-profiles: ## Safe profile capture tests (no Rust build or measu
 
 .PHONY: check-test-groups
 check-test-groups: ## Compile CI integration groups in a disposable copy of HEAD
+	@if [ -n "$$(git status --porcelain)" ]; then echo "Checks HEAD only, your uncommitted changes aren't in it."; fi
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	git archive -o "$$tmp/source.tar" HEAD; tar -xf "$$tmp/source.tar" -C "$$tmp"; \
 	cd "$$tmp"; npm --prefix app/ui ci --no-audit --no-fund; npm --prefix app/ui run build; \
