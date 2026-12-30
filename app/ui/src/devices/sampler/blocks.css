@@ -502,7 +502,7 @@
   position: absolute; right: 8px; bottom: 16px; padding: 4px 7px; background: var(--panel);
   border: 1px solid var(--line); color: var(--text); pointer-events: none; z-index: 4;
 }
-.sampler :is(.dctl, .dtoggle)[aria-disabled=true] { opacity: 0.55; cursor: default; }
+:is(.sampler, .shape-strip) :is(.dctl, .dtoggle):is([aria-disabled=true], :disabled) { opacity: 0.55; cursor: default; }
 @container (max-width: 445px) {
   .slice-blocks:has(.block-mode) { grid-template-rows: auto minmax(0, 1fr) auto 74px; }
   .block-player:has(.block-mode) { flex-direction: column; align-items: stretch; gap: 4px; }

@@ -36,9 +36,9 @@ interface Props {
 
 const seconds = (frames: number, rate: number) => (frames / rate).toFixed(3) + " s";
 const pitch = (cents: number) => (cents > 0 ? "+" : "") + cents / 100 + " st";
-function describe(slice: SliceBlock, reverse: boolean) {
-  return ["Slice " + sliceNumber(slice), noteName(slice.key), slice.cents / 100 + " semitones",
-    slice.reverse !== reverse ? "reversed" : "forward", slice.muted ? "muted" : "unmuted"].join(", ");
+function describe(slice: SliceBlock, reverse: boolean, focused?: string) {
+  return ["Slice " + sliceNumber(slice), noteName(slice.key), focused !== "slice-cents" && slice.cents / 100 + " semitones",
+    slice.reverse !== reverse ? "reversed" : "forward", slice.muted ? "muted" : "unmuted"].filter(Boolean).join(", ");
 }
 
 function useDetail(command: Props["command"], channel: number, sound: BlockSound, view: FrameRange, width: number, overview: Float32Array) {
@@ -199,9 +199,10 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     if (next.start !== view.start) setView(next);
   }
   const shape = useShape(flags.picture, selected, cuts, w, h, !!flags.held || !!amount.draft);
+  const [focused, setFocused] = useState<string>();
   const [preview, showTighten] = useState(false);
-  const timing = useMemo(() => (preview || cuts.tightened) && sound.slices.length > 1 ? tighten(sound) : null,
-    [sound, preview, cuts.tightened]);
+  const timing = useMemo(() => (preview || cuts.tightened) && cuts.picture.slices.length > 1 ? tighten(cuts.picture) : null,
+    [cuts.picture, preview, cuts.tightened]);
   const modes = ["slices", "one", "whole"] as const;
   const notice = suggestions === null ? "Couldn't find hits. Cut by hand or use Grid."
     : suggestions?.omitted ? limited ? "Some hits aren't marked." : "Only the 63 strongest hits are marked." : null;
@@ -297,7 +298,8 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
     <SliceHit key={slice.id} slice={slice} left={left} top={top} width={right - left} height={height} down={shape.down}
       cut={slices.length > 1} selected={selected.id === slice.id} reverse={reverse} pick={pick} />),
     [blocks, selected.id, reverse, pick, shape.down, slices.length]);
-  return <section className="slice-blocks" aria-label="Blocks" onKeyUp={shape.keyUp} onBlur={shape.blur}
+  return <section className="slice-blocks" aria-label="Blocks" onKeyUp={shape.keyUp}
+    onFocus={e => setFocused(e.target.dataset.param)} onBlur={() => { setFocused(undefined); shape.blur(); }}
     onKeyDown={e => { if ((e.target as Element).closest(".block-surface, .block-keys")) shape.key(e); }}>
     <div className="block-bar">
       <strong title={name}>{name}</strong>
@@ -384,10 +386,12 @@ export function SliceBlocks({ channel, command, name, sound, controls, beats, un
         aria-label="Scroll waveform" disabled={zoom === 1} aria-valuetext={seconds(view.start, rate)}
         onChange={e => setView(moveView(view, frames, (e.target.valueAsNumber - view.start) / span))} />
     </div>
+    <span className="visually-hidden" role="status">{notice}</span>
     <span className="visually-hidden" role="status" aria-live={shape.held ? "off" : "polite"}
       aria-label={timingResult && !shape.held ? "Tighten result" : undefined}>
-      {!shape.held && timingResult || [describe(announced, reverse), Math.round(announced.gain * 100) + "% level",
-        Number((announced.fadeOut * 1000 / rate).toFixed(2)) + " ms fade", notice].filter(Boolean).join(", ")}
+      {!shape.held && timingResult || [describe(announced, reverse, focused),
+        focused !== "slice-gain" && Math.round(announced.gain * 100) + "% level",
+        focused !== "slice-fadeOut" && Number((announced.fadeOut * 1000 / rate).toFixed(2)) + " ms fade"].filter(Boolean).join(", ")}
     </span>
     {slices.length > 1 ? <ShapeStrip shape={shape} index={index} act={cuts.act} compact={w <= 593} preview={showTighten} /> :
     <div className="block-detail">

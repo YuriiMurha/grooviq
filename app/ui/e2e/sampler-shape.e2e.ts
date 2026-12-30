@@ -161,7 +161,11 @@ test.describe("three slices", () => {
     await dialog.getByRole("radio", { name: "Sound" }).click();
     await expect(dialog.getByRole("slider", { name: "Root key" })).toBeDisabled();
     await expect(dialog.getByRole("slider", { name: "Glide" })).toBeDisabled();
-    await expect(dialog.getByRole("switch", { name: "Follow keys" })).toBeDisabled();
+    const follow = dialog.getByRole("switch", { name: "Follow keys" });
+    await expect(follow).toBeDisabled();
+    await follow.click({ force: true });
+    await nextFrame(app);
+    expect(await mock.view()).toMatchObject({ projectCanUndo: false, projectCanRedo: true });
   });
 });
 
@@ -215,6 +219,16 @@ test.describe("queued shaping", () => {
     replay.gestures.steps.push({ from, to, affectedNotes: 0, action: { kind: "settings", values: [settings] } });
   }
   test.use({ seed: { ...seed(), samplerEditor: replay } });
+  test("moving the selection during a held arrow keeps the pitch change on the original slice", async ({ app, mock }) => {
+    const { wave } = await open(app);
+    await wave.focus();
+    await app.keyboard.down("ArrowUp");
+    await app.keyboard.press("ArrowRight");
+    await expect(wave.getByRole("button", { name: /Slice 2,/ })).toHaveAttribute("aria-pressed", "true");
+    await app.keyboard.up("ArrowUp");
+    await expect.poll(() => recipe(mock)).toEqual(replay.gestures.recipes.up);
+  });
+
   for (const block of [false, true]) test("one tap after " + (block ? "a held block arrow" : "another tap"), async ({ app, mock }) => {
     const { dialog, wave } = await open(app);
     const pitch = dialog.getByRole("slider", { name: "Slice pitch" });
