@@ -22,15 +22,12 @@ export function useTransformAmounts() {
     owner.current = g;
     const cancel = () => g.cancelAll();
     const hidden = () => { if (document.hidden) cancel(); };
-    const escape = (e: KeyboardEvent) => { if (e.key === "Escape") cancel(); };
     const unregister = registerGestureCancellation(cancel);
     window.addEventListener("blur", cancel);
-    window.addEventListener("keydown", escape, true);
     document.addEventListener("visibilitychange", hidden);
     return () => {
       unregister(); g.dispose(); owner.current = null;
       window.removeEventListener("blur", cancel);
-      window.removeEventListener("keydown", escape, true);
       document.removeEventListener("visibilitychange", hidden);
     };
   }, []);

@@ -7,9 +7,9 @@ import { visibleTools } from "./toolCapacity";
 import { flushSync } from "react-dom";
 import { ListPicker } from "../layout/ListPicker";
 import { Knob } from "../devices/controls/Knob";
-import { feelAnchor, useFeelPopover } from "./useFeelPopover";
-import "./feelPopover.css";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { FeelPopover } from "./FeelPopover";
+import { SharedTooltip } from "../kit/SharedTooltip";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AMOUNT_RANGES, type TransformAmount } from "./transformAmounts";
 import type { useTransformAmounts } from "./useTransformAmounts";
 import type { ProjectKey } from "../api/project";
@@ -68,35 +68,12 @@ interface Props {
  * chord stamps and the whole-selection operations. */
 export function RollToolbar(p: Props) {
   const { projectKey } = p;
-  const feel = useRef<HTMLDetailsElement>(null);
   const cancelAmounts = p.amounts.cancel;
-  const feelPanel = useRef<HTMLDivElement>(null);
-  const { synchronize } = useFeelPopover({ detailsRef: feel, panelRef: feelPanel, cancelAmounts });
-  useEffect(() => {
-    const close = (returnFocus: boolean) => {
-      if (!feel.current?.open) return;
-      cancelAmounts();
-      feel.current.open = false;
-      if (returnFocus) feelAnchor(feel.current)?.focus();
-    };
-    const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && feel.current?.open) { e.preventDefault(); close(true); }
-    };
-    const pointer = (e: PointerEvent) => {
-      if (e.target instanceof Node && !feel.current?.contains(e.target)) close(false);
-    };
-    window.addEventListener("keydown", key);
-    window.addEventListener("pointerdown", pointer, true);
-    return () => {
-      window.removeEventListener("keydown", key);
-      window.removeEventListener("pointerdown", pointer, true);
-    };
-  }, [cancelAmounts]);
   const [detail, setDetail] = useState<"Snap" | "Key and scale" | "Chord" | "Feel" | null>(null);
   const closeDetail = () => { if (detail === "Feel") cancelAmounts(); setDetail(null); };
   const button = ({ label, icon, run, hint, active, disabled }: Command) => (
     <button key={label} type="button" className={active === undefined ? "roll-tool command" : "roll-tool"}
-      aria-label={label} title={label} aria-pressed={active} disabled={disabled} data-hint={hint} onClick={run}>
+      aria-label={label} data-tooltip={label} aria-pressed={active} disabled={disabled} data-hint={hint} onClick={run}>
       {p.icons ? <Icon name={icon} /> : label}
     </button>
   );
@@ -142,14 +119,7 @@ export function RollToolbar(p: Props) {
         does="Adjust the feel of the next operation from low to high." />
     ))}
   </div>;
-  const feelControl = (
-    <details ref={feel} className="roll-feel" onToggle={() => { if (!feel.current?.open) cancelAmounts(); synchronize(); }}>
-      <summary className="roll-tool" aria-label="Feel" title="Feel" data-hint="Set the strum and humanize amounts.">
-        {p.icons ? <Icon name="sliders-horizontal" /> : "Feel"}
-      </summary>
-      <div ref={feelPanel} className="roll-feel-panel" role="group" aria-label="Transform amounts">{amounts}</div>
-    </details>
-  );
+  const feelControl = <FeelPopover icons={p.icons} cancel={cancelAmounts}>{amounts}</FeelPopover>;
   const modes = TOOL_BUTTONS.map(t => action(t.label, modeIcons[t.tool], t.hint, () => p.onTool(t.tool), p.tool === t.tool));
   if (p.onAlign) modes.push(action("Align notes with steps", "align-horizontal-space-between",
     "Match notes to the step grid and follow its scroll position.", p.onAlign, undefined, p.aligned));
@@ -195,7 +165,7 @@ export function RollToolbar(p: Props) {
       if (count === last) return;
       last = count;
       const active = document.activeElement;
-      const moving = !feelPanel.current?.contains(active) && tools.slice(count).some(el => el.contains(active));
+      const moving = !active?.closest(".roll-feel-panel") && tools.slice(count).some(el => el.contains(active));
       const closeMore = count === tools.length && more.contains(active);
       if (beforePaint) flushSync(() => setVisible(count));
       else setVisible(count);
@@ -214,13 +184,14 @@ export function RollToolbar(p: Props) {
   const moreTitle = active.length ? "More note tools. Active: " + active.join(", ") : "More note tools";
   return (
     <div ref={root} className="roll-tools" role="toolbar" aria-label="Piano roll tools">
+      <SharedTooltip root={root} />
       {groups.map(({ id, controls }, i) => (
         <div key={id} className={id === "modes" ? "roll-group mode-tools" : "roll-group"}
           data-feel-overflow={(id === "feel" && i >= visible) || undefined}
           inert={id !== "feel" && i >= visible}>{controls}</div>
       ))}
-      {p.icons && <div className="more-note-tools" inert={!hidden.length}>
-        <Menu key={String(hidden.length > 0)} label="More note tools" triggerClass="roll-tool more-note-button" title={moreTitle} hint={moreTitle}
+      {p.icons && <div className="more-note-tools" data-tooltip={moreTitle} inert={!hidden.length}>
+        <Menu key={String(hidden.length > 0)} label="More note tools" triggerClass="roll-tool more-note-button" hint={moreTitle}
           items={hidden.map(item => ({ ...item, shortcut: item.active ? "On" : undefined }))}
           onAction={id => hidden.find(item => item.action === id)?.run()}>
           <Icon name="ellipsis" /><span>More</span>
