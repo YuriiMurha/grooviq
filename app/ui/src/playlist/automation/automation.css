@@ -19,7 +19,8 @@
 .automation-identity { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
 .automation-identity h3 { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .automation-identity span, .automation-dock-footer { color: var(--muted); font-size: 11px; }
-.automation-actions label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.automation-actions :is(label, .interpolation) { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.automation-actions .list-picker { min-height: 28px; }
 .automation-actions select {
   min-height: 28px;
   color: var(--text);
@@ -107,8 +108,7 @@
   .playlist:has(.automation-dock) .playlist-status + .playlist-selection { padding-bottom: 2px; }
 }
 
-.automation-create { width: min(280px, calc(100vw - 16px)); }
-.automation-create-choices { display: grid; gap: 8px; padding: 4px; }
+.menu.automation-create { position: static; display: grid; gap: 8px; padding: 8px; width: min(280px, calc(100vw - 16px)); }
 
 .automation-settings {
   display: grid;
