@@ -179,12 +179,13 @@ interface Props {
   onError: (message: string) => void;
   /** The typing keyboard is on. */
   keyboard: boolean;
+  playing: boolean;
   /** Changes whenever the transport stops or the project is replaced: held keys are let go. */
   releaseKeys: number;
 }
 
 /** The rack and optional notes sit above one lower panel, Playlist or Mixer. */
-export function Workspace({ sounds, latest, sampleRate, outputId, playMode, songReader, onError, keyboard, releaseKeys, panelControls, playlist }: Props) {
+export function Workspace({ sounds, latest, sampleRate, outputId, playMode, songReader, onError, keyboard, playing, releaseKeys, panelControls, playlist }: Props) {
   const project = useProject();
   const { view, runFor, stamp, acceptedView } = project;
   const [editor, setEditor] = useState(project);
@@ -238,7 +239,7 @@ export function Workspace({ sounds, latest, sampleRate, outputId, playMode, song
     channelSelect(channel).catch((e: unknown) => onError(errorText(e)));
   }, [channel, onError]);
 
-  useTypingKeyboard(keyboard, channel, onError, { release: releaseKeys, recording: view?.recording ?? false });
+  useTypingKeyboard(keyboard, channel, onError, { release: releaseKeys, recording: view?.recording ?? false, playing });
 
   const relink = useCallback(
     (c: ChannelView) => relinkChannel(c, { runFor, stamp, acceptedView }, onError),

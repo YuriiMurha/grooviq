@@ -11,6 +11,7 @@ import { DEFAULT_BASE, HeldKeys, accepts, keyFor, shiftOctave, type LiveNote } f
 export interface TransportEdges {
   release: number;
   recording: boolean;
+  playing: boolean;
 }
 
 /** Plays `channel` from the computer keyboard while `on`. Every held key is released when the
@@ -20,10 +21,10 @@ export function useTypingKeyboard(
   on: boolean,
   channel: number | null,
   onError: (message: string) => void,
-  { release, recording }: TransportEdges,
+  { release, recording, playing }: TransportEdges,
 ) {
   const held = useRef(new HeldKeys());
-  const was = useRef({ release, recording });
+  const was = useRef({ release, recording, playing });
   // Capture the release at key-down. Original can change before key-up.
   const releases = useRef(new Map<string, () => void>());
   const base = useRef(DEFAULT_BASE);
@@ -37,7 +38,7 @@ export function useTypingKeyboard(
   const send = useCallback((n: LiveNote, down: boolean) => {
     const at = `${n.channel}:${n.key}`;
     if (down) {
-      const original = !was.current.recording && originalKeys(n.channel);
+      const original = !(was.current.recording && was.current.playing) && originalKeys(n.channel);
       if (original) {
         const stop = original(n.key);
         if (stop) releases.current.set(at, stop);
@@ -59,9 +60,9 @@ export function useTypingKeyboard(
   // The transport stopped or recording ended: the notes held across the edge end there.
   useEffect(() => {
     const before = was.current;
-    was.current = { release, recording };
+    was.current = { release, recording, playing };
     if (before.release !== release || (before.recording && !recording)) releaseAll();
-  }, [release, recording, releaseAll]);
+  }, [release, recording, playing, releaseAll]);
 
   // Releases whatever sounds when `on` or `channel` change and on unmount.
   useEffect(() => {
