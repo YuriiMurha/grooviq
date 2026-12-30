@@ -21,10 +21,9 @@ fn independent_backup_and_reuse_count_only_copied_payload() {
     let b = backup_before_save(&path, &backups, 1).unwrap().unwrap();
     let copied = COPIED.replace(0);
     #[cfg(target_os = "macos")]
-    if std::env::var_os("GROOVIQ_EXPECT_APFS").is_some() {
-        assert_eq!(copied, 0, "expected an APFS clone");
-    }
-    assert!(copied == data.len() as u64 || (cfg!(target_os = "macos") && copied == 0));
+    assert_eq!(copied, 0, "expected an APFS clone");
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(copied, data.len() as u64);
     assert!(backup_before_save(&path, &backups, 1).unwrap().is_none());
     assert_eq!(COPIED.get(), 0);
     fs::write(&path, b"later").unwrap();
@@ -37,7 +36,7 @@ fn independent_backup_and_reuse_count_only_copied_payload() {
 #[test]
 fn protected_sources_use_a_writable_prunable_copy() {
     use std::os::unix::fs::PermissionsExt;
-    for kind in ["locked", "read-only", "attribute"] {
+    for kind in ["locked", "read-only"] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("song.grooviq");
         let backups = dir.path().join("backups");
@@ -55,8 +54,7 @@ fn protected_sources_use_a_writable_prunable_copy() {
         };
         match kind {
             "locked" => change("chflags", &["uchg"]),
-            "read-only" => fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap(),
-            _ => change("xattr", &["-w", "org.grooviq.test", "test"]),
+            _ => fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap(),
         }
         let before = fs::metadata(&path).unwrap();
         COPIED.set(0);
@@ -78,6 +76,72 @@ fn protected_sources_use_a_writable_prunable_copy() {
         assert!(!copy.exists());
         assert_eq!(fs::read(next).unwrap(), b"next");
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn tagged_song_clones_and_survives_the_backup_lifecycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tagged.grooviq");
+    let backups = dir.path().join("backups");
+    fs::write(&path, b"first").unwrap();
+    for (name, value) in [
+        (
+            "com.apple.metadata:_kMDItemUserTags",
+            r#"<plist version="1.0"><array><string>Demo</string></array></plist>"#,
+        ),
+        ("com.apple.quarantine", "0081;65000000;Grooviq;"),
+        ("com.apple.lastuseddate#PS", "0000000000000000"),
+    ] {
+        assert!(
+            Command::new("xattr")
+                .args(["-w", name, value])
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    COPIED.set(0);
+    let first = backup_before_save(&path, &backups, 1).unwrap().unwrap();
+    assert_eq!(COPIED.get(), 0);
+    assert!(lock_backup(&first).is_some());
+    let reused = prepare_backup(&path, &backups, 1).unwrap();
+    assert!(reused.candidate.is_none());
+    reused.rollback().unwrap();
+    fs::write(&path, b"next").unwrap();
+    let pending = prepare_backup(&path, &backups, 1).unwrap();
+    let rolled = pending.candidate.clone().unwrap();
+    pending.rollback().unwrap();
+    assert!(!rolled.exists());
+    assert_eq!(fs::read(&first).unwrap(), b"first");
+    let next = backup_before_save(&path, &backups, 1).unwrap().unwrap();
+    assert!(!first.exists());
+    assert_eq!(fs::read(next).unwrap(), b"next");
+    assert_eq!(COPIED.get(), 0);
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    pub(super) static SPOIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unusable_clone_is_removed_before_copying() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("song.grooviq");
+    let backups = dir.path().join("backups");
+    let data = b"keep this revision";
+    fs::write(&path, data).unwrap();
+    COPIED.set(0);
+    SPOIL.set(true);
+    let b = backup_before_save(&path, &backups, 1).unwrap().unwrap();
+    assert!(!SPOIL.get());
+    assert_eq!(COPIED.get(), data.len() as u64);
+    assert_eq!(fs::read(&b).unwrap(), data);
+    assert!(lock_backup(&b).is_some());
+    assert_eq!(fs::read_dir(b.parent().unwrap()).unwrap().count(), 1);
 }
 
 struct Interrupt {

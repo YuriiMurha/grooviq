@@ -105,25 +105,22 @@ fn clone_partial(target: &Path, partial: &Path) -> Option<fs::File> {
     use std::os::{darwin::fs::MetadataExt, fd::AsRawFd, unix::ffi::OsStrExt};
 
     unsafe extern "C" {
-        fn flistxattr(fd: c_int, names: *mut c_char, size: usize, options: c_int) -> isize;
         fn fclonefileat(src: c_int, dir: c_int, name: *const c_char, flags: u32) -> c_int;
     }
 
     let source = fs::File::open(target).ok()?;
     let dir = fs::File::open(partial.parent()?).ok()?;
     let name = CString::new(partial.file_name()?.as_bytes()).ok()?;
-    // Cloning carries flags, mode and extended attributes. Keep backups
-    // writable for reuse and removable for rollback and pruning.
-    let plain = |file: &fs::File| {
+    // macOS may add provenance even to a newly created file. Check mode
+    // and flags for reuse and pruning independently of extended attributes.
+    let usable = |file: &fs::File| {
         let Ok(m) = file.metadata() else { return false };
         m.is_file() && m.st_mode() & 0o600 == 0o600 && m.st_flags() == 0
-            // SAFETY: null with size zero only queries the attribute list length.
-            && unsafe { flistxattr(file.as_raw_fd(), std::ptr::null_mut(), 0, 0) } == 0
     };
     const CLONE_NOOWNERCOPY: u32 = 2;
     // SAFETY: both descriptors and the single NUL-terminated component
     // outlive this call. fclonefileat never replaces an existing name.
-    if !plain(&source)
+    if !usable(&source)
         || unsafe {
             fclonefileat(
                 source.as_raw_fd(),
@@ -135,10 +132,16 @@ fn clone_partial(target: &Path, partial: &Path) -> Option<fs::File> {
     {
         return None;
     }
-    if let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(partial)
-        && plain(&file)
-    {
-        return Some(file);
+    if let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(partial) {
+        #[cfg(test)]
+        if snapshot_tests::SPOIL.replace(false) {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o400))
+                .unwrap();
+        }
+        if usable(&file) {
+            return Some(file);
+        }
     }
     let _ = fs::remove_file(partial);
     None
