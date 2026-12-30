@@ -387,3 +387,47 @@ fn controls_still_require_save_admission() {
     p.process(&mut [0.; 512], 2);
     drain(&c, 0);
 }
+
+#[test]
+fn committing_a_held_fader_allows_undo_back_to_direct_playback() {
+    let (control, mut p) = engine::engine(EngineConfig {
+        sample_rate: 48000.,
+    });
+    let c = Arc::new(Mutex::new(control));
+    let mut s = Session::new(c.clone());
+    edit(&mut s, vec![fader()]).unwrap();
+    p.process(&mut [0.; 1024], 2);
+    assert!(c.lock().unwrap().check_health().is_empty());
+
+    let movement = FaderMove::Level(Some(Level::Db(-3.)));
+    s.fader_live(s.generation(), 0, movement).unwrap();
+    assert!(matches!(
+        s.release_fader(s.generation(), 0, movement, Instant::now()).unwrap(),
+        mixer_edit::FaderRelease::Complete(ack) if ack.changed
+    ));
+    p.process(&mut [0.; 1024], 2);
+    drain(&c, 0);
+    step(&mut s, true);
+    p.process(&mut [0.; 1024], 2);
+    drain(&c, 0);
+    step(&mut s, true);
+    assert_eq!(s.project().mixer.mode, Mode::LegacyDirect);
+    assert_eq!(
+        c.lock().unwrap().state().mix,
+        engine::mixer::MixSetup::LegacyDirect
+    );
+}
+
+// The bank identity check is defensive. No session operation is known to
+// leave a mismatched bank, but a live tempo preview can change the engine BPM.
+#[test]
+fn a_live_tempo_preview_requires_the_full_timeline_on_fader_commit() {
+    let (mut s, c, mut p) = setup();
+    s.tempo_live(s.generation(), Some(140.)).unwrap();
+    assert_eq!(c.lock().unwrap().state().bpm, 140.);
+    assert_eq!(s.project().bpm, 120.);
+    edit(&mut s, vec![fader()]).unwrap();
+    p.process(&mut [0.; 512], 2);
+    drain(&c, 1);
+    assert_eq!(c.lock().unwrap().state().bpm, s.project().bpm);
+}
