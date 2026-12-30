@@ -186,7 +186,7 @@ interface Props {
 /** The rack and optional notes sit above one lower panel, Playlist or Mixer. */
 export function Workspace({ sounds, latest, sampleRate, outputId, playMode, songReader, onError, keyboard, releaseKeys, panelControls, playlist }: Props) {
   const project = useProject();
-  const { view, runFor, stamp } = project;
+  const { view, runFor, stamp, acceptedView } = project;
   const [editor, setEditor] = useState(project);
   if (!sameEditors(editor, project)) setEditor(project);
   const [panels, setPanels] = useState(() => ({ ...INITIAL_WORKSPACE, height: readEditorHeight() }));
@@ -241,8 +241,8 @@ export function Workspace({ sounds, latest, sampleRate, outputId, playMode, song
   useTypingKeyboard(keyboard, channel, onError, { release: releaseKeys, recording: view?.recording ?? false });
 
   const relink = useCallback(
-    (c: ChannelView) => relinkChannel(c, { runFor, stamp }, onError),
-    [runFor, stamp, onError],
+    (c: ChannelView) => relinkChannel(c, { runFor, stamp, acceptedView }, onError),
+    [runFor, stamp, acceptedView, onError],
   );
 
   const openRoll = useCallback((id: number) => {
