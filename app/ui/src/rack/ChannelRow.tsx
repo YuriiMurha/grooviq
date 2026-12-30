@@ -249,7 +249,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
         </button>
         {onNotes && (
           <button type="button" className="instrument-button notes-button"
-            aria-label={notesLabel} data-tooltip={`${notesLabel} (F7)`} aria-expanded={after > 0}
+            aria-label={notesLabel} aria-keyshortcuts="F7" data-tooltip={`${notesLabel} (F7)`} aria-expanded={after > 0}
             data-hint={notesHint} onClick={onNotes}>
             <Icon name="piano" />
             {draw && <span>Draw notes</span>}
@@ -306,7 +306,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
       )}
       {height > 17 && (
         <button type="button" className="instrument-button row-actions" aria-label={`Channel menu for ${name}`}
-          aria-haspopup="menu" aria-expanded={menuOpen} data-tooltip="Channel menu (Shift+F10)"
+          aria-haspopup="menu" aria-keyshortcuts="Shift+F10" aria-expanded={menuOpen} data-tooltip="Channel menu (Shift+F10)"
           data-hint={`Duplicate, edit or remove ${name}.`} onClick={e => onMenu(e.currentTarget)}>
           <Icon name="ellipsis" />
         </button>

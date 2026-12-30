@@ -327,7 +327,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
                 key={ch.id}
                 channel={ch}
                 emptySynth={emptySynth(ch, pattern.cells)}
-                menuOpen={menu?.id === ch.id}
+                menuOpen={menu?.id === ch.id && menu.trigger.matches(".row-actions")}
                 onMenu={(trigger, point) => {
                   if (!point && menu?.trigger === trigger) {
                     setMenu(null);
@@ -348,7 +348,7 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
               />
             ))}
           </div>
-          <SharedTooltip root={rowsRef} disabled={!!menu || dropping} />
+          <SharedTooltip root={rowsRef} />
           {channelMenu}
           <div className="rack-grid" ref={grid} onScroll={event => { gridLeft.current = event.currentTarget.scrollLeft; }}
             style={{ margin: -EDGE, flex: 1 }}>
