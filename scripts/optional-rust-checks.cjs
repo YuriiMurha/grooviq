@@ -5,7 +5,7 @@ const { delimiter, dirname, isAbsolute, join, relative, resolve, sep } = require
 const ROOT_PACKAGES = {
   // The key follows rtsan.yml, which now selects only Linux Loom. Mac Rust runs RTSan.
   rtsan: ["grooviq-engine"],
-  perf: ["grooviq-golden", "grooviq-dsp"],
+  perf: ["grooviq-golden", "grooviq-dsp", "grooviq-offline"],
 };
 const SHARED_FILES = new Set([
   "Cargo.toml", "Cargo.lock", "Makefile", "scripts/optional-rust-checks.cjs",
@@ -66,7 +66,11 @@ function loadPolicy(metadata = readCargoMetadata()) {
       visited.add(pkg);
       // Use paths so renamed dependencies and dependencies for other targets count too.
       for (const dep of pkg.dependencies) {
-        if (dep.path) pending.push(byPath.get(dep.path));
+        if (!dep.path) continue;
+        // The excluded timestretch tree is already covered by offline/.
+        if (pkg.name === "grooviq-offline" &&
+            under(relative(root, dep.path).split(sep).join("/"), "offline/vendor/timestretch")) continue;
+        pending.push(byPath.get(dep.path));
       }
     }
     inputs[workflow] = new Set([...visited].map(pkg => dirs.get(pkg)));

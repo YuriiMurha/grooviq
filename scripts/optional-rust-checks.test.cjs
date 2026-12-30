@@ -10,6 +10,7 @@ const pkg = (name, dir, dependencies = []) => ({
 });
 const packages = [
   pkg("grooviq-engine", "engine", [dep("dsp-alias", "dsp", "dev")]),
+  pkg("grooviq-offline", "offline", [dep("timestretch", "offline/vendor/timestretch")]),
   pkg("grooviq-dsp", "dsp", [dep("new-library", "tools/new-library", "build")]),
   pkg("grooviq-golden", "tests/golden", [dep("grooviq-project", "project")]),
   pkg("grooviq-project", "project", [dep("grooviq-engine", "engine")]),
@@ -40,7 +41,7 @@ test("the current Cargo manifests define the optional input crates", () => {
   const manifestDirs = new Map(metadata.packages.map(pkg => [pkg.name, dirname(pkg.manifest_path)]));
   for (const [workflow, roots] of [
     ["rtsan", ["grooviq-engine"]],
-    ["perf", ["grooviq-golden", "grooviq-dsp"]],
+    ["perf", ["grooviq-golden", "grooviq-dsp", "grooviq-offline"]],
   ]) {
     // Expand all reachable manifests until another pass adds no directories.
     const reachable = new Set(roots.map(name => manifestDirs.get(name)));
@@ -53,6 +54,10 @@ test("the current Cargo manifests define the optional input crates", () => {
       }
     }
     const dirs = new Set([...reachable].map(dir => relative(metadata.workspace_root, dir).split(sep).join("/")));
+    // Nested vendor manifests are included by their enclosing workspace package.
+    for (const dir of dirs) {
+      if (dir.startsWith("offline/vendor/") && dirs.has("offline")) dirs.delete(dir);
+    }
     assert.deepEqual(inputs[workflow], dirs, workflow);
   }
 });
@@ -84,6 +89,8 @@ test("package directories must be inside the checkout and below its root", () =>
 const pathCases = [
   ["engine/src/lib.rs", true, true],
   ["dsp/benches/kernels.rs", true, true],
+  ["offline/benches/warp.rs", false, true],
+  ["offline/vendor/timestretch/src/lib.rs", false, true],
   ["project/src/lib.rs", false, true],
   ["app/src-tauri/src/lib.rs", false, false],
   ["app/src-tauri2/lib.rs", true, true],
