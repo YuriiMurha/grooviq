@@ -1537,6 +1537,9 @@ name = "grooviq-offline"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "rustfft",
+ "sha2",
+ "timestretch",
 ]
 
 [[package]]
@@ -3457,6 +3460,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustfft"
+version = "6.4.1"
+dependencies = [
+ "libm",
+ "num-complex",
+ "num-traits",
+]
+
+[[package]]
 name = "rustix"
 version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4617,6 +4629,22 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "timestretch"
+version = "0.17.0"
+dependencies = [
+ "libm",
+ "timestretch-core",
+]
+
+[[package]]
+name = "timestretch-core"
+version = "0.17.0"
+dependencies = [
+ "libm",
+ "rustfft",
 ]
 
 [[package]]

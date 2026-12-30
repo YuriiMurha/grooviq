@@ -15,6 +15,10 @@ help: ## Show this help
 hooks: ## Point git at .githooks (staged conflict/format checks before each commit)
 	git config core.hooksPath .githooks
 
+.PHONY: import-timestretch
+import-timestretch: ## Rebuild the private offline stretch engine from pinned sources
+	python3 -B offline/import_timestretch.py
+
 .PHONY: merge-train test-merge-train
 BATCH ?= 4
 merge-train: ## Quality only: advance a tested batch (ORDER="12=<approved SHA> 34=<approved SHA>", BATCH=4, optional ACK_MISMATCH=<batch SHA>)
