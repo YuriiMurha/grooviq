@@ -1,3 +1,4 @@
+import { themes, THEME_PREFERENCE_KEY } from "../src/theme/preference";
 import { expect, test, pixelsAt, colourDistance } from "./fixture";
 import { openRoll, sessionNotes, twoChannels, boxSelect, local, nextFrame, canvas } from "./rollHelpers";
 import { humanize } from "../src/roll/transforms";
@@ -88,3 +89,48 @@ test("Feel dismisses with Escape and outside clicks without taking outside focus
   await trigger.click(); const outside=app.getByRole("textbox",{name:"BPM",exact:true});
   await outside.click(); await expect(panel).not.toBeVisible(); await expect(outside).toBeFocused();
 });
+
+test("Feel lets a held note go and keeps typing and edits off the selected notes", async ({ app, mock }) => {
+  await openRoll(app);
+  await boxSelect(app, 10, 70, 1500, 58);
+  const before = await sessionNotes(mock);
+  const calls = (await mock.calls("channel_note")).length;
+  await app.keyboard.down("z");
+  await expect.poll(async () => (await mock.calls("channel_note")).length).toBe(calls + 1);
+  const feel = app.getByLabel("Feel", { exact: true });
+  await feel.press("Enter");
+  const panel = app.getByRole("group", { name: "Transform amounts" });
+  await expect(panel).toBeVisible();
+  await app.keyboard.up("z");
+  await expect.poll(async () => (await mock.calls("channel_note")).at(-1)?.args.on).toBe(false);
+  await app.keyboard.press("x");
+  await app.keyboard.press("Delete");
+  await app.keyboard.press("Escape");
+  await expect(feel).toBeFocused();
+  expect(await mock.calls("channel_note")).toHaveLength(calls + 2);
+  expect(await sessionNotes(mock)).toEqual(before);
+  expect((await mock.view()).canUndo).toBe(false);
+});
+
+for (const { id } of themes) {
+  test(`Feel keeps its controls reachable after toolbar overflow in ${id}`, async ({ app }, info) => {
+    await app.evaluate(({ key, id }) => localStorage.setItem(key, id), { key: THEME_PREFERENCE_KEY, id });
+    await app.reload();
+    await openRoll(app);
+    await app.getByLabel("Feel", { exact: true }).click();
+    const panel = app.getByRole("group", { name: "Transform amounts" });
+    await expect(panel).toBeVisible();
+    for (const width of id === "riso" ? [1280, 450] : [1280]) {
+      await app.setViewportSize({ width, height: width === 450 ? 280 : 800 });
+      await nextFrame(app);
+      await expect.poll(() => panel.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return rect.left >= 8 && rect.right <= innerWidth - 8 && rect.top >= 8 && rect.bottom <= innerHeight - 8;
+      })).toBe(true);
+      for (const knob of await panel.getByRole("slider").all()) await knob.click({ trial: true });
+      await info.attach(`feel-${id}-${width}.png`, { body: await app.screenshot({ scale: "css" }), contentType: "image/png" });
+    }
+    await app.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+  });
+}
