@@ -304,38 +304,64 @@ fn has_onset(
     cancel: &AtomicBool,
 ) -> Result<bool, RenderError> {
     const SIX_DB_POWER: f64 = 3.981_071_705_534_972_2;
-    let width = (input.rate as usize / 200).min(source.len());
-    let history = input.rate as usize * 15 / 1000;
-    let power = |i: usize| {
-        let l = f64::from(input.left[i]);
-        let r = f64::from(input.right[i]);
-        l * l + r * r
-    };
-    let start = source.start;
-    let mut before: f64 = (start.saturating_sub(history)..start).map(power).sum();
-    let mut current: f64 = (start..start + width).map(power).sum();
-    let mut peak = 0f64;
-    let mut rising = 0f64;
-    for i in start..=source.end - width {
-        if i % 1024 == 0 {
-            check(cancel)?;
-        }
-        // Compare mean powers (+6 dB), then discard rises more than
-        // 40 dB below the strongest window in this section.
-        peak = peak.max(current);
-        if current * i.min(history) as f64 > SIX_DB_POWER * before * width as f64 {
-            rising = rising.max(current);
-        }
-        if i + width < source.end {
-            let leaving = power(i);
-            before += leaving;
-            if i >= history {
-                before -= power(i - history);
+    // Stagger 5 ms windows by half a window to catch split attacks.
+    // Accumulate stereo power, difference power and total variation together.
+    let half = input.rate as usize / 400;
+    let mut previous = [0.; 3];
+    let mut history = [[0f64; 2]; 12];
+    let mut pending = [[false; 2]; 2];
+    let mut peak = [0f64; 2];
+    let mut rising = [0f64; 2];
+    let first = source.start - (source.start / half).min(12) * half;
+    for start in (first..source.end).step_by(half) {
+        check(cancel)?;
+        let end = (start + half).min(source.end);
+        let mut block = [0.; 3];
+        for ch in [input.left, input.right] {
+            for i in start..end {
+                let x = f64::from(ch[i]);
+                let d = x - f64::from(ch[i.saturating_sub(1)]);
+                block[0] += x * x;
+                block[1] += d * d;
+                block[2] += d.abs();
             }
-            current += power(i + width) - leaving;
         }
+        let [signal, diff, variation] = if source.len() <= half && start == source.start {
+            block
+        } else {
+            std::array::from_fn(|b| previous[b] + block[b])
+        };
+        previous = block;
+        let power = [signal, diff];
+        // Squared L1 / squared L2 estimates the number of active differences.
+        // A saw or a narrow pulse contributes only a few sharp edges.
+        let dense = variation * variation > 0.2 * half as f64 * diff;
+        for band in 0..2 {
+            let now = power[band];
+            let prior = history[1][band];
+            // Slow swells keep climbing for another window.
+            if pending[1][band] && now <= 1.5 * prior {
+                rising[band] = rising[band].max(prior);
+            }
+            if start >= source.start + half || end == source.end {
+                peak[band] = peak[band].max(now);
+                let loudest = history[1..].iter().map(|p| p[band]).fold(0., f64::max);
+                // A second hat can arrive within the 30 ms history. Compare
+                // dense high-frequency changes to the last 5 ms in that case.
+                let fast = band == 1 && diff > 0.01 * signal;
+                let threshold = if fast { prior } else { loudest };
+                pending[1][band] = (band == 0 || dense) && now > SIX_DB_POWER * threshold;
+                if pending[1][band] && source.end - end < 2 * half {
+                    rising[band] = rising[band].max(now);
+                }
+            }
+        }
+        history.rotate_right(1);
+        history[0] = power;
+        pending.swap(0, 1);
     }
-    Ok(rising > 0. && rising >= peak * 0.0001)
+    // Use each band's own -40 dB floor so bass cannot mask a quiet hat.
+    Ok((0..2).any(|b| rising[b] > 0. && rising[b] >= peak[b] * 0.0001))
 }
 
 pub(crate) fn music(
@@ -549,3 +575,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod onset_tests;
