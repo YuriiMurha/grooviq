@@ -546,6 +546,7 @@ impl Change {
         }
         Self {
             single_clip_edit,
+            action: None,
             pattern_action: None,
             control: None,
             channel: None,
@@ -646,6 +647,7 @@ impl Change {
     }
     pub fn bytes(&self, curves: &mut HashMap<usize, usize>) -> usize {
         let mut n = std::mem::size_of::<Self>()
+            + self.action.as_ref().map_or(0, String::capacity)
             + self.control.as_deref().map_or(0, |control| control.bytes())
             + self.mixer.as_deref().map_or(0, MixerChange::bytes)
             + self
