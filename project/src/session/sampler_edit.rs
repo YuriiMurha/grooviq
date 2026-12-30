@@ -282,8 +282,9 @@ impl SamplerPlanSnapshot {
                     edit.map = edit.map.recut(&starts, used).map_err(|error| {
                         if let crate::sampler_edit::MapError::NoFreeKey { reserved_keys } = error {
                             let room = reserved_keys.count_zeros();
+                            let noun = if room == 1 { "slice" } else { "slices" };
                             invalid(&format!(
-                                "Room for at most {room} slices. Notes in your patterns use the other keys."
+                                "Room for at most {room} {noun}. Notes in your patterns use the other keys."
                             ))
                         } else {
                             bounds(error)

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, type ButtonHTMLAttributes, type PointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { useLatest } from "../controls/gesture";
-import { blockState, reduceBlocks, snapFrame, type BlockGesture, type BlockSound, type SliceBlock } from "./blocks";
+import { blockState, flagStep, reduceBlocks, snapFrame, type BlockGesture, type BlockSound, type SliceBlock } from "./blocks";
 import { sourceIdentity, type FrameRange } from "./blockView";
 import { useBlockDrag } from "./useBlockDrag";
 import type { SliceIntent } from "./useCuts";
@@ -19,6 +19,7 @@ function move(sound: BlockSound, press: PointerPress, event: PointerEvent) {
 }
 
 function timingPreview(sound: BlockSound, held: Press | null, released: SliceIntent | null) {
+  if (held && released) sound = timingPreview(sound, null, released);
   const selected = held?.id ?? released?.selected;
   const gesture = !held ? released?.gesture : "key" in held ? held.key :
     held.frame === undefined ? null : { type: "timing" as const, frame: held.frame };
@@ -32,7 +33,11 @@ function timingPreview(sound: BlockSound, held: Press | null, released: SliceInt
 
 export function useFlags(sound: BlockSound, view: FrameRange, width: number, busy: boolean,
   act: (gesture: BlockGesture, selected: string) => void, released: SliceIntent | null) {
-  const { current, update, finish, draft } = useBlockDrag<Press>(JSON.stringify([sourceIdentity(sound.stamp), view, width, busy]));
+  const { current, update, finish, draft } = useBlockDrag<Press>(JSON.stringify([sourceIdentity(sound.stamp), width, busy]));
+  useLayoutEffect(() => {
+    const press = current();
+    if (press && !("key" in press)) finish();
+  }, [view, current, finish]);
   const submit = useLatest(act);
   useLayoutEffect(() => {
     const held = current();
@@ -77,7 +82,7 @@ export function useFlags(sound: BlockSound, view: FrameRange, width: number, bus
         if (held && (!("key" in held) || held.id !== id || held.key.key !== e.key)) return;
         if (!held && e.repeat) return;
         update({ pointer: -1, id, key: { type: "key", focus: "flag", key: e.key,
-          shiftKey: e.shiftKey, steps: (held?.key.steps ?? 0) + 1 } });
+          frames: (held?.key.frames ?? 0) + flagStep(sound, e.shiftKey) } });
       },
       onKeyUp(e) {
         const held = current();
@@ -88,5 +93,6 @@ export function useFlags(sound: BlockSound, view: FrameRange, width: number, bus
       onBlur: () => finish(-1),
     };
   }, [sound, view, busy, current, update, finish, submit]);
-  return { picture, held: draft?.id, handlers };
+  const follow = draft && "key" in draft ? draft.id : released?.gesture.type === "key" ? released.selected : null;
+  return { picture, held: draft?.id, handlers, follow };
 }

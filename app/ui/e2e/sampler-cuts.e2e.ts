@@ -511,3 +511,67 @@ test.describe("the last two flags", () => {
     await expect(dialog).toHaveCount(0);
   });
 });
+
+test.describe("keyboard timing across the edge of a zoomed view", () => {
+  const song = loop();
+  song.project.bpm = 240;
+  song.project.channels[0].recipe = editor.gestures.recipes.split;
+  test.use({ seed: song });
+
+  test("the view follows the moved flag and Delete never joins its neighbour", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    await dialog.getByRole("button", { name: "Zoom in" }).click();
+    const flag = dialog.getByRole("button", { name: /Join slice 2 / });
+    await flag.focus();
+    await app.keyboard.down("ArrowRight");
+    await app.keyboard.down("ArrowRight");
+    await expect(flag).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => Number(await dialog.getByRole("slider", { name: "Scroll waveform" }).inputValue())).toBeGreaterThan(6000);
+    await app.keyboard.up("ArrowRight");
+    await expect(flag).toBeFocused();
+    await app.keyboard.press("Delete");
+    await expect.poll(() => edits(mock)).toEqual([
+      { kind: "triggers", frames: [0, 6000, 18000] }, { kind: "recut", starts: [0, 6000] },
+    ]);
+  });
+
+  test("panning a focused flag away puts focus on the wave and Delete does nothing", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    await dialog.getByRole("button", { name: "Zoom in" }).click();
+    const wave = dialog.getByRole("group", { name: /slices$/ });
+    await dialog.getByRole("button", { name: /Join slice 2 / }).focus();
+    await wave.dispatchEvent("wheel", { shiftKey: true, deltaY: -5000 });
+    await expect(wave).toBeFocused();
+    await app.keyboard.press("Delete");
+    await nextFrame(app);
+    expect(await edits(mock)).toEqual([]);
+  });
+
+  test("changing Shift during a held arrow preserves the first step", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const flag = dialog.getByRole("button", { name: /Join slice 2 / });
+    await flag.focus();
+    await app.keyboard.down("ArrowRight");
+    await app.keyboard.down("Shift");
+    await app.keyboard.down("ArrowRight");
+    await app.keyboard.up("ArrowRight");
+    await app.keyboard.up("Shift");
+    await expect.poll(() => edits(mock)).toEqual([{ kind: "triggers", frames: [0, 6000, 15048] }]);
+  });
+
+  test("a released flag stays put while a second flag is held", async ({ app, mock }) => {
+    const dialog = await blocks(app);
+    const first = dialog.getByRole("button", { name: /Join slice 3 / });
+    const second = dialog.getByRole("button", { name: /Join slice 2 / });
+    await mock.eval("m => m.holdCommand('sampler_command')");
+    await first.press("ArrowRight");
+    await expect(first).toHaveAccessibleName(/0.188 s/);
+    await second.focus();
+    await app.keyboard.down("ArrowRight");
+    await expect(second).toHaveAccessibleName(/0.313 s/);
+    await expect(first).toHaveAccessibleName(/0.188 s/);
+    await app.keyboard.up("ArrowRight");
+    await mock.eval("m => m.releaseCommand('sampler_command')");
+    await expect.poll(() => edits(mock)).toHaveLength(2);
+  });
+});

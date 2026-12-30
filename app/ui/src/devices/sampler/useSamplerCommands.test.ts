@@ -130,3 +130,47 @@ it("a late refusal after the editor gave up its edit cannot report into another 
   await done;
   expect(errors).not.toHaveBeenCalled();
 });
+
+function heldCuts() {
+  const calls: Array<Extract<Parameters<ReturnType<typeof useSamplerCommands>>[0], { kind: "edit" }>> = [];
+  const release: Array<() => void> = [];
+  const send: ReturnType<typeof useSamplerCommands> = request => {
+    if (request.kind !== "edit") throw Error("unexpected decision");
+    calls.push(request);
+    return new Promise(resolve => release.push(() => resolve(null)));
+  };
+  const editor = renderHook((owner: string) => useCuts(blockSound(state([0, 12000], 1, owner))!, 1, send, vi.fn(), false),
+    { initialProps: source });
+  const start = (frame: number) => { act(() => { void editor.result.current.act({ type: "timing", frame }, "12000"); }); };
+  return { ...editor, calls, release, start };
+}
+
+it("settling the previous edit cannot remove the latest released overlay", async () => {
+  const q = heldCuts();
+  q.start(13000);
+  q.start(14000);
+  await act(async () => q.release[0]());
+  expect(q.result.current.released?.gesture).toEqual({ type: "timing", frame: 14000 });
+  await act(async () => q.release[1]());
+  expect(q.result.current.released).toBeNull();
+});
+
+it("opening a question immediately retires the released overlay", async () => {
+  const q = heldCuts();
+  q.start(13000);
+  expect(q.result.current.released).not.toBeNull();
+  const edit = q.calls[0];
+  act(() => edit.ask!(edit.target, { kind: "recut", starts: [0] }, "question", 1));
+  expect(q.result.current.released).toBeNull();
+  expect(q.result.current.busy).toBe(true);
+  await act(async () => q.release[0]());
+});
+
+it("a relink in the same editor drops pending gestures and their overlays", async () => {
+  const q = heldCuts();
+  q.start(13000);
+  q.rerender("0:9007199254740993:6");
+  expect(q.calls[0].current!()).toBe(false);
+  expect(q.result.current.released).toBeNull();
+  await act(async () => q.release[0]());
+});
