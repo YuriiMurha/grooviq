@@ -13,7 +13,7 @@ REPLAYS = (
 )
 
 
-def verify_replays(report: Path) -> None:
+def verify_replays(report: Path, pairs=REPLAYS) -> None:
     try:
         root = ET.parse(report).getroot()
     except (OSError, ET.ParseError) as error:
@@ -22,7 +22,7 @@ def verify_replays(report: Path) -> None:
     if root.tag != "testsuites" or root.get("name") != "nextest-run":
         raise ValueError(f"Expected a nextest-run JUnit report at {report}")
 
-    for binary, name in REPLAYS:
+    for binary, name in pairs:
         pair = f"{binary} / {name}"
         suites = root.findall(f"testsuite[@name='{binary}']")
         if len(suites) != 1:
@@ -55,14 +55,20 @@ def verify_replays(report: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--grouped", action="store_true")
     args = parser.parse_args()
+    pairs = REPLAYS
+    if args.grouped:
+        from group_tests import mapped, packages, plan
+        layout, _ = plan(packages())
+        pairs = [mapped(layout, *pair) for pair in REPLAYS]
     try:
-        verify_replays(args.report)
+        verify_replays(args.report, pairs)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1
 
-    for binary, name in REPLAYS:
+    for binary, name in pairs:
         print(f"Verified replay: {binary} / {name}")
     return 0
 

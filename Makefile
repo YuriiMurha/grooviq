@@ -376,8 +376,8 @@ test-instruction-profiles: ## Safe profile capture tests (no Rust build or measu
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_capture_instruction_profiles.py
 
 .PHONY: test-verify-nextest-replays
-test-verify-nextest-replays: ## Exercise the required native replay receipt checks
-	python3 -B -m unittest discover -s scripts -p test_verify_nextest_replays.py -v
+test-verify-nextest-replays: ## Exercise Nextest grouping and native replay checks
+	python3 -B -m unittest discover -s scripts -p 'test_*nextest*.py' -v
 
 .PHONY: test-windows-python-policy
 test-windows-python-policy: ## Check that workflows enable UTF-8 for Python on Windows

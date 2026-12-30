@@ -190,13 +190,13 @@ jobs:
         run: python scripts/test_windows_python_utf8.py
       - name: Test the replay report verifier
         if: *full_rust_body
-        run: python -B -m unittest discover -s scripts -p test_verify_nextest_replays.py
+        run: python -B -m unittest discover -s scripts -p 'test_*nextest*.py'
       - name: Run workspace tests
         if: *full_rust_body
         id: nextest
         shell: bash
         # CI workspace tests and doctests override engine and project from opt-level 2 to 1.
-        run: rm -f target/nextest/ci/junit.xml && cargo nextest run --workspace --all-features --profile ci --config profile.test.package.grooviq-project.opt-level=1 --config profile.test.package.grooviq-engine.opt-level=1
+        run: python -B scripts/group_tests.py
       # Unlike the package-scoped local replay command, the workspace unifies features across
       # members, enabling engine profiling for the project replay. Both run the same transcript
       # assertions, which do not test feature absence.
@@ -204,7 +204,7 @@ jobs:
       - name: Verify native semantic replays in the workspace Nextest report
         if: *full_rust_body
         id: nextest_replays
-        run: python scripts/verify_nextest_replays.py target/nextest/ci/junit.xml
+        run: python -B scripts/verify_nextest_replays.py --grouped target/nextest/ci/junit.xml
       # App and project dev-dependencies enable grooviq-engine/test-hooks in --workspace builds.
       # Add a separate -p lint for any crate that gains a test-only feature.
       - name: Default-feature engine test lint
