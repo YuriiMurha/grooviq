@@ -1,4 +1,5 @@
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { flushSync } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import {
   errorText,
@@ -218,7 +219,7 @@ export function ExportDialog({ name, onClose }: Props) {
               </button>
             )}
             {emptySong && <button type="button" className="btn" onClick={() => {
-              onClose();
+              flushSync(onClose);
               bindingFor("playlist")?.run();
             }}>Show Playlist</button>}
             <button type="button" className="btn" data-hint="Closes this window without exporting." onClick={onClose}>
