@@ -1298,6 +1298,11 @@ pub struct Synth {
 }
 
 impl Synth {
+    /// Current control targets in SPEC order, after clamping and stepping, before smoothing.
+    pub fn parameter_targets(&self) -> &[f32] {
+        &self.p
+    }
+
     pub fn new(sample_rate: f32) -> Self {
         let sr = sample_rate.clamp(8000.0, 384_000.0);
         let tables = wavetable::shared();

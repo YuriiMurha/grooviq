@@ -51,6 +51,7 @@ pub struct LiveShared {
     pub(crate) insert_meter: crate::insert_meter::InsertMeterShared,
     pub(crate) mixer_meter: crate::mixer_meter::MixerMeterShared,
     pub(crate) synth: crate::synth_meter::SynthMeterShared,
+    pub(crate) automation: crate::automation_meter::AutomationMeterShared,
     peak_l: AtomicU32,
     peak_r: AtomicU32,
     playing: AtomicBool,
@@ -113,6 +114,20 @@ impl LiveShared {
         self.synth
             .request(instance, self.frames.load(Relaxed).saturating_add(24000));
         self.synth.read(instance)
+    }
+
+    /// Renew the display lease. Discard readings from before a seek, stop or expired lease.
+    pub fn automation_meter(&self, instance: u64) -> Option<crate::AutomationMeter> {
+        let now = self.frame_clock();
+        self.automation.request(instance, now);
+        let capture = self.automation.read(instance)?;
+        // The clock and capture are published separately at each meter boundary.
+        if now.saturating_sub(capture.frames) > crate::automation_meter::INTERVAL
+            || !self.playing.load(SeqCst)
+        {
+            return None;
+        }
+        Some(capture)
     }
 
     pub(crate) fn frame_clock(&self) -> u64 {
@@ -253,6 +268,29 @@ pub fn decode_live(b: &[u8]) -> Option<LiveSnapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automation_read_tolerates_either_publication_order_at_the_capture_boundary() {
+        let shared = LiveShared::default();
+        shared.publish_transport(true, 0, 0);
+        assert!(shared.automation_meter(1).is_none());
+        let interval = crate::automation_meter::INTERVAL;
+        shared.automation.publish(
+            1,
+            interval,
+            0,
+            crate::InstrumentKind::Synth,
+            &[1.0],
+            &[true],
+        );
+        // A read started just before the new capture, or just after the next clock update.
+        for now in [interval - 64, interval * 2] {
+            shared.publish([0.; 2], false, now, 0, 0);
+            assert_eq!(shared.automation_meter(1).unwrap().frames, interval);
+        }
+        shared.publish([0.; 2], false, interval * 2 + 64, 0, 0);
+        assert!(shared.automation_meter(1).is_none());
+    }
 
     #[test]
     fn seek_receipts_match_transport_positions_during_publication() {

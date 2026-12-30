@@ -5,6 +5,14 @@ export type { LiveFrame };
 
 export type { LiveEndpoint } from "../api/generated/contract";
 
+const instrumentTransport = new Set<(frame: LiveFrame | null) => void>();
+
+/** Share the existing stream. A disconnect invalidates in-flight instrument readings. */
+export function subscribeInstrumentTransport(listener: (frame: LiveFrame | null) => void) {
+  instrumentTransport.add(listener);
+  return () => { instrumentTransport.delete(listener); };
+}
+
 export interface ConnectOptions {
   onConnectionChange?: () => void;
   /** The WebSocket class to use (tests pass a fake). */
@@ -46,22 +54,25 @@ export function connectLive(
       if (!frame) return;
       frame.receivedAt = performance.now();
       onFrame(frame);
+      for (const listener of instrumentTransport) listener(frame);
     };
     ws.onclose = () => {
       if (stopped || socket !== ws) return;
-      opts.onConnectionChange?.();
       socket = null;
       timer = setTimeout(open, wait);
       wait = Math.min(wait * 2, max);
+      opts.onConnectionChange?.();
+      for (const listener of instrumentTransport) listener(null);
     };
   };
 
   open();
   return () => {
     stopped = true;
-    opts.onConnectionChange?.();
     if (timer !== null) clearTimeout(timer);
     socket?.close();
     socket = null;
+    opts.onConnectionChange?.();
+    for (const listener of instrumentTransport) listener(null);
   };
 }

@@ -1034,6 +1034,11 @@ pub struct Sampler {
 }
 
 impl Sampler {
+    /// Current control targets in SPEC order, after clamping and stepping, before smoothing.
+    pub fn parameter_targets(&self) -> &[f32] {
+        &self.p
+    }
+
     pub fn new(sample_rate: f32) -> Self {
         let sr = if sample_rate.is_finite() && sample_rate > 0.0 {
             sample_rate

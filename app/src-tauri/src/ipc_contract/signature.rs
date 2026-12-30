@@ -298,6 +298,7 @@ fn signature(
                 | "project_cmds::channel_add"
                 | "project_cmds::channel_duplicate"
                 | "project_cmds::channel_set_sample"
+                | "notes_cmds::automation_meter"
                 | "notes_cmds::channel_add_synth"
                 | "notes_cmds::channel_mix_live"
                 | "mixer_cmds::mixer_fader_live"
@@ -502,6 +503,9 @@ fn ts_type(
             "Array<{}>",
             render_type(value, imports, declarations)?
         )),
+        ("crate::notes_cmds::AutomationCapture", []) => {
+            Ok(declarations.reference::<crate::notes_cmds::AutomationCapture>())
+        }
         ("grooviq_project::session::HistoryHead", []) => {
             Ok(declarations.reference::<grooviq_project::session::HistoryHead>())
         }

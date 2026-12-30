@@ -269,3 +269,333 @@ fn empty_curve_is_inert_and_source_bounds_match_project_contract() {
     c.points[0].tick = MAX_SONG_TICKS as u32 + 1;
     assert!(AutomationSchedule::build(vec![c], &[channel()]).is_err());
 }
+
+#[test]
+fn leased_parameter_readback_tracks_the_device_without_changing_samples() {
+    for (instrument, index, low, high) in [
+        (InstrumentKind::Sampler, 0, 60.2, 65.6),
+        (InstrumentKind::Synth, 1, -1.2, 1.5),
+    ] {
+        let id = ChannelId(1);
+        let instrument_setup = match instrument {
+            InstrumentKind::Sampler => ChannelSetup::sampler(
+                id,
+                Some(std::sync::Arc::new(SampleBuf {
+                    rate: 48000.0,
+                    l: vec![0.25; 48000],
+                    r: vec![0.25; 48000],
+                })),
+                vec![],
+                ChannelMix::default(),
+            ),
+            InstrumentKind::Synth => ChannelSetup::synth(id, vec![], ChannelMix::default()),
+        };
+        let target = AutomationTarget::InstrumentParam {
+            channel: id,
+            instrument,
+            param: index,
+        };
+        let hold = |tick, value| AutomationPoint {
+            tick,
+            value,
+            segment: AutomationSegment::Hold,
+        };
+        let schedule = AutomationSchedule::build(
+            vec![
+                AutomationClip {
+                    target,
+                    priority: 1,
+                    start_tick: 0,
+                    offset_tick: 0,
+                    length_ticks: 220,
+                    points: vec![hold(0, low)],
+                },
+                AutomationClip {
+                    target,
+                    priority: 2,
+                    start_tick: 50,
+                    offset_tick: 80,
+                    length_ticks: 60,
+                    points: vec![hold(0, low), hold(80, high)],
+                },
+            ],
+            std::slice::from_ref(&instrument_setup),
+        )
+        .unwrap();
+        let state = EngineState {
+            bpm: 120.,
+            channels: vec![instrument_setup],
+            playback_mode: PlaybackMode::Song,
+            pattern: PatternData {
+                length: 3840,
+                notes: vec![],
+            },
+            song: SongData {
+                automation: schedule,
+                end_tick: 1000,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let config = EngineConfig {
+            sample_rate: 48000.,
+        };
+        let (mut c, mut p) = engine_with(config, state.clone());
+        let (mut control, mut reference) = engine_with(
+            EngineConfig {
+                sample_rate: 48000.,
+            },
+            state.clone(),
+        );
+        let live = c.live_shared();
+        let instance = c.channel_instance(id).unwrap();
+        assert!(live.automation_meter(instance).is_none());
+        for ctl in [&mut c, &mut control] {
+            ctl.send(Command::Play).unwrap();
+            ctl.send(Command::ChannelNote {
+                channel: id,
+                key: 60,
+                velocity: 0.8,
+                on: true,
+                id: NoteId::live(),
+            })
+            .unwrap();
+        }
+        let mut out = [0.0; 128];
+        let mut dry = [0.0; 128];
+        let mut heard = false;
+        for block in 1..=96 {
+            if block == 17 {
+                for ctl in [&mut c, &mut control] {
+                    ctl.send(Command::SetChannelParam {
+                        channel: id,
+                        index,
+                        value: low + 1.,
+                    })
+                    .unwrap();
+                }
+            }
+            assert_no_alloc::assert_no_alloc(|| p.process(&mut out, 2));
+            reference.process(&mut dry, 2);
+            assert_eq!(out.map(f32::to_bits), dry.map(f32::to_bits));
+            heard |= out.iter().any(|&v| v != 0.);
+            let meter = live.automation_meter(instance);
+            if block < 16 {
+                assert!(meter.is_none());
+                continue;
+            }
+            let m = meter.unwrap();
+            assert_eq!(m.frames, block / 16 * 1024);
+            assert_eq!(m.kind, instrument);
+            let expected = match block / 16 {
+                1 | 3..=5 => Some(low.round()),
+                2 => Some(high.round()),
+                _ => None,
+            };
+            assert_eq!(
+                m.values[index as usize], expected,
+                "{instrument:?} block {block}"
+            );
+            assert_eq!(
+                m.values.iter().flatten().count(),
+                usize::from(expected.is_some())
+            );
+        }
+        assert!(heard);
+        let seek = c.seek_song(50).unwrap();
+        assert_no_alloc::assert_no_alloc(|| p.process(&mut out, 2));
+        assert!(live.automation_meter(instance).is_none());
+        for _ in 1..16 {
+            p.process(&mut out, 2);
+        }
+        let m = live.automation_meter(instance).unwrap();
+        assert_eq!(m.applied_seek_id, seek.get());
+        assert_eq!(m.values[index as usize], Some(high.round()));
+        c.send(Command::Stop).unwrap();
+        p.process(&mut out, 2);
+        assert!(live.automation_meter(instance).is_none());
+        c.send(Command::Play).unwrap();
+        p.process(&mut out, 2);
+        assert!(live.automation_meter(instance).is_none());
+        for _ in 2..16 {
+            p.process(&mut out, 2);
+        }
+        assert!(live.automation_meter(instance).is_some());
+        c.load_state(state).unwrap();
+        let replacement = c.channel_instance(id).unwrap();
+        assert_ne!(replacement, instance);
+        assert!(live.automation_meter(replacement).is_none());
+        p.process(&mut out, 2);
+        assert!(live.automation_meter(instance).is_none());
+    }
+}
+
+#[test]
+fn one_live_lease_switches_between_instruments_in_a_full_rack() {
+    let synth = ChannelId(MAX_CHANNELS as u32);
+    let sampler = ChannelId(synth.0 - 1);
+    let mut channels: Vec<_> = (1..synth.0)
+        .map(|id| ChannelSetup::sampler(ChannelId(id), None, vec![], ChannelMix::default()))
+        .collect();
+    channels.push(ChannelSetup::synth(synth, vec![], ChannelMix::default()));
+    let mut clips = Vec::new();
+    for (channel, instrument) in [
+        (synth, InstrumentKind::Synth),
+        (sampler, InstrumentKind::Sampler),
+    ] {
+        for (i, &(_, _, value)) in instrument.spec().iter().enumerate() {
+            clips.push(AutomationClip {
+                target: AutomationTarget::InstrumentParam {
+                    channel,
+                    instrument,
+                    param: i as u32,
+                },
+                priority: clips.len() as u32 + 1,
+                points: vec![AutomationPoint {
+                    tick: 0,
+                    value,
+                    segment: AutomationSegment::Hold,
+                }],
+                ..clip()
+            });
+        }
+    }
+    let automation = AutomationSchedule::build(clips, &channels).unwrap();
+    let (mut controller, mut processor) = engine_with(
+        EngineConfig {
+            sample_rate: 48000.,
+        },
+        EngineState {
+            channels,
+            playback_mode: PlaybackMode::Song,
+            song: SongData {
+                automation,
+                end_tick: 960,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let live = controller.live_shared();
+    controller.send(Command::Play).unwrap();
+    for (channel, kind, frames) in [
+        (synth, InstrumentKind::Synth, 1024),
+        (sampler, InstrumentKind::Sampler, 2048),
+        (synth, InstrumentKind::Synth, 3072),
+    ] {
+        let instance = controller.channel_instance(channel).unwrap();
+        assert!(live.automation_meter(instance).is_none());
+        for _ in 0..16 {
+            assert_no_alloc::assert_no_alloc(|| processor.process(&mut [0.; 128], 2));
+        }
+        let capture = live.automation_meter(instance).unwrap();
+        assert_eq!(capture.instance, instance);
+        assert_eq!(capture.kind, kind);
+        assert_eq!(capture.frames, frames);
+        assert_eq!(capture.parameters().count(), kind.spec().len());
+        assert_eq!(capture.values.iter().flatten().count(), kind.spec().len());
+    }
+}
+
+fn playing_meter(mode: PlaybackMode, end_tick: u64) -> (Controller, AudioProcessor, u64) {
+    let (mut controller, mut processor) = engine_with(
+        EngineConfig {
+            sample_rate: 48000.,
+        },
+        EngineState {
+            bpm: 120.,
+            playback_mode: mode,
+            channels: vec![channel()],
+            song: SongData {
+                end_tick,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let instance = controller.channel_instance(ChannelId(1)).unwrap();
+    controller.send(Command::Play).unwrap();
+    assert!(
+        controller
+            .live_shared()
+            .automation_meter(instance)
+            .is_none()
+    );
+    processor.process(&mut [0.; 2048], 2);
+    (controller, processor, instance)
+}
+
+#[test]
+fn automation_does_not_survive_the_song_end_or_appear_in_pattern_playback() {
+    // At 120 BPM the song finishes just after the first capture, before the next one.
+    let (controller, mut processor, instance) = playing_meter(PlaybackMode::Song, 42);
+    let live = controller.live_shared();
+    assert!(live.automation_meter(instance).is_some());
+    processor.process(&mut [0.; 128], 2);
+    assert!(!controller.live().playing);
+    assert!(live.automation_meter(instance).is_none());
+
+    let (controller, _processor, instance) = playing_meter(PlaybackMode::Pattern, 960);
+    assert!(controller.live().playing);
+    assert!(
+        controller
+            .live_shared()
+            .automation_meter(instance)
+            .is_none()
+    );
+}
+
+#[test]
+fn changing_the_song_loop_clears_the_capture_until_the_next_boundary() {
+    let (mut controller, mut processor, instance) = playing_meter(PlaybackMode::Song, 960);
+    let live = controller.live_shared();
+    let before = live.automation_meter(instance).unwrap();
+    controller
+        .send(Command::SetSongLoop {
+            region: Some(SongLoop {
+                start_tick: 240,
+                end_tick: 720,
+            }),
+        })
+        .unwrap();
+    for _ in 1..16 {
+        processor.process(&mut [0.; 128], 2);
+        assert!(live.automation_meter(instance).is_none());
+    }
+    processor.process(&mut [0.; 128], 2);
+    let after = live.automation_meter(instance).unwrap();
+    assert_eq!(after.frames, before.frames + 1024);
+    assert_eq!(after.applied_seek_id, before.applied_seek_id);
+}
+
+#[test]
+fn renewing_after_a_lapse_waits_for_a_new_automation_capture() {
+    let (controller, mut processor, instance) = playing_meter(PlaybackMode::Song, 3840);
+    let live = controller.live_shared();
+    assert!(live.automation_meter(instance).is_some());
+    // Let two capture boundaries pass after the 24,000-frame lease ends.
+    for _ in 0..400 {
+        processor.process(&mut [0.; 128], 2);
+    }
+    assert!(controller.live().playing);
+    assert!(live.automation_meter(instance).is_none());
+    assert!(live.automation_meter(instance).is_none());
+    for _ in 0..16 {
+        processor.process(&mut [0.; 128], 2);
+    }
+    assert_eq!(live.automation_meter(instance).unwrap().frames, 27 * 1024);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_fault_retires_the_capture_even_during_an_active_lease() {
+    let (mut controller, mut processor, instance) = playing_meter(PlaybackMode::Song, 960);
+    let live = controller.live_shared();
+    assert!(live.automation_meter(instance).is_some());
+    controller.send(Command::InjectPanic).unwrap();
+    processor.process(&mut [0.; 128], 2);
+    assert_eq!(controller.live().faults, 1);
+    assert!(live.automation_meter(instance).is_none());
+    processor.process(&mut [0.; 2048], 2);
+    assert!(live.automation_meter(instance).is_none());
+}

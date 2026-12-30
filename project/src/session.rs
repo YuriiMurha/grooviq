@@ -4589,6 +4589,7 @@ mod dirty_tests {
     }
 }
 
+mod automated_values;
 mod channel_history;
 pub(crate) mod control_history;
 pub mod placement;

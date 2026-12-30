@@ -94,5 +94,5 @@ export function useDeviceParams(channel: number, stored: Record<string, number>,
     if (action.kind !== "view") owner.current?.cancelAll();
     return (await trimRef.current?.(action)) ?? null;
   }, []);
-  return { value, begin, group, set, cancelAll, hasActiveChanges, trim: trim as GuardedTrim, send: send as GuardedEdit };
+  return { value, moving, begin, group, set, cancelAll, hasActiveChanges, trim: trim as GuardedTrim, send: send as GuardedEdit };
 }
