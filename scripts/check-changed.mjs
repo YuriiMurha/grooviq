@@ -219,7 +219,7 @@ if (workspace || changed.some((path) => ["Makefile", "scripts/check-changed.mjs"
     ".github/workflows/ci-mac-guard.yml", "scripts/ci-mac-guard.cjs",
     "scripts/ci-mac-guard-fixture.cjs", "scripts/ci-mac-guard.test.cjs",
     "scripts/ci-mac-rust-shadow.cjs", "scripts/ci-mac-rust-shadow.test.cjs",
-    ".github/actions/setup-ui-node/action.yml", ".github/workflows/ci.yml", ".github/workflows/ci-mac-full.yml",
+    ".github/actions/setup-ui-node/action.yml", ".github/workflows/ci.yml", ".github/workflows/ci-mac-full.yml", ".github/workflows/ci-windows-budgets.yml",
     ".github/workflows/rtsan.yml", ".github/actions/rtsan/action.yml", "engine/tests/no_alloc.rs"].includes(path)))
   step("macOS Rust batch receipt policy tests", "make", ["ci-mac-rust-shadow-test"]);
 const uiDir = join(root, "app", "ui");
