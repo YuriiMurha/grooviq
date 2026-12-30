@@ -887,3 +887,182 @@ fn parameter_readback_is_read_only_and_fenced_across_reused_channel_ids() {
         previous = Some(capture.instance);
     }
 }
+
+fn rank(c: &Clip) -> u32 {
+    let ClipContent::Automation { priority, .. } = c.content else {
+        panic!()
+    };
+    priority
+}
+
+#[test]
+fn ordering_matches_every_overlapping_pair_and_keeps_fragments_together() {
+    use std::collections::BTreeSet;
+    let mut seed = 1556_u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed >> 10
+    };
+    for count in [1, 2, 7, 40, 200] {
+        for _ in 0..15 {
+            let mut p = project();
+            let template = p.arrangement.clips[0].clone();
+            p.arrangement.clips.clear();
+            p.arrangement.tracks.push(PlaylistTrack {
+                id: 8,
+                ..p.arrangement.tracks[0].clone()
+            });
+            let mut ids = vec![];
+            let mut chosen = BTreeSet::new();
+            for i in 0..count {
+                let layer = i / 2;
+                let priority = 1000 + layer;
+                let id = i + 10;
+                if random() % 3 == 0 {
+                    ids.push(id);
+                    chosen.insert(priority);
+                }
+                p.arrangement.clips.push(Clip {
+                    id,
+                    track: if random() % 2 == 0 { 2 } else { 8 },
+                    start_tick: u64::from(random() % 100 + (i % 2) * 144),
+                    content: ClipContent::Automation {
+                        target: if layer % 3 == 0 {
+                            volume()
+                        } else {
+                            AutomationTarget::ChannelPan { channel: 1 }
+                        },
+                        priority,
+                        offset_tick: 0,
+                        length_ticks: u64::from(1 + random() % 45),
+                        points: points(&template).clone(),
+                    },
+                    ..template.clone()
+                });
+            }
+            p.next_id = u32::MAX;
+            p.arrangement.clips.reverse();
+            for front in [true, false] {
+                let op = if front {
+                    Op::BringAutomationToFront { clips: ids.clone() }
+                } else {
+                    Op::SendAutomationToBack { clips: ids.clone() }
+                };
+                let mut next = p.clone();
+                arrangement_edit::apply(&mut next, vec![op.clone()]).unwrap();
+                let before = &p.arrangement.clips;
+                let after = &next.arrangement.clips;
+                assert_eq!(next.next_id, p.next_id);
+                assert_eq!(
+                    before.iter().map(rank).collect::<BTreeSet<_>>(),
+                    after.iter().map(rank).collect()
+                );
+                let mut change = false;
+                for (i, a) in before.iter().enumerate() {
+                    let ClipContent::Automation {
+                        target,
+                        length_ticks,
+                        ..
+                    } = &a.content
+                    else {
+                        unreachable!()
+                    };
+                    assert_eq!(a.id, after[i].id);
+                    for (j, b) in before[..i].iter().enumerate() {
+                        let ClipContent::Automation {
+                            target: other,
+                            length_ticks: length,
+                            ..
+                        } = &b.content
+                        else {
+                            unreachable!()
+                        };
+                        if target != other {
+                            continue;
+                        }
+                        let x = chosen.contains(&rank(a));
+                        let y = chosen.contains(&rank(b));
+                        let overlap = a.start_tick < b.start_tick + length
+                            && b.start_tick < a.start_tick + length_ticks;
+                        let expected = if x == y {
+                            rank(a).cmp(&rank(b))
+                        } else if overlap {
+                            (x == front).cmp(&(y == front))
+                        } else {
+                            continue;
+                        };
+                        change |= expected != rank(a).cmp(&rank(b));
+                        assert_eq!(rank(&after[i]).cmp(&rank(&after[j])), expected);
+                    }
+                }
+                assert_eq!(p != next, change);
+                let once = next.clone();
+                arrangement_edit::apply(&mut next, vec![op]).unwrap();
+                assert_eq!(once, next);
+            }
+        }
+    }
+}
+
+#[test]
+fn order_roundtrips_with_one_named_step_and_changes_the_song_render() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = project();
+    let mut other = p.arrangement.clips[0].clone();
+    other.id = 6;
+    other.name = "Rise".into();
+    let ClipContent::Automation {
+        priority, points, ..
+    } = &mut other.content
+    else {
+        unreachable!()
+    };
+    *priority = 7;
+    *points = vec![point(10, 1., SegmentMode::Hold)].into();
+    p.arrangement.clips.push(other);
+    p.next_id = 8;
+    let mut s = session(p, dir.path());
+    let path = dir.path().join("song.grooviq");
+    let backups = dir.path().join("backups");
+    s.save(Some(&path), &backups).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    s.open(&path, load(&path).unwrap(), DecodedSamples::default())
+        .unwrap();
+    let render = |s: &Session| {
+        engine::render_offline_with(
+            CONFIG,
+            s.checked_export_state().unwrap(),
+            &[(0, engine::Command::Play)],
+            2496,
+            64,
+        )
+    };
+    let initial = s.project().clone();
+    let before = render(&s);
+    assert!(before[2048..].iter().any(|x| x.abs() > 0.001));
+    let front = parse_batch(r#"[{"kind":"bringAutomationToFront","clips":[3]}]"#).unwrap();
+    let back = parse_batch(r#"[{"kind":"sendAutomationToBack","clips":[3]}]"#).unwrap();
+    edit(&mut s, back.clone()).unwrap();
+    assert!(s.history_head(true).is_none());
+    edit(&mut s, front.clone()).unwrap();
+    let changed = s.project().clone();
+    let after = render(&s);
+    assert!(after[2048..].iter().all(|x| *x == 0.));
+    let head = s.history_head(true).unwrap();
+    assert_eq!(head.label, "Bring Volume to front");
+    edit(&mut s, front).unwrap();
+    assert_eq!(s.history_head(true).unwrap(), head);
+    for undo in [true, false] {
+        let at = s.arrangement_version();
+        s.step_project_history(at.generation, at.revision, undo, Instant::now())
+            .unwrap();
+        assert_eq!(s.project(), if undo { &initial } else { &changed });
+        assert_eq!(&render(&s), if undo { &before } else { &after });
+        assert_eq!(s.history_head(!undo).unwrap().label, head.label);
+    }
+    edit(&mut s, back).unwrap();
+    assert_eq!(s.history_head(true).unwrap().label, "Send Volume to back");
+    assert_eq!(s.project(), &initial);
+    s.save(Some(&path), &backups).unwrap();
+    assert!(std::fs::read(&path).unwrap() == bytes);
+}

@@ -538,7 +538,7 @@ impl Project {
                 .windows(2)
                 .any(|p| p[0].0 != p[1].0 || p[0].2 > p[1].1)
             {
-                return Err("Automation fragments sharing a priority must use one target and remain disjoint; copy to create a new layer.".into());
+                return Err("Cut automation clips must move the same knob and stay apart. Copy a clip to create a new layer.".into());
             }
         }
         let mut total = 0usize;
@@ -669,144 +669,82 @@ impl Project {
     }
 }
 impl Arrangement {
-    /// Reorders existing automation layers without allocating new identities.
-    /// Priorities are a shared project id space, so the operation permutes the
-    /// currently occupied priority values instead of searching for a gap.
     pub(crate) fn reorder_automation_layers(
         &mut self,
-        selected: &[u32],
+        clips: &[u32],
         front: bool,
-    ) -> Result<bool, String> {
-        if selected.is_empty() {
-            return Ok(false);
-        }
-        let selected: HashSet<_> = selected.iter().copied().collect();
-        let mut layers: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-        for (index, clip) in self.clips.iter().enumerate() {
-            if let ClipContent::Automation { priority, .. } = clip.content {
-                layers.entry(priority).or_default().push(index);
-            }
-        }
-        let priorities: Vec<u32> = layers.keys().copied().collect();
-        let mut layer_index = HashMap::new();
-        for (index, priority) in priorities.iter().copied().enumerate() {
-            layer_index.insert(priority, index);
-        }
-        let mut selected_layers = HashSet::new();
+    ) -> Result<(), String> {
+        use std::collections::BTreeSet;
+        let mut ids: HashSet<_> = clips.iter().copied().collect();
+        let mut selected = HashSet::new();
+        let mut targets = BTreeMap::new();
         for clip in &self.clips {
-            if selected.contains(&clip.id)
-                && let ClipContent::Automation { priority, .. } = clip.content
+            if let ClipContent::Automation {
+                priority,
+                target,
+                length_ticks,
+                ..
+            } = &clip.content
             {
-                selected_layers.insert(priority);
+                if ids.remove(&clip.id) {
+                    selected.insert(*priority);
+                }
+                let edges = targets.entry(target).or_insert_with(Vec::new);
+                edges.push((clip.start_tick, true, *priority));
+                edges.push((
+                    clip.start_tick.saturating_add(*length_ticks),
+                    false,
+                    *priority,
+                ));
             }
         }
-        if selected_layers.is_empty() {
-            return Err("Bring to front and Send to back require automation clips".into());
+        if !ids.is_empty() || clips.len() > MAX_CLIPS {
+            return Err("Select existing automation clips to change their order.".into());
         }
 
-        let overlaps = |left: &Clip, right: &Clip| {
-            let (
-                ClipContent::Automation {
-                    target: left_target,
-                    ..
-                },
-                ClipContent::Automation {
-                    target: right_target,
-                    ..
-                },
-            ) = (&left.content, &right.content)
-            else {
-                return false;
-            };
-            if left_target != right_target {
-                return false;
+        // A cut shares one layer across fragments. Only the extreme active ranks
+        // are needed to find an inversion, even if all 100,000 clips overlap.
+        let wins = |rank: &u32| selected.contains(rank) == front;
+        let mut replacements = HashMap::new();
+        for mut edges in targets.into_values() {
+            edges.sort_unstable(); // End before start at a shared tick.
+            let mut active = [BTreeSet::new(), BTreeSet::new()];
+            let (mut low, mut high) = (u32::MAX, 0);
+            for &(_, start, rank) in &edges {
+                let set = &mut active[usize::from(wins(&rank))];
+                if !start {
+                    set.remove(&rank);
+                    continue;
+                }
+                set.insert(rank);
+                if let (Some(&a), Some(&b)) = (active[1].first(), active[0].last())
+                    && a < b
+                {
+                    low = low.min(a);
+                    high = high.max(b);
+                }
             }
-            let left_end = match &left.content {
-                ClipContent::Automation { length_ticks, .. } => {
-                    left.start_tick.saturating_add(*length_ticks)
-                }
-                _ => return false,
-            };
-            let right_end = match &right.content {
-                ClipContent::Automation { length_ticks, .. } => {
-                    right.start_tick.saturating_add(*length_ticks)
-                }
-                _ => return false,
-            };
-            left.start_tick < right_end && right.start_tick < left_end
-        };
-
-        // Edges point from the lower painted/audio layer to the higher one.
-        // Existing layer order is the tie-breaker, so unrelated layers retain
-        // their order while only required overlaps move.
-        let mut edges = HashSet::<(usize, usize)>::new();
-        for (selected_priority, selected_members) in &layers {
-            if !selected_layers.contains(selected_priority) {
+            if low >= high {
                 continue;
             }
-            for other_priority in &priorities {
-                if selected_priority == other_priority || selected_layers.contains(other_priority) {
-                    continue;
-                }
-                let overlaps_any = selected_members.iter().any(|&left| {
-                    layers[other_priority]
-                        .iter()
-                        .any(|&right| overlaps(&self.clips[left], &self.clips[right]))
-                });
-                if !overlaps_any {
-                    continue;
-                }
-                let left = layer_index[selected_priority];
-                let right = layer_index[other_priority];
-                if front {
-                    edges.insert((right, left));
-                } else {
-                    edges.insert((left, right));
-                }
-            }
+            // Reuse occupied slots so Back works even at the bottom of the shared ID space.
+            let slots: BTreeSet<_> = edges
+                .into_iter()
+                .map(|(_, _, rank)| rank)
+                .filter(|rank| (low..=high).contains(rank))
+                .collect();
+            let mut layers: Vec<_> = slots.iter().copied().collect();
+            layers.sort_by_key(wins);
+            replacements.extend(layers.into_iter().zip(slots));
         }
-        if edges.is_empty() {
-            return Ok(false);
-        }
-        let mut indegree = vec![0usize; priorities.len()];
-        let mut outgoing = vec![Vec::<usize>::new(); priorities.len()];
-        for (from, to) in edges {
-            outgoing[from].push(to);
-            indegree[to] += 1;
-        }
-        let mut ready = std::collections::BTreeSet::new();
-        for (index, degree) in indegree.iter().copied().enumerate() {
-            if degree == 0 {
-                ready.insert(index);
-            }
-        }
-        let mut order = Vec::with_capacity(priorities.len());
-        while let Some(index) = ready.pop_first() {
-            order.push(index);
-            for next in outgoing[index].iter().copied() {
-                indegree[next] -= 1;
-                if indegree[next] == 0 {
-                    ready.insert(next);
-                }
-            }
-        }
-        if order.len() != priorities.len() {
-            return Err("Automation layer order is cyclic".into());
-        }
-        let mut replacement = HashMap::new();
-        for (new_index, old_index) in order.iter().copied().enumerate() {
-            replacement.insert(priorities[old_index], priorities[new_index]);
-        }
-        let mut changed = false;
         for clip in &mut self.clips {
             if let ClipContent::Automation { priority, .. } = &mut clip.content
-                && let Some(next) = replacement.get(priority)
+                && let Some(&next) = replacements.get(priority)
             {
-                changed |= *priority != *next;
-                *priority = *next;
+                *priority = next;
             }
         }
-        Ok(changed)
+        Ok(())
     }
 
     pub(crate) fn ids(&self) -> impl Iterator<Item = u32> + '_ {

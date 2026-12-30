@@ -133,9 +133,35 @@ struct EditFields {
     points: Option<crate::arrangement::Points>,
     target: Option<AutomationTarget>,
     priority: Option<u32>,
-    clips: Option<Vec<u32>>,
+    clips: Option<ClipIds>,
     #[serde(default, deserialize_with = "read_region")]
     region: Option<Option<LoopRegion>>,
+}
+struct ClipIds(Vec<u32>);
+impl<'de> Deserialize<'de> for ClipIds {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Ids;
+        impl<'de> serde::de::Visitor<'de> for Ids {
+            type Value = ClipIds;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a list of clip IDs")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> Result<ClipIds, A::Error> {
+                let mut ids = Vec::new();
+                while let Some(id) = a.next_element()? {
+                    if ids.len() == MAX_CLIPS {
+                        return Err(serde::de::Error::custom("Too many selected clips"));
+                    }
+                    ids.push(id);
+                }
+                Ok(ClipIds(ids))
+            }
+        }
+        d.deserialize_seq(Ids)
+    }
 }
 fn read_region<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -211,10 +237,10 @@ impl<'de> Deserialize<'de> for ArrangementEdit {
                 priority: need(f.priority, "priority")?,
             },
             "bringAutomationToFront" => Self::BringAutomationToFront {
-                clips: need(f.clips, "clips")?,
+                clips: need(f.clips, "clips")?.0,
             },
             "sendAutomationToBack" => Self::SendAutomationToBack {
-                clips: need(f.clips, "clips")?,
+                clips: need(f.clips, "clips")?.0,
             },
             "deleteClip" => Self::DeleteClip {
                 clip: need(f.clip, "clip")?,
@@ -596,7 +622,7 @@ fn apply_ops(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
                     _ => false,
                 };
                 if !compatible {
-                    return Err("Resize must preserve source, target and priority".into());
+                    return Err("Resize must preserve the source, target and layer".into());
                 }
                 let shift = i128::from(start_tick) - i128::from(p.arrangement.clips[i].start_tick);
                 match (old, &mut content) {
@@ -831,31 +857,18 @@ fn apply_ops(p: &mut Project, ops: Vec<ArrangementEdit>) -> Result<Vec<u32>, Str
 }
 
 pub(crate) fn ordering_history_label(ops: &[ArrangementEdit], project: &Project) -> Option<String> {
-    let (clips, verb) = match ops {
-        [ArrangementEdit::BringAutomationToFront { clips }] => (clips, "Bring"),
-        [ArrangementEdit::SendAutomationToBack { clips }] => (clips, "Send"),
+    let (clips, verb, side) = match ops {
+        [ArrangementEdit::BringAutomationToFront { clips }] => (clips, "Bring", "front"),
+        [ArrangementEdit::SendAutomationToBack { clips }] => (clips, "Send", "back"),
         _ => return None,
     };
-    let names: Vec<_> = clips
-        .iter()
-        .filter_map(|id| project.arrangement.clips.iter().find(|clip| clip.id == *id))
-        .map(|clip| clip.name.as_str())
-        .collect();
-    if names.is_empty() {
-        return Some(format!(
-            "{verb} clips to {}",
-            if verb == "Bring" { "front" } else { "back" }
-        ));
-    }
-    let subject = if names.len() == 1 {
-        names[0].to_owned()
-    } else {
-        format!("{} clips", names.len())
+    let subject = match clips.as_slice() {
+        [id] => project.arrangement.clips[clip(project, *id).ok()?]
+            .name
+            .clone(),
+        _ => format!("{} clips", clips.len()),
     };
-    Some(format!(
-        "{verb} {subject} to {}",
-        if verb == "Bring" { "front" } else { "back" }
-    ))
+    Some(format!("{verb} {subject} to {side}"))
 }
 
 #[derive(Clone, Debug, Serialize)]
