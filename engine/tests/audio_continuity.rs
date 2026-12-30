@@ -141,12 +141,24 @@ fn bank(asset: &AudioAsset, clips: &[AudioClip]) -> AudioSchedule {
 }
 
 fn playing(audio: AudioSchedule, region: Option<SongLoop>) -> (Controller, AudioProcessor) {
+    let (mut c, mut p) = running(audio, region, 120., 4096);
+    c.send(Command::SetTempo { bpm: 180. }).unwrap();
+    p.process(&mut [0.; 8192], 2);
+    (c, p)
+}
+
+fn running(
+    audio: AudioSchedule,
+    region: Option<SongLoop>,
+    bpm: f32,
+    frames: usize,
+) -> (Controller, AudioProcessor) {
     let (mut c, mut p) = engine_with(
         EngineConfig {
             sample_rate: 48000.,
         },
         EngineState {
-            bpm: 120.,
+            bpm,
             playback_mode: PlaybackMode::Song,
             song_loop: region,
             song: SongData {
@@ -158,9 +170,7 @@ fn playing(audio: AudioSchedule, region: Option<SongLoop>) -> (Controller, Audio
         },
     );
     c.send(Command::Play).unwrap();
-    p.process(&mut [0.; 8192], 2);
-    c.send(Command::SetTempo { bpm: 180. }).unwrap();
-    p.process(&mut [0.; 8192], 2);
+    p.process(&mut vec![0.; frames * 2], 2);
     (c, p)
 }
 
@@ -751,61 +761,168 @@ fn deleting_the_last_routed_clip_fades_for_five_ms_at_eight_khz() {
             replace(&mut c, trim.with_tracks(&[(clip.id, 2)]).unwrap());
         }
         p.process(&mut out, 2);
+        let expected_level = if delete { 0.25 } else { 0.5 };
         for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
-            assert_eq!(lr[0], 0.25 * (39usize.saturating_sub(i) as f32 / 39.));
+            assert_eq!(
+                lr[0],
+                expected_level * (39usize.saturating_sub(i) as f32 / 39.)
+            );
         }
     }
 }
 
 #[test]
-fn undoing_removal_before_render_does_not_double_the_restarted_clip() {
-    let asset = ramp();
-    let clip = main_clip();
-    let original = bank(&asset, &[clip]);
-    let (mut c, mut p) = playing(original, None);
-    replace(&mut c, AudioSchedule::default());
-    replace(&mut c, bank(&asset, &[clip]));
-    let mut out = [0.; 4 * BLOCK];
-    p.process(&mut out, 2);
-    // Loss of the mapping restarts at transport, just once.
-    for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
-        assert!(
-            (lr[0] - (6811. + i as f32) / 1_000_000.).abs() < 1e-8,
-            "frame {i}: {}",
-            lr[0]
-        );
+fn slice_and_left_trim_behind_the_playhead_continue_once() {
+    // At 180 BPM tick 246 is output frame 4100, or source frame 3766.875 at 44.1 kHz.
+    for (bpm, rate, cut, frames, reverse, looping) in [
+        (120., 48000, 4075, 4096, false, false),
+        (120., 48000, 4075, 4096, true, false),
+        (180., 44100, 3766, 4160, false, false),
+        (120., 48000, 4075, 6400 + 4096, false, true),
+        (120., 48000, 4150, 4096, false, false),
+    ] {
+        let mut asset = ramp();
+        asset.source_rate = rate;
+        Arc::get_mut(asset.decoded.as_mut().unwrap()).unwrap().rate = rate as f32;
+        let region = looping.then_some(SongLoop {
+            start_tick: 0,
+            end_tick: 256,
+        });
+        let clip = AudioClip {
+            start_tick: 0,
+            source_end: 6000,
+            reverse,
+            ..main_clip()
+        };
+        let mut left = clip;
+        let mut right = clip;
+        right.start_tick =
+            (cut as f64 / f64::from(rate) * f64::from(bpm) * 960. / 60.).ceil() as u64;
+        if reverse {
+            left.source_start = clip.source_end - cut;
+            right.source_end = left.source_start;
+        } else {
+            left.source_end = cut;
+            right.source_start = cut;
+        }
+        let original = bank(&asset, &[clip]);
+        for slice in [true, false] {
+            if !slice && cut > frames as u64 {
+                continue;
+            }
+            let edited = if slice {
+                bank(&asset, &[left, AudioClip { id: 3, ..right }])
+            } else {
+                bank(&asset, &[right])
+            };
+            let baseline = if rate == 44100 { &edited } else { &original };
+            let (mut c, mut p) = running(original.clone(), region, bpm, frames);
+            let (_rc, mut reference) = running(baseline.clone(), region, bpm, frames);
+            replace(&mut c, edited);
+            compare_blocks(&mut p, &mut reference, 4);
+        }
     }
 }
 
 #[test]
-fn a_later_edit_does_not_cancel_a_buffer_replacement_release() {
-    let clip = main_clip();
-    let (mut c, mut p) = playing(bank(&ramp(), &[clip]), None);
-    let replacement = ramp();
-    replace(&mut c, bank(&replacement, &[clip]));
-    let later = AudioClip {
-        id: 3,
-        start_tick: 10000,
-        ..clip
+fn remove_and_undo_resumes_once_and_fades_only_the_older_loop_pass() {
+    let asset = ramp();
+    let clip = AudioClip {
+        start_tick: 0,
+        ..main_clip()
     };
-    replace(&mut c, bank(&replacement, &[clip, later]));
+    let original = bank(&asset, &[clip]);
+    let region = Some(SongLoop {
+        start_tick: 0,
+        end_tick: 160,
+    });
+    let (mut c, mut p) = running(original.clone(), region, 120., 4096);
+    replace(&mut c, AudioSchedule::default());
+    replace(&mut c, original);
     let mut out = [0.; 4 * BLOCK];
     p.process(&mut out, 2);
-    check_replacement(&out, 8168., 6811., 1.);
+    for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
+        let sample = |f: usize| (f + i + 1) as f32 / 1_000_000.;
+        assert_eq!(lr[0], sample(4096) * release_gain(i) + sample(96));
+    }
 }
 
 #[test]
-fn restoring_the_id_with_different_audio_still_releases_the_old_sound() {
-    let clip = main_clip();
-    let (mut c, mut p) = playing(bank(&ramp(), &[clip]), None);
+fn stopped_edit_cannot_replay_a_tail_on_play() {
+    let asset = ramp();
+    let clip = AudioClip {
+        start_tick: 0,
+        ..main_clip()
+    };
+    let original = bank(&asset, &[clip]);
+    let (mut c, mut p) = playing(original.clone(), None);
+    let (mut rc, mut reference) = playing(original.clone(), None);
     replace(&mut c, AudioSchedule::default());
-    let mut replacement = ramp();
-    Arc::get_mut(replacement.decoded.as_mut().unwrap())
-        .unwrap()
-        .l
-        .fill(-0.25);
-    replace(&mut c, bank(&replacement, &[clip]));
-    let mut out = [0.; 4 * BLOCK];
-    p.process(&mut out, 2);
-    check_replacement(&out, 8168., -250000., 0.);
+    for (control, player) in [(&mut c, &mut p), (&mut rc, &mut reference)] {
+        control.send(Command::Stop).unwrap();
+        player.process(&mut [0.; 2 * BLOCK], 2);
+    }
+    replace(&mut c, original);
+    c.send(Command::Play).unwrap();
+    rc.send(Command::Play).unwrap();
+    compare_blocks(&mut p, &mut reference, 4);
+}
+
+#[test]
+fn consecutive_edits_skip_an_inactive_slot_and_keep_the_original_tail() {
+    let asset = ramp();
+    let clip = main_clip();
+    let short = AudioClip {
+        id: 1,
+        source_end: 4100,
+        ..clip
+    };
+    let original = bank(&asset, &[short, clip]);
+    let (mut c, mut p) = running(original.clone(), None, 120., 4096);
+    let (_rc, mut reference) = running(original.clone(), None, 120., 4096);
+    replace(&mut c, bank(&asset, &[short, clip]));
+    // Slot zero ends inside this block, while slot one keeps playing.
+    compare_blocks(&mut p, &mut reference, 1);
+    let trim = AudioClip {
+        source_end: 2000,
+        ..clip
+    };
+    replace(&mut c, bank(&asset, &[short, trim]));
+    replace(&mut c, AudioSchedule::default());
+    replace(&mut c, bank(&asset, &[short, trim]));
+    let mut actual = [0.; 4 * BLOCK];
+    let mut expected = actual;
+    p.process(&mut actual, 2);
+    reference.process(&mut expected, 2);
+    assert!(expected[0] > 0.);
+    for (i, sample) in expected.iter_mut().enumerate() {
+        *sample *= release_gain(i / 2);
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn relinking_the_same_asset_at_the_same_position_switches_once() {
+    let clip = main_clip();
+    for remove in [false, true] {
+        let (mut c, mut p) = running(bank(&ramp(), &[clip]), None, 120., 4096);
+        if remove {
+            replace(&mut c, AudioSchedule::default());
+        }
+        let mut replacement = ramp();
+        Arc::get_mut(replacement.decoded.as_mut().unwrap())
+            .unwrap()
+            .l
+            .fill(0.25);
+        replace(&mut c, bank(&replacement, &[clip]));
+        let later = AudioClip {
+            id: 3,
+            start_tick: 10000,
+            ..clip
+        };
+        replace(&mut c, bank(&replacement, &[clip, later]));
+        let mut out = [0.; 4 * BLOCK];
+        p.process(&mut out, 2);
+        assert!(out.as_chunks::<2>().0.iter().all(|lr| lr[0] == 0.25));
+    }
 }

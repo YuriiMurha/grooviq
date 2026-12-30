@@ -812,7 +812,6 @@ impl Graph {
         let mut previous = &old.song.audio;
         let mut budget = crate::song::RemapBudget::default();
         self.audio = old.audio.clone();
-        self.releases.copy_pending(&old.releases, &self.audio);
         for msg in queued {
             let next = match msg {
                 Msg::SetSong(song, _) => &song.audio,
