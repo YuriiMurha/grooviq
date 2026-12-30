@@ -1,5 +1,5 @@
 //! Fixed-second audio. Voices borrow the immutable bank by index; only SongData owns buffers.
-use crate::{ControlError, MAX_SONG_TICKS, SampleBuf, SongLoop};
+use crate::{BLOCK, ControlError, MAX_SONG_TICKS, SampleBuf, SongLoop};
 use std::sync::Arc;
 pub const MAX_AUDIO_VOICES: usize = 256;
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +20,16 @@ pub struct AudioClip {
     pub reverse: bool,
     pub fade_in: u64,
     pub fade_out: u64,
+}
+impl AudioClip {
+    fn origin(self) -> (u32, bool, u64) {
+        let start = if self.reverse {
+            self.source_end
+        } else {
+            self.source_start
+        };
+        (self.asset, self.reverse, start)
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioDiagnostic {
@@ -61,9 +71,9 @@ struct Exchange {
     previous: std::sync::Weak<Bank>,
     revision: u64,
     positions: Vec<u32>,
-    // Several banks can arrive before one render. Only resume entries added
-    // since the last render, even when the most recent edit kept them.
-    born: Vec<u64>,
+    // Only new or extended entries can need a start. A tempo change alone
+    // can put a naturally finished clip back under the playhead.
+    resume_since: Vec<u64>,
 }
 
 impl AudioSchedule {
@@ -76,13 +86,9 @@ impl AudioSchedule {
             self.exchange.clone_from(&old.exchange);
             return;
         }
-        if self.is_empty() || old.is_empty() {
-            self.exchange = None;
-            return;
-        }
         let revision = old.revision() + 1;
         let mut positions = vec![u32::MAX; old.bank.entries.len()];
-        let mut born = vec![revision; self.bank.entries.len()];
+        let mut resume_since = vec![revision; self.bank.entries.len()];
         let mut prior = old.bank.entries.iter().enumerate().peekable();
         let key = |entry: &Entry| (entry.clip.start_tick, entry.clip.id);
         for (j, b) in self.bank.entries.iter().enumerate() {
@@ -92,32 +98,25 @@ impl AudioSchedule {
             let Some((i, a)) = prior.next_if(|(_, a)| key(a) == key(b)) else {
                 continue;
             };
-            let source = |c: AudioClip| {
-                (
-                    c.asset,
-                    c.reverse,
-                    if c.reverse {
-                        c.source_end
-                    } else {
-                        c.source_start
-                    },
-                )
-            };
             let left = &old.bank.assets[a.asset];
             let right = &self.bank.assets[b.asset];
-            if source(a.clip) == source(b.clip)
+            if a.clip.origin() == b.clip.origin()
                 && left.source_rate == right.source_rate
                 && matches!((&left.decoded, &right.decoded), (Some(l), Some(r)) if Arc::ptr_eq(l,r))
             {
                 positions[i] = j as u32;
-                born[j] = old.exchange.as_ref().map_or(0, |x| x.born[i]);
+                if b.clip.source_end - b.clip.source_start
+                    <= a.clip.source_end - a.clip.source_start
+                {
+                    resume_since[j] = old.exchange.as_ref().map_or(0, |x| x.resume_since[i]);
+                }
             }
         }
         self.exchange = Some(Arc::new(Exchange {
             previous: Arc::downgrade(&old.bank),
             revision,
             positions,
-            born,
+            resume_since,
         }));
     }
 
@@ -360,16 +359,139 @@ impl AudioSchedule {
 #[derive(Clone, Copy, Default)]
 struct Voice {
     entry: usize,
+    cycle: u64,
     seconds: f64,
     frames: u64,
     rate: f32,
     active: bool,
     serial: u64,
 }
+impl Voice {
+    fn position(&self, c: AudioClip, a: &AudioAsset) -> (f64, f64) {
+        let elapsed = if self.rate > 0. {
+            self.frames as f64 / f64::from(self.rate)
+        } else {
+            0.
+        };
+        let progress = (self.seconds + elapsed) * f64::from(a.source_rate);
+        let source = if c.reverse {
+            c.source_end as f64 - 1. - progress
+        } else {
+            c.source_start as f64 + progress
+        };
+        (progress, source)
+    }
+
+    fn finished(&self, c: AudioClip, a: &AudioAsset) -> bool {
+        self.position(c, a).0 >= (c.source_end - c.source_start) as f64
+    }
+
+    fn frame(&mut self, c: AudioClip, a: &AudioAsset, rate: f32) -> Option<[f32; 2]> {
+        if self.rate != rate {
+            if self.rate > 0.0 {
+                self.seconds += self.frames as f64 / f64::from(self.rate);
+            }
+            self.frames = 0;
+            self.rate = rate;
+        }
+        let (progress, source) = self.position(c, a);
+        let length = (c.source_end - c.source_start) as f64;
+        if progress >= length {
+            self.active = false;
+            return None;
+        }
+        let fade_in = if c.fade_in == 0 {
+            1.0
+        } else {
+            (progress / c.fade_in as f64).min(1.0)
+        };
+        let fade_out = if c.fade_out == 0 {
+            1.0
+        } else {
+            ((length - progress) / c.fade_out as f64).min(1.0)
+        };
+        let gain = c.gain * (fade_in * fade_out) as f32;
+
+        self.frames += 1;
+        let b = a.decoded.as_ref()?;
+        let pos = source * f64::from(b.rate) / f64::from(a.source_rate);
+        let lo = c.source_start as f64 * f64::from(b.rate) / f64::from(a.source_rate);
+        let hi = c.source_end as f64 * f64::from(b.rate) / f64::from(a.source_rate);
+        Some([
+            read(&b.l, pos, lo, hi) * gain,
+            read(&b.r, pos, lo, hi) * gain,
+        ])
+    }
+}
+
+// Slots stay in voice order until the next render. A matched trim can still
+// be undone. Only a lost mapping needs samples before the old bank leaves.
+#[derive(Clone, Copy)]
+struct Release {
+    original: Option<(AudioClip, Option<u64>)>,
+    source: f64,
+    samples: [[f32; 2]; BLOCK],
+    len: usize,
+}
+
+impl Release {
+    fn capture(&mut self, mut voice: Voice, clip: AudioClip, asset: &AudioAsset, rate: f32) {
+        self.source = voice.position(clip, asset).1;
+        for frame in self
+            .samples
+            .iter_mut()
+            .take(crate::graph::ramp_len(rate) as usize)
+        {
+            let Some(sample) = voice.frame(clip, asset, rate) else {
+                break;
+            };
+            *frame = sample;
+            self.len += 1;
+        }
+    }
+
+    fn mix(&self, out: &mut impl AudioOut) {
+        let Some((_, track)) = self.original else {
+            return;
+        };
+        let last = self.len.saturating_sub(1);
+        for (i, &[l, r]) in self.samples[..last].iter().enumerate() {
+            let gain = (last - i) as f32 / last as f32;
+            out.add(track, i, l * gain, r * gain);
+        }
+    }
+}
+
+pub(crate) struct Releases {
+    rate: f32,
+    slots: Box<[Release]>,
+    #[cfg(test)]
+    comparisons: usize,
+}
+
+impl Releases {
+    pub(crate) fn new(rate: f32) -> Self {
+        let empty = Release {
+            original: None,
+            source: 0.,
+            samples: [[0.; 2]; BLOCK],
+            len: 0,
+        };
+        Self {
+            rate,
+            slots: vec![empty; MAX_AUDIO_VOICES].into_boxed_slice(),
+            #[cfg(test)]
+            comparisons: 0,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct AudioRuntime {
     voices: [Voice; MAX_AUDIO_VOICES],
     used: usize,
+    #[cfg(test)]
+    resume_comparisons: usize,
     edited_since: Option<u64>,
     next: usize,
     cycle: u64,
@@ -381,6 +503,8 @@ impl Default for AudioRuntime {
         Self {
             voices: [Voice::default(); MAX_AUDIO_VOICES],
             used: 0,
+            #[cfg(test)]
+            resume_comparisons: 0,
             edited_since: None,
             next: 0,
             cycle: 0,
@@ -396,11 +520,15 @@ impl AudioRuntime {
     pub(crate) fn active(&self) -> bool {
         self.voices.iter().any(|v| v.active)
     }
+    pub(crate) fn edited(&self) -> bool {
+        self.edited_since.is_some()
+    }
     pub(crate) fn exchange(
         &mut self,
         old: &AudioSchedule,
         next: &AudioSchedule,
         budget: &mut crate::song::RemapBudget,
+        releases: &mut Releases,
     ) {
         if self.seek || old.shares_bank(next) {
             return;
@@ -417,11 +545,24 @@ impl AudioRuntime {
             self.reset();
             return;
         }
+        let first = !self.edited();
         self.edited_since.get_or_insert(old.revision());
-        for v in &mut self.voices[..self.used] {
+        for (v, release) in self.voices[..self.used].iter_mut().zip(&mut releases.slots) {
+            if first {
+                release.len = 0;
+                release.original = v
+                    .active
+                    .then(|| (old.bank.entries[v.entry].clip, old.route(v.entry)));
+            }
             if v.active {
                 let position = map.positions[v.entry];
                 v.active = position != u32::MAX;
+                if !v.active
+                    && let Some((clip, _)) = release.original
+                {
+                    let asset = &old.bank.assets[old.bank.entries[v.entry].asset];
+                    release.capture(*v, clip, asset, releases.rate);
+                }
                 v.entry = position as usize;
             }
         }
@@ -433,13 +574,44 @@ impl AudioRuntime {
         region: Option<SongLoop>,
         clock: &crate::transport::TransportClock,
         f0: u64,
+        releases: &mut Releases,
         out: &mut impl AudioOut,
     ) {
         if !clock.playing() {
+            self.edited_since = None;
             return;
         }
         let entries = &s.bank.entries;
+        // Resume and frame-zero onsets can reuse or grow the old voice prefix.
+        let serial = self.serial;
+        let pending = &mut releases.slots[..if self.edited() { self.used } else { 0 }];
+        if self.edited() {
+            for (v, release) in self.voices.iter_mut().zip(pending.iter_mut()) {
+                if v.active
+                    && let Some((clip, _)) = release.original
+                {
+                    let e = &entries[v.entry];
+                    let a = &s.bank.assets[e.asset];
+                    if v.finished(e.clip, a) {
+                        release.capture(*v, clip, a, clock.sample_rate());
+                        v.active = false;
+                    }
+                }
+            }
+            // Covered ticks leave rounded frame-zero onsets for the normal start loop.
+            let shift = region.map_or(0, |r| self.cycle * (r.end_tick - r.start_tick));
+            let from = clock.covered().saturating_sub(shift);
+            self.next = entries.partition_point(|e| e.clip.start_tick < from);
+            if region.is_none_or(|r| from < r.end_tick) {
+                self.resume(s, clock.tick_at(f0) - shift as f64, clock.bpm());
+            }
+            self.edited_since = None;
+        }
         if entries.is_empty() {
+            for release in pending.iter() {
+                release.mix(out);
+            }
+            self.reset();
             return;
         }
         if self.seek {
@@ -465,29 +637,10 @@ impl AudioRuntime {
                 if v.active {
                     let e = &entries[v.entry];
                     let a = &s.bank.assets[e.asset];
-                    let elapsed = v.seconds
-                        + if v.rate > 0.0 {
-                            v.frames as f64 / f64::from(v.rate)
-                        } else {
-                            0.0
-                        };
-                    if elapsed * f64::from(a.source_rate)
-                        >= (e.clip.source_end - e.clip.source_start) as f64
-                    {
+                    if v.finished(e.clip, a) {
                         v.active = false;
                     }
                 }
-            }
-            if offset == 0 && self.edited_since.is_some() {
-                // Keep the cycle until the normal loop boundary code runs. Use
-                // covered ticks so a rounded onset at frame zero still starts once.
-                let shift = region.map_or(0, |r| self.cycle * (r.end_tick - r.start_tick));
-                let from = clock.covered().saturating_sub(shift);
-                self.next = entries.partition_point(|e| e.clip.start_tick < from);
-                if region.is_none_or(|r| from < r.end_tick) {
-                    self.resume(s, clock.tick_at(f0) - shift as f64, clock.bpm());
-                }
-                self.edited_since = None;
             }
             if let Some(region) = region {
                 while clock.frame_of(
@@ -515,6 +668,36 @@ impl AudioRuntime {
                 self.next += 1;
                 started = true;
             }
+            if offset == 0 && !pending.is_empty() {
+                // Include onsets at frame zero. A later onset cannot fill the gap before it.
+                for v in &self.voices[..self.used] {
+                    if !v.active || v.serial < serial {
+                        continue;
+                    }
+                    let e = &entries[v.entry];
+                    let source = v.position(e.clip, &s.bank.assets[e.asset]).1;
+                    if let Some(tail) = pending
+                        .iter_mut()
+                        .filter(|t| {
+                            #[cfg(test)]
+                            {
+                                releases.comparisons += 1;
+                            }
+                            t.len > 0
+                                && t.original.is_some_and(|(c, _)| {
+                                    c.asset == e.clip.asset && c.reverse == e.clip.reverse
+                                })
+                                && (t.source - source).abs() <= 1.
+                        })
+                        .min_by_key(|t| t.original.and_then(|(_, track)| track) != s.route(v.entry))
+                    {
+                        tail.len = 0;
+                    }
+                }
+                for release in pending.iter() {
+                    release.mix(out);
+                }
+            }
             if started {
                 self.voices.sort_unstable_by_key(|v| {
                     (
@@ -536,48 +719,9 @@ impl AudioRuntime {
                 let e = &entries[v.entry];
                 let c = e.clip;
                 let a = &s.bank.assets[e.asset];
-                if v.rate != clock.sample_rate() {
-                    if v.rate > 0.0 {
-                        v.seconds += v.frames as f64 / f64::from(v.rate);
-                    }
-                    v.frames = 0;
-                    v.rate = clock.sample_rate();
+                if let Some([l, r]) = v.frame(c, a, clock.sample_rate()) {
+                    out.add(s.route(v.entry), offset, l, r);
                 }
-                let progress =
-                    (v.seconds + v.frames as f64 / f64::from(v.rate)) * f64::from(a.source_rate);
-                let length = (c.source_end - c.source_start) as f64;
-                if progress >= length {
-                    v.active = false;
-                    continue;
-                }
-                let source = if c.reverse {
-                    c.source_end as f64 - 1.0 - progress
-                } else {
-                    c.source_start as f64 + progress
-                };
-                let fade_in = if c.fade_in == 0 {
-                    1.0
-                } else {
-                    (progress / c.fade_in as f64).min(1.0)
-                };
-                let fade_out = if c.fade_out == 0 {
-                    1.0
-                } else {
-                    ((length - progress) / c.fade_out as f64).min(1.0)
-                };
-                let gain = c.gain * (fade_in * fade_out) as f32;
-                if let Some(b) = &a.decoded {
-                    let pos = source * f64::from(b.rate) / f64::from(a.source_rate);
-                    let lo = c.source_start as f64 * f64::from(b.rate) / f64::from(a.source_rate);
-                    let hi = c.source_end as f64 * f64::from(b.rate) / f64::from(a.source_rate);
-                    out.add(
-                        v.entry,
-                        offset,
-                        read(&b.l, pos, lo, hi) * gain,
-                        read(&b.r, pos, lo, hi) * gain,
-                    );
-                }
-                v.frames += 1;
             }
         }
         while self.used > 0 && !self.voices[self.used - 1].active {
@@ -607,7 +751,7 @@ impl AudioRuntime {
                         || schedule
                             .exchange
                             .as_ref()
-                            .is_some_and(|x| x.born[lo] <= revision))
+                            .is_some_and(|x| x.resume_since[lo] <= revision))
                 {
                     return;
                 }
@@ -617,6 +761,19 @@ impl AudioRuntime {
                 if seconds
                     < (e.clip.source_end - e.clip.source_start) as f64 / f64::from(a.source_rate)
                 {
+                    // An extension keeps the existing source clock. A voice carried
+                    // from an earlier pass cannot stand in for the current pass.
+                    if runtime.edited()
+                        && runtime.voices[..runtime.used].iter().any(|v| {
+                            #[cfg(test)]
+                            {
+                                runtime.resume_comparisons += 1;
+                            }
+                            v.active && v.entry == lo && v.cycle == runtime.cycle
+                        })
+                    {
+                        return;
+                    }
                     runtime.start(lo, seconds);
                 }
             } else {
@@ -634,6 +791,7 @@ impl AudioRuntime {
             self.used = self.used.max(i + 1);
             *v = Voice {
                 entry,
+                cycle: self.cycle,
                 seconds,
                 frames: 0,
                 rate: 0.0,
@@ -646,7 +804,7 @@ impl AudioRuntime {
 }
 /// Where the one ordered voice loop accumulates each voice's frame. Real-time safe.
 pub(crate) trait AudioOut {
-    fn add(&mut self, entry: usize, offset: usize, l: f32, r: f32);
+    fn add(&mut self, track: Option<u64>, offset: usize, l: f32, r: f32);
 }
 
 /// The LegacyDirect sum: every voice into one block, in voice order.
@@ -655,7 +813,7 @@ pub(crate) struct Direct<'a>(
     pub(crate) &'a mut [f32; crate::BLOCK],
 );
 impl AudioOut for Direct<'_> {
-    fn add(&mut self, _: usize, offset: usize, l: f32, r: f32) {
+    fn add(&mut self, _: Option<u64>, offset: usize, l: f32, r: f32) {
         self.0[offset] += l;
         self.1[offset] += r;
     }
@@ -664,12 +822,11 @@ impl AudioOut for Direct<'_> {
 /// Each voice into its clip's playlist-track source, in the same voice order; a clip
 /// without a route, or a track the mixer does not name, is not heard.
 pub(crate) struct Routed<'a> {
-    pub(crate) schedule: &'a AudioSchedule,
     pub(crate) sources: &'a mut crate::mixer::SourceBuffers,
 }
 impl AudioOut for Routed<'_> {
-    fn add(&mut self, entry: usize, offset: usize, l: f32, r: f32) {
-        let Some(track) = self.schedule.route(entry) else {
+    fn add(&mut self, track: Option<u64>, offset: usize, l: f32, r: f32) {
+        let Some(track) = track else {
             return;
         };
         let Some(index) = self
@@ -734,6 +891,52 @@ mod tests {
     }
 
     #[test]
+    fn release_matching_budget_is_one_full_scan_per_resumed_voice() {
+        let mut old = bank(MAX_AUDIO_VOICES as u32);
+        Arc::make_mut(&mut old.bank).assets[0].decoded = Some(Arc::new(SampleBuf {
+            rate: 48000.,
+            l: vec![0.001; 48000],
+            r: vec![0.; 48000],
+        }));
+        let mut next = old.clone();
+        for e in &mut Arc::make_mut(&mut next.bank).entries {
+            e.clip.source_start = 2;
+        }
+        next.prepare_exchange(&old);
+        let mut runtime = AudioRuntime::default();
+        let mut releases = Releases::new(48000.);
+        let mut clock = crate::transport::TransportClock::new(48000., 120.);
+        clock.start(0, None);
+        let mut left = [0.; BLOCK];
+        let mut right = [0.; BLOCK];
+        runtime.render(
+            &old,
+            None,
+            &clock,
+            0,
+            &mut releases,
+            &mut Direct(&mut left, &mut right),
+        );
+        clock.mark_covered(BLOCK as u64);
+        runtime.exchange(&old, &next, &mut RemapBudget::default(), &mut releases);
+        for block in [1, 2] {
+            left.fill(0.);
+            runtime.render(
+                &next,
+                None,
+                &clock,
+                block * BLOCK as u64,
+                &mut releases,
+                &mut Direct(&mut left, &mut right),
+            );
+            clock.mark_covered((block + 1) * BLOCK as u64);
+            assert_eq!(runtime.resume_comparisons, 65_536);
+            assert_eq!(releases.comparisons, 65_536);
+            assert!((left[0] - if block == 1 { 0.512 } else { 0.256 }).abs() < 0.00001);
+        }
+    }
+
+    #[test]
     fn a_refused_bank_cannot_supply_indices_for_the_running_bank() {
         let running = bank(2);
         let refused = bank(1);
@@ -745,7 +948,7 @@ mod tests {
         };
         runtime.start(1, 0.1);
         let mut budget = RemapBudget::default();
-        runtime.exchange(&running, &next, &mut budget);
+        runtime.exchange(&running, &next, &mut budget, &mut Releases::new(48000.));
         assert!(runtime.seek && !runtime.active());
         assert!(budget.reserve(PENDING));
     }
@@ -762,7 +965,12 @@ mod tests {
             ..Default::default()
         };
         runtime.start(0, 0.1);
-        runtime.exchange(&running, &next, &mut RemapBudget::default());
+        runtime.exchange(
+            &running,
+            &next,
+            &mut RemapBudget::default(),
+            &mut Releases::new(48000.),
+        );
         assert!(runtime.seek && !runtime.active());
     }
 
@@ -779,7 +987,7 @@ mod tests {
             runtime.start(0, 0.1);
             let mut next = bank(1);
             next.prepare_exchange(&previous);
-            runtime.exchange(&previous, &next, &mut budget);
+            runtime.exchange(&previous, &next, &mut budget, &mut Releases::new(48000.));
             assert_eq!(runtime.seek, last);
             assert!(!budget.reserve(1));
             previous = next;
