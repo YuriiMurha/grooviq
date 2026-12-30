@@ -183,12 +183,12 @@ export function RollToolbar(p: Props) {
             cancel={cancelAmounts}>{amounts}</FeelPopover> : controls}
         </div>
       ))}
-      {p.icons && <div className="more-note-tools" data-tooltip={moreTitle} inert={!hidden.length}>
-        <Menu triggerRef={moreButton} key={String(hidden.length > 0)} label="More note tools" triggerClass="roll-tool more-note-button" hint={moreTitle}
+      {p.icons && <div className="more-note-tools" inert={!hidden.length}>
+        <Menu triggerRef={moreButton} key={String(hidden.length > 0)} label="More note tools" triggerClass="roll-tool more-note-button" tooltip={moreTitle} hint={moreTitle}
           items={hidden.map(item => ({ ...item, shortcut: item.active ? "On" : undefined }))}
           onAction={id => hidden.find(item => item.action === id)?.run()}>
           <Icon name="ellipsis" /><span>More</span>
-          {active.length > 0 && <span className="visually-hidden">Active: {active.join(", ")}</span>}
+          {active.length > 0 && <span aria-hidden="true" className="visually-hidden" />}
         </Menu>
       </div>}
       {detail && <Dialog title={detail} onDismiss={closeDetail}>

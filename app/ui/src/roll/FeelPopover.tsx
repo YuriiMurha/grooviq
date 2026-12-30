@@ -53,21 +53,20 @@ export function FeelPopover({ icons, overflow, cancel, children }: Props) {
         {icons ? <Icon name="sliders-horizontal" /> : "Feel"}
       </summary>
       {open && <AnchoredPanel trigger={trigger} container={details} anchor={anchor} ref={present}
-        className="roll-feel-panel" role="group" aria-label="Transform amounts"
+        className="roll-feel-panel"
         // Floating UI rounds the origin, but the knobs' intrinsic width is fractional.
         collisionPadding={{ top: 8, left: 8, right: 9, bottom: 8 + (document.querySelector(".hintbar")?.clientHeight ?? 0) }}
         onDismiss={escape => {
           close();
           if (escape) anchor.current?.focus({ preventScroll: true });
-        }}>
-        <Base.Popup aria-label="Feel controls" data-project-keys="" finalFocus={false}
+        }}
+        render={<Base.Popup role="group" aria-label="Transform amounts" finalFocus={false}
           onBlur={event => {
             // Base defers outside focus during a pointer gesture. A held knob must
             // retire before a release can commit in another editor.
             if (event.relatedTarget instanceof Node && !details.current?.contains(event.relatedTarget)) close();
-          }}>
-          {children}
-        </Base.Popup>
+          }} />}>
+        {children}
       </AnchoredPanel>}
     </details>
   );

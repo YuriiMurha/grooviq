@@ -90,7 +90,7 @@ test("Feel dismisses with Escape and outside clicks without taking outside focus
   await outside.click(); await expect(panel).not.toBeVisible(); await expect(outside).toBeFocused();
 });
 
-test("Feel lets a held note go and keeps typing and edits off the selected notes", async ({ app, mock }) => {
+test("Feel lets a held note go and keeps playback and the typing keyboard available", async ({ app, mock }) => {
   await openRoll(app);
   await boxSelect(app, 10, 70, 1500, 58);
   const before = await sessionNotes(mock);
@@ -103,13 +103,35 @@ test("Feel lets a held note go and keeps typing and edits off the selected notes
   await expect(panel).toBeVisible();
   await app.keyboard.up("z");
   await expect.poll(async () => (await mock.calls("channel_note")).at(-1)?.args.on).toBe(false);
-  await app.keyboard.press("x");
-  await app.keyboard.press("Delete");
+  const knob = panel.getByRole("slider", { name: "Strum spread" });
+  await expect(knob).toBeFocused();
+  await app.keyboard.press("Space");
+  await expect.poll(async () => (await mock.calls("transport_play")).length).toBe(1);
+  await app.keyboard.press("Space");
+  await expect.poll(async () => (await mock.calls("transport_stop")).length).toBe(1);
+  await app.keyboard.down("x");
+  await expect.poll(async () => (await mock.calls("channel_note")).length).toBe(calls + 3);
+  await app.keyboard.up("x");
+  await expect.poll(async () => (await mock.calls("channel_note")).slice(calls).map(c => c.args.on))
+    .toEqual([true, false, true, false]);
+  await expect(knob).toBeFocused();
   await app.keyboard.press("Escape");
   await expect(feel).toBeFocused();
-  expect(await mock.calls("channel_note")).toHaveLength(calls + 2);
   expect(await sessionNotes(mock)).toEqual(before);
   expect((await mock.view()).canUndo).toBe(false);
+});
+
+test("Shift+Tab from the first knob returns to Feel without closing it", async ({ app }) => {
+  await openRoll(app);
+  const feel = app.getByLabel("Feel", { exact: true });
+  await feel.press("Enter");
+  await expect(app.getByRole("slider", { name: "Strum spread" })).toBeFocused();
+  await app.keyboard.press("Shift+Tab");
+  await expect(feel).toBeFocused();
+  await nextFrame(app);
+  await expect(app.getByRole("group", { name: "Transform amounts" })).toBeVisible();
+  await app.keyboard.press("Escape");
+  await expect(app.getByRole("group", { name: "Transform amounts" })).toBeHidden();
 });
 
 for (const { id } of themes) {
