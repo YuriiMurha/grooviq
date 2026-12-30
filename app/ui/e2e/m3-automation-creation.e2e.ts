@@ -1,3 +1,4 @@
+import { choosePickerOption } from "./listPickerHelpers";
 import { observeNativeChange } from "./patternHelpers";
 import type { Page } from "@playwright/test";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, CurvePoint } from "../src/api/arrangement";
@@ -92,7 +93,7 @@ test("creates a sampler clip on the selected track at loop start, then edits, un
   expect(await readPoints(app, clip)).toEqual([seed]);
 
   const hold = { ...seed, mode: "hold" };
-  await dock.getByRole("combobox", { name: "Interpolation" }).selectOption("hold");
+  await choosePickerOption(app, "Interpolation", "Hold", dock);
   await expect.poll(() => readPoints(app, clip)).toEqual([hold]);
   await expect(canvas).toHaveAttribute("aria-disabled", "false");
 
@@ -468,3 +469,56 @@ test.describe("in a compact workspace with a long target name", () => {
     await expect.poll(async () => (await readArrangement(app)).clips[1].content).toMatchObject({ priority: 8 });
   });
 });
+
+for (const [theme, width] of [["riso", 1280], ["slate-system", 1280], ["riso", 450]] as const) {
+  test(`parameter menu returns to its knob and keeps placement separate in ${theme} at ${width}`, async ({ app, mock }, info) => {
+    await app.evaluate(id => { document.documentElement.dataset.theme = id; }, theme);
+    await openPlaylist(app);
+    const { knob, editor } = await openKnob(app, "Kick");
+    await app.setViewportSize({ width, height: width === 450 ? 280 : 800 });
+    await app.evaluate(() => document.fonts.ready.then(() => true));
+    const action = menuAction(app);
+    const dialog = placementDialog(app);
+    const shot = async (name: string) => info.attach(`${name}-${theme}-${width}.png`, {
+      body: await app.screenshot({ scale: "css" }), contentType: "image/png",
+    });
+    await knob.press("Shift+F10");
+    await expect(action).toBeFocused();
+    await app.keyboard.press("Tab");
+    await expect(action).toBeHidden();
+    await expect(knob).toBeFocused();
+
+    await knob.click({ button: "right" });
+    await expect(action).toBeFocused();
+    await expect(action).toBeInViewport({ ratio: 1 });
+    await shot("parameter");
+    await app.keyboard.press("Enter");
+    const track = dialog.getByRole("button", { name: /^Automation track:/ });
+    await expect(track).toBeFocused();
+    await expect(dialog).toBeInViewport({ ratio: 1 });
+    await track.press("ArrowDown");
+    const list = dialog.getByRole("listbox", { name: "Automation track" });
+    await expect(list).toBeFocused();
+    await expect(list.getByRole("option", { name: "Beat lane" })).toBeInViewport({ ratio: 1 });
+    await shot("placement");
+    await app.keyboard.press("Escape");
+    await expect(list).toBeHidden();
+    await expect(track).toBeFocused();
+    await app.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(knob).toBeFocused();
+
+    await knob.press("Shift+F10");
+    await action.press("Enter");
+    await expect(track).toBeFocused();
+    await app.getByRole("textbox", { name: "BPM" }).dispatchEvent("wheel", { deltaY: 4 });
+    await expect(dialog).toBeHidden();
+    await knob.press("Shift+F10");
+    await expect(action).toBeFocused();
+    await editor.getByRole("button", { name: "Close the Kick sampler" }).evaluate(el => (el as HTMLElement).click());
+    await expect(editor).toBeHidden();
+    await expect(action).toBeHidden();
+    expect(await mock.calls("arrangement_edit")).toHaveLength(0);
+    await expectSilent(mock);
+  });
+}

@@ -573,7 +573,7 @@ export function App({ resume = false }: { resume?: boolean }) {
   return (
     <ProjectContext.Provider value={session.context}>
       <AreaRecovery.Provider value={recover}>
-      <AutomationCreation model={playlist} rulerPosition={rulerLive.position}>
+      <AutomationCreation onError={rackError} model={playlist} rulerPosition={rulerLive.position}>
       <div className="app">
         <header className="toolbar">
           {view && (

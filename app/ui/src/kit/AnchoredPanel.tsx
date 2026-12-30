@@ -1,9 +1,10 @@
 import { Popover as Base } from "@base-ui/react/popover";
-import type { RefObject } from "react";
+import { useMemo, useRef, type RefObject } from "react";
+import { useContextDismiss } from "./useContextDismiss";
 
 type Props = Base.Positioner.Props & {
-  trigger: RefObject<HTMLElement | null>;
-  container: Base.Portal.Props["container"];
+  trigger?: RefObject<HTMLElement | null>;
+  container?: Base.Portal.Props["container"];
   onDismiss: (escape: boolean) => void;
 };
 
@@ -13,7 +14,7 @@ export function AnchoredPanel({ trigger, container, onDismiss, ...position }: Pr
     <Base.Root open modal={false} onOpenChange={(open, details) => {
       if (open) return;
       const target = details.event instanceof FocusEvent ? details.event.relatedTarget : details.event.target;
-      if (details.reason !== "escape-key" && target instanceof Node && trigger.current?.contains(target)) return;
+      if (details.reason !== "escape-key" && target instanceof Node && trigger?.current?.contains(target)) return;
       onDismiss(details.reason === "escape-key");
     }}>
       <Base.Portal container={container} style={{ display: "contents" }}>
@@ -22,4 +23,16 @@ export function AnchoredPanel({ trigger, container, onDismiss, ...position }: Pr
       </Base.Portal>
     </Base.Root>
   );
+}
+
+export function PointPopover({ point, dismiss, close, ...props }: Base.Popup.Props & {
+  point: { x: number; y: number }; dismiss: () => void; close: () => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const anchor = useMemo(() => ({ getBoundingClientRect: () => new DOMRect(point.x, point.y) }), [point]);
+  useContextDismiss(panel, dismiss, true);
+  return <AnchoredPanel anchor={anchor} sideOffset={0} className="kit-menu-position" onDismiss={escape => escape ? close() : dismiss()}>
+    <Base.Popup ref={panel} finalFocus={false} {...props}
+      initialFocus={() => panel.current?.querySelector<HTMLElement>('button:not([aria-disabled="true"]):not([disabled])') ?? null} />
+  </AnchoredPanel>;
 }

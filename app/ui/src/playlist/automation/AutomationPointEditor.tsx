@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { ArrangementOperation, ArrangementStamp, CurvePoint } from "../../api/arrangement";
+import { ListPicker } from "../../layout/ListPicker";
 import { registerGestureCancellation } from "../../project/pending";
 import { isProjectReplacing, projectGeneration } from "../../project/replacement";
 import { modalIsOpen } from "../../project/shortcuts";
@@ -181,17 +182,13 @@ export function AutomationPointEditor({ clip, stamp, curve, disabled, onEdit }: 
           if (insertTick === null || !source || !target) return;
           insert({ tick: insertTick, value: evaluate(source, insertTick) ?? target.default });
         }}>Add point</button>
-        <label>Interpolation
-          <select aria-label="Interpolation" value={selected?.mode ?? ""} disabled={unavailable || !selected}
-            onChange={event => {
-              const mode = event.currentTarget.value;
+        <div className="interpolation">Interpolation
+          <ListPicker label="Interpolation" value={selected?.mode ?? null} placeholder="—" disabled={unavailable || !selected}
+            options={[{ id: "linear", name: "Linear" }, { id: "hold", name: "Hold" }]}
+            onCommit={mode => {
               if (mode === "linear" || mode === "hold") submit(points.map((point, i) => i === index ? { ...point, mode } : point));
-            }}>
-            <option value="" disabled>—</option>
-            <option value="linear">Linear</option>
-            <option value="hold">Hold</option>
-          </select>
-        </label>
+            }} />
+        </div>
         <button type="button" aria-disabled={unavailable || !selected} onClick={() => remove(index)}>Delete point</button>
       </div>
     </header>
