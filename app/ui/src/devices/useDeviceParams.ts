@@ -8,6 +8,10 @@ import { useProject } from "../project/context";
 import { isProjectReplacing, isProjectReplacementPending, onProjectReplaced, onProjectReplacing } from "../project/replacement";
 import { DEAD_GESTURE, DEAD_GROUP, ParamGestures, type Gesture, type GestureGroup } from "./paramGestures";
 import { editorSink, trimSink, type GuardedEdit, type GuardedTrim } from "./paramSink";
+import { SlicePreview } from "./sampler/slicePreview";
+
+export const samplerPreviews = new SlicePreview(requestSampler);
+export function usePatternSteps() { return useProject().view?.pattern.steps ?? 16; }
 
 type SamplerCommand = Extract<SamplerRequest, { kind: "view" | "peaks" | "apply" }>
   | { kind: "analyse"; target: SamplerTarget; signal: AbortSignal }
