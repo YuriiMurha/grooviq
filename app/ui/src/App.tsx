@@ -9,6 +9,7 @@ import { arrangementHistory, stepHistoryHead } from "./api/arrangement";
 import { dispatchGlobalHistory, orderHistoryStep } from "./project/globalHistory";
 import { onProjectReplacing, projectGeneration } from "./project/replacement";
 import { usePatterns } from "./patterns/usePatterns";
+import { playlistChanged, staleArrangement } from "./playlist/refusal";
 import { Playlist } from "./playlist/Playlist";
 import { createRulerLive } from "./playlist/seekReceipt";
 import { usePlaylist } from "./playlist/usePlaylist";
@@ -318,8 +319,13 @@ export function App({ resume = false }: { resume?: boolean }) {
           const notice = sounds.notices.snapshot();
           if (notice?.kind === "added" && notice.token === reply.appliedToken) sounds.notices.hide(notice);
         }
-        if (reply.status === "refused") toast(reply.message, true);
-        else if (reply.status === "unsettled") toast("Pending edits were refused. History was not changed.", true);
+        const step = redo ? "Redo" : "Undo";
+        if (reply.status === "refused") toast(reply.message === staleArrangement ? playlistChanged : reply.message, true);
+        else if (reply.status === "unsettled") toast(`${step} didn’t run because an earlier edit failed. Check your last change before trying again.`, true);
+        else if (reply.status === "applied" && reply.missingPattern) {
+          toast(`${step} went through, but the pattern it changed is gone.`, true);
+          void patterns.reload();
+        }
       }, (error: unknown) => { if (current()) toast(errorText(error), true); });
     };
     // A second press must see both the remaining sounds and the native
@@ -330,7 +336,7 @@ export function App({ resume = false }: { resume?: boolean }) {
     return turn.finally(() => {
       if (soundHistory.current === turn) soundHistory.current = null;
     });
-  }, [session, toast, historyStamp, publishHistory, sounds.model, sounds.notices]);
+  }, [session, toast, historyStamp, publishHistory, sounds.model, sounds.notices, patterns]);
   useEffect(() => trackDrags(window), []);
   const menuHistoryAction = useRef(stepHistory);
   useLayoutEffect(() => { menuHistoryAction.current = stepHistory; }, [stepHistory]);
