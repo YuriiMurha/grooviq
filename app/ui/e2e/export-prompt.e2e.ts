@@ -94,6 +94,18 @@ test("a recorded note during the file prompt still exports the chosen pattern", 
 test.describe("empty Playlist in Song mode", () => {
   test.use({ seed: { project: project(["Kick"], { 1: [0] }) } });
 
+  test("Show Playlist leaves export and focuses the timeline without opening a file picker", async ({ app, mock }) => {
+    await mock.eval("m => { m.state.project.playMode = 'song'; }");
+    await app.keyboard.press("F9");
+    await app.keyboard.press("ControlOrMeta+r");
+    const dialog = app.getByRole("dialog", { name: "Export WAV" });
+    await dialog.getByRole("button", { name: "Show Playlist" }).press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(app.getByRole("group", { name: "Playlist seek ruler" })).toBeFocused();
+    expect(await mock.calls("plugin:dialog|save")).toHaveLength(0);
+    expect(await mock.calls("project_export")).toHaveLength(0);
+  });
+
   test("a pattern alone cannot be exported as a whole song", async ({ app, mock }) => {
     await app.keyboard.press("ControlOrMeta+r");
     const dialog = app.getByRole("dialog", { name: "Export WAV" });
