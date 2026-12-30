@@ -52,3 +52,41 @@ export function closeRequests(
   };
   return { request, stop: () => cancel?.() };
 }
+
+/** The recovery page has no session view. Read the native one after the old
+ * queues drain, and defer a close that overlaps the save picker or write. */
+export function recoveryClose(edits: Promise<boolean>, ask: () => void, leave: () => Promise<unknown>, failed: () => void) {
+  const checking = { current: false };
+  let phase: "ready" | "asking" | "saving" | "exiting" = "ready";
+  let queued = false, stopped = false;
+  const quit = () => {
+    if (stopped || phase === "exiting" || phase === "saving") return;
+    close.stop();
+    const previous = phase;
+    phase = "exiting";
+    void leave().catch(() => { phase = previous; failed(); });
+  };
+  const close = closeRequests(checking, signal => settleForClose(signal, () => edits, () => {}),
+    () => { phase = "asking"; ask(); }, quit);
+  return {
+    quit,
+    request() {
+      if (stopped || checking.current) return;
+      if (phase === "saving") queued = true;
+      else if (phase === "ready") close.request(false, false);
+    },
+    stop() { stopped = true; close.stop(); },
+    async save(write: () => Promise<boolean>) {
+      if (stopped || phase === "exiting" || phase === "saving") return;
+      queued = checking.current;
+      close.stop();
+      phase = "saving";
+      let saved = false;
+      try { saved = await write(); }
+      finally {
+        phase = "ready";
+        if (queued && !stopped) close.request(!saved, false);
+      }
+    },
+  };
+}

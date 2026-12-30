@@ -1,3 +1,4 @@
+import { ErrorArea } from "../kit/ErrorArea";
 import { swapTarget } from "../browser/placement";
 import { WaitingRow, type RackSounds } from "../browser/WaitingRow";
 import { Icon } from "../kit/icons";
@@ -373,15 +374,17 @@ export function ChannelRack({ sounds, latest, resizeRef, sampleRate, playMode, s
             <section className="panel-roll inline-notes" id={editorId} aria-label="Piano roll" {...noteCapture}
               data-hint={`Notes for ${instrument.name}. F6 returns to the rack.`}
               style={{ top: editor.inset + open.top, height: open.height }}>
-              <InlineInstrument key={`${view.generation}:${instrument.id}`} channel={instrument} onError={onError} />
-              <Roll rack={axis} focusRef={focusNotes} channel={instrument.id}
-                songReader={playMode === "song" ? songReader : undefined} latest={latest}
-                sampleRate={sampleRate} keyboard={keyboard} onError={onError} releaseKeys={releaseKeys} />
-              {editor.range && onPreviewHeight && onCommitHeight && (
-                <EditorResize controls={editorId} height={open.height} range={editor.range}
-                  edge={open.top + open.height}
-                  onPreview={onPreviewHeight} onCommit={onCommitHeight} />
-              )}
+              <ErrorArea inline name="Notes" resetKey={`${view.generation}:${instrument.id}`}>
+                <InlineInstrument key={`${view.generation}:${instrument.id}`} channel={instrument} onError={onError} />
+                <Roll rack={axis} focusRef={focusNotes} channel={instrument.id}
+                  songReader={playMode === "song" ? songReader : undefined} latest={latest}
+                  sampleRate={sampleRate} keyboard={keyboard} onError={onError} releaseKeys={releaseKeys} />
+                {editor.range && onPreviewHeight && onCommitHeight && (
+                  <EditorResize controls={editorId} height={open.height} range={editor.range}
+                    edge={open.top + open.height}
+                    onPreview={onPreviewHeight} onCommit={onCommitHeight} />
+                )}
+              </ErrorArea>
             </section>
           )}
         </div>

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { settlePattern } from "../api/patterns";
-import { closeRequests, settleForClose } from "./closeRequest";
+import { closeRequests, recoveryClose, settleForClose } from "./closeRequest";
 import { isProjectTransitioning } from "./pending";
 
 vi.mock("../api/patterns", () => ({ settlePattern: vi.fn(async () => ({ status: "refused" })) }));
@@ -88,4 +88,56 @@ it("asks about a changed project without settling edits or reading patterns", ()
   expect(ask).toHaveBeenCalledOnce();
   expect(settle).not.toHaveBeenCalled();
   expect(settlePattern).not.toHaveBeenCalled();
+});
+
+it("keeps a close request when recovery Save starts during the check", async () => {
+  vi.useFakeTimers();
+  const ask = vi.fn();
+  const leave = vi.fn(async () => {});
+  vi.mocked(settlePattern, { partial: true, deep: true }).mockResolvedValueOnce({
+    status: "applied", state: { view: { dirty: false } },
+  });
+  const guard = recoveryClose(Promise.resolve(true), ask, leave, vi.fn());
+  guard.request();
+  await guard.save(async () => true);
+  await vi.runAllTimersAsync();
+  expect(leave).toHaveBeenCalledOnce();
+  expect(ask).not.toHaveBeenCalled();
+  guard.stop();
+});
+
+it("recovery waits two seconds for edits and a later close cannot answer the question", async () => {
+  vi.useFakeTimers();
+  let resolve!: (ok: boolean) => void;
+  const edits = new Promise<boolean>(done => { resolve = done; });
+  const ask = vi.fn();
+  const exit = vi.fn(async () => {});
+  const guard = recoveryClose(edits, ask, exit, vi.fn());
+  guard.request();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(ask).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ask).toHaveBeenCalledOnce();
+  resolve(true);
+  guard.request();
+  await vi.runAllTimersAsync();
+  expect(settlePattern).not.toHaveBeenCalled();
+  expect(exit).not.toHaveBeenCalled();
+  guard.quit();
+  guard.quit();
+  expect(exit).toHaveBeenCalledOnce();
+  guard.stop();
+});
+
+it("Reload cancels the last page's pending close check", async () => {
+  const ask = vi.fn();
+  const exit = vi.fn(async () => {});
+  const guard = recoveryClose(Promise.resolve(true), ask, exit, vi.fn());
+  guard.request();
+  guard.stop();
+  guard.request();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(ask).not.toHaveBeenCalled();
+  expect(exit).not.toHaveBeenCalled();
+  expect(isProjectTransitioning()).toBe(false);
 });

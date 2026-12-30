@@ -1,3 +1,4 @@
+import { ErrorArea } from "../../kit/ErrorArea";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ArrangementStamp } from "../../api/arrangement";
@@ -108,8 +109,10 @@ export function AutomationCreation({ model, rulerPosition, children }: Props) {
 
   return <AutomationCreationContext.Provider value={{ open, setSelection, registerDeviceGesture, captureEditGuard }}>
     {children}
-    {active && snapshot && createPortal(<CreationMenu request={active} tracks={snapshot.tracks}
-      starts={active.starts} dismiss={dismiss} submit={(track, start) => { void submit(active, track, start); }} />, document.body)}
+    {active && snapshot && createPortal(<ErrorArea name="The automation menu" actions={<button className="btn" onClick={dismiss}>Close</button>}>
+      <CreationMenu request={active} tracks={snapshot.tracks}
+        starts={active.starts} dismiss={dismiss} submit={(track, start) => { void submit(active, track, start); }} />
+    </ErrorArea>, document.body)}
   </AutomationCreationContext.Provider>;
 }
 

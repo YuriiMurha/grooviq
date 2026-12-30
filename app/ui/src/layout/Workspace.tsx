@@ -1,3 +1,4 @@
+import { ErrorArea } from "../kit/ErrorArea";
 import { FindButton } from "../find/FindButton";
 import { useFindBindings } from "../find/bindings";
 import { BrowserResize } from "./BrowserResize";
@@ -61,7 +62,7 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, closedRows:
         toolbar.offsetHeight, parseFloat(getComputedStyle(toolbar).getPropertyValue("--toolbar-h")))
         : { short: false, height: area.clientHeight };
       const next = {
-        width: window.innerWidth, height: area.clientHeight, rack: editing && last ? last.rack : height(".rack"),
+        width: window.innerWidth, height: area.clientHeight, rack: editing && last ? last.rack : height(".rack, .panel-rack > .area-error"),
         playlist, scrollbar, gridBar, short: fit.short, editorHeight: fit.height,
       };
       if (last && last.width === next.width && last.height === next.height &&
@@ -85,7 +86,7 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, closedRows:
     const bind = () => {
       // Re-observing an unchanged ancestor during a resize queues another
       // notification that WebKit cannot deliver in the same frame.
-      const next = new Set(area.querySelectorAll(".rack, .playlist-tools, .playlist-ruler, .playlist-error:has(+ .playlist-tools)"));
+      const next = new Set(area.querySelectorAll(".rack, .panel-rack > .area-error, .playlist-tools, .playlist-ruler, .playlist-error:has(+ .playlist-tools)"));
       for (const node of observed) if (!next.has(node)) observer.unobserve(node);
       for (const node of next) if (!observed.has(node)) observer.observe(node);
       observed = next;
@@ -93,8 +94,14 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, closedRows:
     bind();
     refit.current = () => measure(false);
     window.addEventListener("resize", resize);
-    const structure = new MutationObserver(() => { bind(); measure(true); });
-    for (const node of area.querySelectorAll(".playlist")) structure.observe(node, { childList: true });
+    const structure = new MutationObserver(() => { watch(); bind(); measure(true); });
+    const watch = () => {
+      structure.disconnect();
+      for (const node of area.querySelectorAll(".playlist, .workspace-playlist, .panel-rack")) {
+        structure.observe(node, { childList: true });
+      }
+    };
+    watch();
     return () => { refit.current = null; window.removeEventListener("resize", resize); observer.disconnect(); structure.disconnect(); };
   }, [root, resizeRack]);
   // Fit the intrinsic rack after closing Notes or adding/removing a channel,
@@ -353,39 +360,47 @@ export function Workspace({ sounds, latest, sampleRate, playMode, songReader, on
               <Icon name="sliders-vertical" /><span>Mixer</span>
             </button>
           </div>
-          <FindButton onError={onError} />
+          <ErrorArea name="Find" resetKey={generation}><FindButton onError={onError} /></ErrorArea>
         </>, panelControls)}
-        <BrowserResize viewport={size?.width ?? window.innerWidth} onError={onError}>
-          <SoundBrowser model={sounds.model} focusRef={sounds.focusBrowser} narrow={narrow} startDrag={sounds.startDrag}
-            cancelDrag={sounds.cancelDrag} closeRow={editing ? () => dispatch({ type: "rack" }) : undefined} />
-        </BrowserResize>
+        <ErrorArea inline name="Sounds" resetKey={generation}>
+          <BrowserResize viewport={size?.width ?? window.innerWidth} onError={onError}>
+            <SoundBrowser model={sounds.model} focusRef={sounds.focusBrowser} narrow={narrow} startDrag={sounds.startDrag}
+              cancelDrag={sounds.cancelDrag} closeRow={editing ? () => dispatch({ type: "rack" }) : undefined} />
+          </BrowserResize>
+        </ErrorArea>
         <div ref={area} className="pattern-workspace-content">
           <ProjectContext.Provider value={editor}>
             <div className="workspace-viewport" style={layout ? { flexBasis: layout.rack } : undefined}>
               <div className="workspace">
                 <div className="panel panel-rack" style={{ flex: "1 1 0",
                   "--rack-footer": inline ? `${inline.footer}px` : undefined } as CSSProperties}>
-                  <Rack sounds={sounds} resizeRef={resizeRack} songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode}
-                    onError={onError} onOpenRoll={openRoll} onExpand={expandRoll} onAdded={addChannel} onOpenMixer={openMixerTrack}
-                    editor={inline} onPreviewHeight={setPreviewHeight} onCommitHeight={commitHeight}
-                    focusNotes={focusNotes} keyboard={keyboard} releaseKeys={releaseKeys} />
+                  <ErrorArea inline name="The channel rack" resetKey={generation}>
+                    <Rack sounds={sounds} resizeRef={resizeRack} songReader={songReader} latest={latest} sampleRate={sampleRate} playMode={playMode}
+                      onError={onError} onOpenRoll={openRoll} onExpand={expandRoll} onAdded={addChannel} onOpenMixer={openMixerTrack}
+                      editor={inline} onPreviewHeight={setPreviewHeight} onCommitHeight={commitHeight}
+                      focusNotes={focusNotes} keyboard={keyboard} releaseKeys={releaseKeys} />
+                  </ErrorArea>
                 </div>
               </div>
             </div>
           </ProjectContext.Provider>
           <div id={playlistId} className="workspace-playlist" hidden={mixerVisible} inert={collapsed}
             style={editing && playlistVisible && size ? { "--playlist-track-min": `${TRACK_HEIGHT + size.scrollbar}px` } as CSSProperties : undefined}>
-            <PlaylistVisible.Provider value={playlistVisible}>{playlist}</PlaylistVisible.Provider>
+            <PlaylistVisible.Provider value={playlistVisible}>
+              <ErrorArea inline name="The Playlist" resetKey={generation}>{playlist}</ErrorArea>
+            </PlaylistVisible.Provider>
           </div>
           {collapsed && (
             <button type="button" className="playlist-restore" title="Playlist (F5)"
               onClick={showPlaylist}>Playlist</button>
           )}
           <div id={mixerId} className="mx-workspace-mixer" hidden={!mixerVisible}>
-            {mixerVisible && <MixerPanel key={view.generation} openingChannel={channel} availableHeight={layout?.lower} focusRef={mixerFocus} latestLive={latest}
-              reveal={panels.mixerTarget}
-              renderInsertEditor={(editor, trackName) =>
-                renderBuiltinInsertEditor(editor, { trackName, bpm: view.bpm, timeSignature: view.timeSignature, sampleRate, latestLive: latest })} />}
+            {mixerVisible && <ErrorArea inline name="The mixer" resetKey={generation}>
+              <MixerPanel key={view.generation} openingChannel={channel} availableHeight={layout?.lower} focusRef={mixerFocus} latestLive={latest}
+                reveal={panels.mixerTarget}
+                renderInsertEditor={(editor, trackName) =>
+                  renderBuiltinInsertEditor(editor, { trackName, bpm: view.bpm, timeSignature: view.timeSignature, sampleRate, latestLive: latest })} />
+            </ErrorArea>}
           </div>
         </div>
       </div>
