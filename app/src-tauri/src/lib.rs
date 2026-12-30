@@ -653,6 +653,7 @@ pub fn run() {
             arrangement_cmds::arrangement_mode,
             arrangement_cmds::arrangement_loop,
             arrangement_cmds::arrangement_seek,
+            mixer_cmds::mixer_delay,
             mixer_cmds::mixer_view,
             mixer_cmds::mixer_edit,
             mixer_cmds::mixer_fader_live,

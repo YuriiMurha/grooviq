@@ -1,0 +1,248 @@
+[
+  {
+    "delay": {
+      "masterFrames": 0,
+      "tracks": [
+        {
+          "critical": false,
+          "effectFrames": 0,
+          "inputFrames": 0,
+          "inputs": [],
+          "outputFrames": 0,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 1
+        },
+        {
+          "critical": false,
+          "effectFrames": 0,
+          "inputFrames": 0,
+          "inputs": [],
+          "outputFrames": 0,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 2
+        },
+        {
+          "critical": false,
+          "effectFrames": 0,
+          "inputFrames": 0,
+          "inputs": [
+            {
+              "arrivalFrames": 0,
+              "critical": false,
+              "source": {
+                "main": 1
+              },
+              "waitFrames": 0
+            },
+            {
+              "arrivalFrames": 0,
+              "critical": false,
+              "source": {
+                "main": 2
+              },
+              "waitFrames": 0
+            }
+          ],
+          "outputFrames": 0,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 0
+        }
+      ]
+    },
+    "generation": 0,
+    "revision": 2,
+    "sampleRate": 48000.0
+  },
+  {
+    "delay": {
+      "masterFrames": 49,
+      "tracks": [
+        {
+          "critical": true,
+          "effectFrames": 49,
+          "inputFrames": 0,
+          "inputs": [],
+          "outputFrames": 49,
+          "stageWaitFrames": 0,
+          "stages": [
+            {
+              "arrivalFrames": 0,
+              "critical": true,
+              "detectors": [],
+              "effectFrames": 49,
+              "insert": 1,
+              "waitFrames": 0
+            }
+          ],
+          "track": 1
+        },
+        {
+          "critical": false,
+          "effectFrames": 0,
+          "inputFrames": 0,
+          "inputs": [],
+          "outputFrames": 0,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 2
+        },
+        {
+          "critical": true,
+          "effectFrames": 0,
+          "inputFrames": 49,
+          "inputs": [
+            {
+              "arrivalFrames": 49,
+              "critical": true,
+              "source": {
+                "main": 1
+              },
+              "waitFrames": 0
+            },
+            {
+              "arrivalFrames": 0,
+              "critical": false,
+              "source": {
+                "main": 2
+              },
+              "waitFrames": 49
+            }
+          ],
+          "outputFrames": 49,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 0
+        }
+      ]
+    },
+    "generation": 0,
+    "revision": 3,
+    "sampleRate": 48000.0
+  },
+  {
+    "delay": {
+      "masterFrames": 49,
+      "tracks": [
+        {
+          "critical": true,
+          "effectFrames": 49,
+          "inputFrames": 0,
+          "inputs": [],
+          "outputFrames": 49,
+          "stageWaitFrames": 0,
+          "stages": [
+            {
+              "arrivalFrames": 0,
+              "critical": true,
+              "detectors": [],
+              "effectFrames": 49,
+              "insert": 1,
+              "waitFrames": 0
+            }
+          ],
+          "track": 1
+        },
+        {
+          "critical": false,
+          "effectFrames": 0,
+          "inputFrames": 0,
+          "inputs": [],
+          "outputFrames": 0,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 2
+        },
+        {
+          "critical": true,
+          "effectFrames": 0,
+          "inputFrames": 49,
+          "inputs": [
+            {
+              "arrivalFrames": 49,
+              "critical": true,
+              "source": {
+                "main": 1
+              },
+              "waitFrames": 0
+            },
+            {
+              "arrivalFrames": 0,
+              "critical": false,
+              "source": {
+                "main": 2
+              },
+              "waitFrames": 49
+            }
+          ],
+          "outputFrames": 49,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 0
+        }
+      ]
+    },
+    "generation": 0,
+    "revision": 4,
+    "sampleRate": 48000.0
+  },
+  {
+    "delay": {
+      "masterFrames": 0,
+      "tracks": [
+        {
+          "critical": false,
+          "effectFrames": 0,
+          "inputFrames": 0,
+          "inputs": [],
+          "outputFrames": 0,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 1
+        },
+        {
+          "critical": false,
+          "effectFrames": 0,
+          "inputFrames": 0,
+          "inputs": [],
+          "outputFrames": 0,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 2
+        },
+        {
+          "critical": false,
+          "effectFrames": 0,
+          "inputFrames": 0,
+          "inputs": [
+            {
+              "arrivalFrames": 0,
+              "critical": false,
+              "source": {
+                "main": 1
+              },
+              "waitFrames": 0
+            },
+            {
+              "arrivalFrames": 0,
+              "critical": false,
+              "source": {
+                "main": 2
+              },
+              "waitFrames": 0
+            }
+          ],
+          "outputFrames": 0,
+          "stageWaitFrames": 0,
+          "stages": [],
+          "track": 0
+        }
+      ]
+    },
+    "generation": 0,
+    "revision": 5,
+    "sampleRate": 48000.0
+  }
+]
