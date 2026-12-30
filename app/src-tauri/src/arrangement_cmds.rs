@@ -1015,6 +1015,65 @@ mod tests {
         assert!(response.request.is_none());
     }
     #[test]
+    fn native_import_panic_preserves_history_and_the_next_drop_is_undoable() {
+        let (session, _, track) = media_rig();
+        let session = Arc::new(session);
+        let budget = lock(&session).media_budget();
+        let used = budget.used();
+        let before = lock(&session).project().clone();
+        let history = lock(&session).history_usage();
+        let undo = lock(&session).history_head(true).unwrap().token;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kick.wav");
+        std::fs::write(&path, wav()).unwrap();
+        let cancel = session.clone();
+        let mut attempt = 0;
+        let assets = AudioAssets::with_decode_hook(budget.clone(), move || {
+            attempt += 1;
+            if attempt == 2 {
+                lock(&cancel).cancel_media_ticket(1);
+            }
+            if attempt <= 2 {
+                panic!("injected decoder failure");
+            }
+        });
+
+        let mut previous = None;
+        for cancelled in [false, true] {
+            let response = prepare_import(&session, &assets, track, &path, 1);
+            assert_eq!(response.status, ArrangementStatus::Refused);
+            assert!(!response.changed && response.created_ids.is_empty());
+            assert!(response.request.is_some() && response.request != previous);
+            previous = response.request;
+            let message = response.message.unwrap();
+            if cancelled {
+                assert_eq!(message, "Media preparation failed: Cancelled");
+            } else {
+                assert!(message.contains("kick.wav") && !message.contains("Cancelled"));
+                assert!(!message.contains(dir.path().to_str().unwrap()));
+            }
+            assert_ticket_released(&session, track, 1);
+            let s = lock(&session);
+            assert_eq!(s.project(), &before);
+            assert_eq!(s.history_usage(), history);
+            assert_eq!(s.history_head(true).unwrap().token, undo);
+            assert_eq!(budget.used(), used);
+        }
+
+        let fresh = prepare_import(&session, &assets, track, &path, 1);
+        assert_eq!(fresh.status, ArrangementStatus::Applied);
+        assert_ne!(fresh.request, previous);
+        assert_eq!(fresh.created_ids, [before.next_id, before.next_id + 1]);
+        let mut s = lock(&session);
+        assert_eq!(s.project().arrangement.clips.len(), 1);
+        s.step_project_history(fresh.generation, fresh.revision, true, Instant::now())
+            .unwrap();
+        assert!(s.project().arrangement.clips.is_empty());
+        assert!(s.project().arrangement.audio_assets.is_empty());
+        assert_eq!(s.history_head(true).unwrap().token, undo);
+    }
+
+    #[test]
     fn native_import_releases_its_ticket_after_each_error() {
         let (session, mut assets, track) = media_rig();
         let dir = tempfile::tempdir().unwrap();

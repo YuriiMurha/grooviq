@@ -55,6 +55,7 @@ libc = "0.2"
 tauri = { version = "2.12", features = ["test"] }
 
 [dev-dependencies]
+grooviq-project = { path = "../../project", features = ["test-hooks"] }
 # The panic-hook test makes the engine panic while rendering. Dev-only: never in the app.
 grooviq-engine = { path = "../../engine", features = ["test-hooks"] }
 

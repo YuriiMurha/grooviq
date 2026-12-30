@@ -4,7 +4,7 @@ use grooviq_project::{
     AudioAsset, AutomationTarget, Clip, ClipContent, LoopRegion, PlayMode, PlaylistTrack,
     arrangement::CurvePoints,
     arrangement_edit::{self, ArrangementAck, HistoryEffect},
-    audio_assets::AudioAssets,
+    audio_assets::{AssetError, AudioAssets},
     session::{MediaTarget, Session},
 };
 use serde::Serialize;
@@ -547,7 +547,12 @@ pub(crate) fn submit_media(
             file,
             intent.cancellation(),
         )
-        .map_err(|e| format!("Media preparation refused: {e:?}"))?;
+        .map_err(|e| match e {
+            AssetError::WorkerFailed => {
+                "Couldn't start the audio import. Nothing was changed.".into()
+            }
+            _ => format!("Media preparation refused: {e:?}"),
+        })?;
     if let Err(e) = s.accept_media_request(intent) {
         request.cancel();
         return Err(e);
@@ -592,6 +597,7 @@ pub async fn prepare_media(
         })
         .await
         .map_err(|e| e.to_string())??;
+        let name = file.name.clone();
         let request = submit_media(session, assets, &intent, file)?;
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
@@ -600,7 +606,13 @@ pub async fn prepare_media(
         })
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| format!("Media preparation failed: {e:?}"))
+        .map_err(|e| match e {
+            AssetError::WorkerFailed => format!(
+                "Couldn't read {}. Nothing was changed.",
+                crate::library::display(&name)
+            ),
+            _ => format!("Media preparation failed: {e:?}"),
+        })
     }
     .await;
     let mut s = lock(session);

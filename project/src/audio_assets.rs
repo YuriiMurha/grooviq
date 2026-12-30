@@ -2,6 +2,7 @@
 use crate::SampleFile;
 use grooviq_engine::{MAX_SAMPLE_SECONDS, waveform::PeakPyramid};
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -79,6 +80,7 @@ pub enum AssetError {
     Busy,
     TooLarge,
     Cancelled,
+    WorkerFailed,
     Decode(String),
 }
 struct Job {
@@ -106,7 +108,7 @@ impl AssetRequest {
     }
     /// Blocking control-thread receive; rechecks identity after a held worker completes.
     pub fn receive(&self) -> Result<Arc<PreparedAudio>, AssetError> {
-        let result = self.reply.recv().unwrap_or(Err(AssetError::Cancelled));
+        let result = self.reply.recv().unwrap_or(Err(AssetError::WorkerFailed));
         if self.cancelled.load(Ordering::SeqCst)
             || self.epoch.load(Ordering::SeqCst) != self.generation
         {
@@ -160,6 +162,21 @@ impl AudioAssets {
     pub fn with_budget(budget: grooviq_engine::media_budget::MediaBudget) -> Self {
         Self::build(Limits::default(), |_| {}, budget)
     }
+    #[cfg(feature = "test-hooks")]
+    pub fn with_decode_hook(
+        budget: grooviq_engine::media_budget::MediaBudget,
+        mut after_decode: impl FnMut() + Send + 'static,
+    ) -> Self {
+        Self::build(
+            Limits::default(),
+            move |stage| {
+                if stage == Stage::Decoded {
+                    after_decode();
+                }
+            },
+            budget,
+        )
+    }
     #[cfg(test)]
     fn with_gate(mut gate: impl FnMut() + Send + 'static) -> Self {
         Self::with_hooks(Limits::default(), move |stage| {
@@ -185,14 +202,17 @@ impl AudioAssets {
         let worker = thread::spawn(move || {
             let mut cache: Vec<CacheEntry> = Vec::new();
             while let Ok(job) = receiver.recv() {
-                hook(Stage::Queued);
-                let live = || {
-                    worker_epoch.load(Ordering::SeqCst) == job.epoch
-                        && !job.cancelled.load(Ordering::SeqCst)
-                };
-                let result = if !live() {
-                    Err(AssetError::Cancelled)
-                } else {
+                // Isolate one file without losing queued requests. The only shared
+                // preparation state is a weak cache of fully built peaks.
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    hook(Stage::Queued);
+                    let live = || {
+                        worker_epoch.load(Ordering::SeqCst) == job.epoch
+                            && !job.cancelled.load(Ordering::SeqCst)
+                    };
+                    if !live() {
+                        return Err(AssetError::Cancelled);
+                    }
                     cache.retain(|entry| {
                         entry.source.strong_count() > 0 && entry.peaks.strong_count() > 0
                     });
@@ -249,7 +269,8 @@ impl AudioAssets {
                             peaks,
                         })
                     })
-                };
+                }))
+                .unwrap_or(Err(AssetError::WorkerFailed));
                 // receive() is the publication fence, including cancellation after this send.
                 let reply = job.reply.clone();
                 // Completion must not expose redundant producer source/reservation owners.
@@ -342,7 +363,7 @@ impl AudioAssets {
         if let Err(error) = self.sender.as_ref().unwrap().try_send(job) {
             return Err(match error {
                 TrySendError::Full(_) => AssetError::Busy,
-                TrySendError::Disconnected(_) => AssetError::Cancelled,
+                TrySendError::Disconnected(_) => AssetError::WorkerFailed,
             });
         }
         if let Some(old) = latest
@@ -407,6 +428,89 @@ mod tests {
         });
         (worker, Release(Some(release)), wait, stages)
     }
+    #[test]
+    fn import_panic_releases_the_job_and_the_next_file_works() {
+        for target in [
+            Stage::Decode,
+            Stage::Decoded,
+            Stage::Built,
+            Stage::Cached(1),
+        ] {
+            let mut first = true;
+            let worker = AudioAssets::with_hooks(Limits::default(), move |stage| {
+                if stage == target && std::mem::take(&mut first) {
+                    panic!("forced import panic");
+                }
+            });
+            let failed = worker.submit(0, 7, 1, wav(128)).unwrap();
+            let result = failed.receive();
+            assert!(matches!(result, Err(AssetError::WorkerFailed)));
+            assert_eq!(worker.queued_bytes.lock().unwrap().used, 0);
+            assert_eq!(worker.budget.used(), 0);
+            let fresh = worker.submit(0, 7, 2, wav(256)).unwrap();
+            assert_eq!(fresh.receive().unwrap().peaks.sample().len(), 256);
+        }
+    }
+
+    #[test]
+    fn import_panic_respects_cancellation_and_keeps_queued_requests() {
+        for mode in ["cancel", "supersede", "replace", "live"] {
+            let (entered, wait) = mpsc::sync_channel(1);
+            let (release, gate) = mpsc::sync_channel(1);
+            let mut first = true;
+            let mut worker = AudioAssets::with_hooks(Limits::default(), move |stage| {
+                if stage == Stage::Decoded && std::mem::take(&mut first) {
+                    entered.send(()).unwrap();
+                    let _ = gate.recv();
+                    panic!("forced import panic");
+                }
+            });
+            let mut release = Release(Some(release));
+            let old = worker.submit(0, 7, 1, wav(128)).unwrap();
+            wait.recv_timeout(std::time::Duration::from_secs(8))
+                .unwrap();
+            let generation = if mode == "replace" {
+                worker.replace_project()
+            } else {
+                0
+            };
+            if mode == "cancel" {
+                old.cancel();
+            }
+            let key = if mode == "supersede" { 7 } else { 8 };
+            let queued = worker.submit(generation, key, 2, wav(256)).unwrap();
+            release.open();
+            let expected = if mode == "live" {
+                AssetError::WorkerFailed
+            } else {
+                AssetError::Cancelled
+            };
+            assert_eq!(old.receive().err(), Some(expected), "{mode}");
+            assert_eq!(queued.receive().unwrap().peaks.sample().len(), 256);
+            assert_eq!(worker.queued_bytes.lock().unwrap().used, 0);
+            assert_eq!(worker.budget.used(), 0);
+        }
+    }
+
+    #[test]
+    fn disconnected_import_channels_are_failures_unless_cancelled() {
+        let mut worker = AudioAssets::new();
+        let (sender, receiver) = mpsc::sync_channel(2);
+        worker.sender = Some(sender);
+        let pending = worker.submit(0, 7, 1, wav(128)).unwrap();
+        let cancelled = worker.submit(0, 8, 2, wav(128)).unwrap();
+        cancelled.cancel();
+        drop(receiver);
+        assert_eq!(cancelled.receive().err(), Some(AssetError::Cancelled));
+        assert_eq!(pending.receive().err(), Some(AssetError::WorkerFailed));
+        assert_eq!(
+            worker.submit(0, 7, 2, wav(128)).err(),
+            Some(AssetError::WorkerFailed)
+        );
+        assert_eq!(worker.queued_bytes.lock().unwrap().used, 0);
+        assert_eq!(worker.budget.used(), 0);
+    }
+
     #[test]
     fn published_alias_releases_producer_owners_before_clients_finish() {
         let budget = grooviq_engine::media_budget::MediaBudget::with_limit(1 << 20);
