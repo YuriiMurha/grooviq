@@ -33,8 +33,8 @@ export function draggedSize(range: SizeRange, start: number, delta: number) {
 export const browserMinimum = 240;
 
 export function browserWidth(viewport: number, saved: number) {
-  // Reserve the channel controls, 16 minimum-width steps and a classic scrollbar.
-  const max = Math.max(browserMinimum, Math.min(400, Math.floor(viewport / 3), viewport - 760));
+  // Reserve the channel controls with the menu button, 16 minimum-width steps and a classic scrollbar.
+  const max = Math.max(browserMinimum, Math.min(400, Math.floor(viewport / 3), viewport - 788));
   const range = { min: browserMinimum, max };
   const fit = (position: number) => draggedSize(range, position, 0);
   return { range, fit, shouldSave: (next: number) => fit(next) !== fit(saved) };

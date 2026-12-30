@@ -166,6 +166,42 @@ test("resizing a stopped rack fills the available width with one draw", async ({
   expect(await draws(app) - before).toBe(1);
 });
 
+test("the stopped grid is never painted empty while the edge of the Sounds panel is dragged", async ({ app }) => {
+  await settledGrid(app);
+  const seen = await app.evaluateHandle(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>(".step-grid-canvas")!;
+    const beat = document.body.appendChild(document.createElement("i"));
+    beat.style.cssText = "position: fixed; left: -9px; width: 1px; height: 1px";
+    const frames = { widths: new Set<number>(), empty: 0 };
+    // Sizes are reported after every animation frame callback: this is what the frame paints.
+    new ResizeObserver(() => {
+      const middle = Math.round(canvas.height / 4);
+      frames.widths.add(canvas.width);
+      if (canvas.getContext("2d")!.getImageData(0, middle, canvas.width, 1).data.every(value => value === 0)) frames.empty++;
+    }).observe(beat);
+    const next = () => {
+      beat.style.width = beat.style.width === "1px" ? "2px" : "1px";
+      requestAnimationFrame(next);
+    };
+    next();
+    return frames;
+  });
+  const box = (await app.getByRole("separator", { name: "Sound browser width" }).boundingBox())!;
+  await app.mouse.move(box.x + box.width / 2, 300);
+  await app.mouse.down();
+  // Out faster than the frames, and back one width at a time.
+  await app.mouse.move(box.x + 120, 300, { steps: 12 });
+  for (let x = 110; x >= 0; x -= 10) {
+    await app.mouse.move(box.x + x, 300);
+    await waitFrames(app, 2);
+  }
+  await app.mouse.up();
+  await waitFrames(app, 8);
+  const { widths, empty } = await seen.evaluate(frames => ({ widths: frames.widths.size, empty: frames.empty }));
+  expect(widths).toBeGreaterThan(8);
+  expect(empty).toBe(0);
+});
+
 test("live playback wakes the grid, follows the playhead and clears it in one draw", async ({ app, mock }) => {
   await settledGrid(app);
   const steps = [2, 9];

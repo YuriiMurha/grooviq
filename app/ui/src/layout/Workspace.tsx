@@ -27,6 +27,7 @@ import { changePanels, fitWorkspace, INITIAL_WORKSPACE, panelShortcut, workspace
 import { PlaylistVisible } from "./playlistVisibility";
 import { TRACK_HEIGHT } from "../playlist/viewport";
 import { rollTarget } from "./panels";
+import { sizeObserver } from "./sizeObserver";
 import { SelectionContext, type Selection } from "./selection";
 
 type PanelMeasurement = Readonly<{
@@ -70,9 +71,15 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, closedRows:
       if (beforePaint) flushSync(() => setSize(next));
       else setSize(next);
     };
+    const resize = () => {
+      // The window breakpoint changes row height. Fit the rows first, then
+      // measure the panels in the same event, regardless of mount order.
+      if (resizeRack.current) flushSync(resizeRack.current);
+      measure(true);
+    };
     // A rack resize can also resize the shallower Playlist scroller. Never
     // force that second layout inside a ResizeObserver delivery.
-    const observer = new ResizeObserver(() => measure(false));
+    const observer = sizeObserver(resize);
     observer.observe(area);
     let observed = new Set<Element>();
     const bind = () => {
@@ -85,12 +92,6 @@ function usePanelMeasurement(root: RefObject<HTMLDivElement | null>, closedRows:
     };
     bind();
     refit.current = () => measure(false);
-    const resize = () => {
-      // The window breakpoint changes row height. Fit the rows first, then
-      // measure the panels in the same event, regardless of mount order.
-      if (resizeRack.current) flushSync(resizeRack.current);
-      measure(true);
-    };
     window.addEventListener("resize", resize);
     const structure = new MutationObserver(() => { bind(); measure(true); });
     for (const node of area.querySelectorAll(".playlist")) structure.observe(node, { childList: true });

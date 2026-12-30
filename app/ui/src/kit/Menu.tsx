@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { openingIndex } from "./openingIndex";
 import { Icon, type IconName } from "./icons";
 
@@ -16,6 +16,9 @@ export interface MenuEntry<Action extends string> {
   icon: IconName;
   hint?: string;
   shortcut?: string;
+  /** Starts a labelled group that continues to the next label or end of the menu. */
+  group?: string;
+  dialog?: boolean;
   disabled?: boolean;
   checked?: { kind: "radio" | "checkbox"; value: boolean };
 }
@@ -23,7 +26,10 @@ export interface MenuEntry<Action extends string> {
 interface Props<Action extends string> {
   label: string;
   triggerClass: string;
-  title: string;
+  title?: string;
+  triggerRef?: Ref<HTMLButtonElement>;
+  openRef?: Ref<(button: HTMLButtonElement, index: number) => void>;
+  sideFallback?: boolean;
   hint?: string;
   children: ReactNode;
   items: readonly MenuEntry<Action>[];
@@ -31,13 +37,11 @@ interface Props<Action extends string> {
   onError?: (message: string) => void;
 }
 
-export function Menu<Action extends string>({ label, triggerClass, title, hint, children, items, onAction, onError }: Props<Action>) {
+function useSurface(label: string, button: HTMLElement | null, items: ContextProps["items"], close: () => void,
+  onError?: (message: string) => void, context = false) {
   const popup = useRef<HTMLDivElement>(null);
-  const [button, setButton] = useState<HTMLButtonElement | null>(null);
-
   const [Popup, setPopup] = useState<Popup | null>(null);
-  const [initialIndex, setInitialIndex] = useState(0);
-
+  const dismissMenu = useEffectEvent(close);
   useEffect(() => {
     if (Popup) return;
     let cancelled = false;
@@ -47,7 +51,7 @@ export function Menu<Action extends string>({ label, triggerClass, title, hint, 
       }, () => {
         // A failed idle load is silent. Only a press should show a warning.
         if (cancelled || !button) return;
-        setButton(null);
+        dismissMenu();
         onError?.(`Couldn’t open the ${label} menu. Keyboard shortcuts still work.`);
       });
     };
@@ -63,10 +67,35 @@ export function Menu<Action extends string>({ label, triggerClass, title, hint, 
     return () => { cancelled = true; cancelIdle?.(); };
   }, [Popup, button, label, onError]);
 
-  function open(trigger: HTMLButtonElement, index = 0) {
-    setInitialIndex(index);
-    setButton(trigger);
+  const [initialIndex, setInitialIndex] = useState(0);
+  const typed = useRef({ text: "", until: 0 });
+
+  // Carry a prefix across the lazy import, even when focus moves in the middle of a word.
+  function typeAhead(key: string) {
+    const now = performance.now();
+    const prefix = typed.current.until > now ? typed.current.text : "";
+    const text = prefix + key.toLowerCase();
+    const match = items.findIndex(item => item.label.toLowerCase().startsWith(text));
+    typed.current = { text: match < 0 ? "" : text, until: now + 500 };
+    return match;
   }
+
+  const earlyKey = useEffectEvent((event: KeyboardEvent) => {
+    if (!button || popup.current || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.key === "Tab") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Enter" || event.key === " ") {
+      const item = items[initialIndex];
+      if (event.repeat || !item || item.disabled) return;
+      close();
+      button.focus({ preventScroll: true });
+      item.pick();
+    } else {
+      const match = event.key.length === 1 ? typeAhead(event.key) : -1;
+      if (event.key.length !== 1) typed.current.text = "";
+      setInitialIndex(match < 0 ? openingIndex(items, initialIndex, event.key) : match);
+    }
+  });
 
   // The first press may still be loading the popup. Dismiss synchronously so
   // a late import cannot reopen it or pass Escape to the surrounding dialog.
@@ -74,29 +103,65 @@ export function Menu<Action extends string>({ label, triggerClass, title, hint, 
     if (!button) return;
     const trigger = button;
     function dismiss(event: KeyboardEvent) {
-      const backToTrigger = event.key === "Tab" && event.shiftKey && popup.current?.contains(event.target as Node);
-      if (event.isComposing || (event.key !== "Escape" && !backToTrigger)) return;
+      const backToTrigger = event.key === "Tab" && (context || (event.shiftKey && popup.current?.contains(event.target as Node)));
+      if (event.isComposing) return;
+      if (event.key !== "Escape" && !backToTrigger) return earlyKey(event);
       event.preventDefault();
       event.stopPropagation();
-      setButton(null);
-      trigger.focus();
+      dismissMenu();
+      trigger.focus({ preventScroll: true });
     }
     function outside(event: PointerEvent) {
-      if (!trigger.contains(event.target as Node) && !popup.current?.contains(event.target as Node)) {
-        setButton(null);
+      const toggle = !context || trigger.matches('[aria-haspopup="menu"]');
+      if (!(toggle && trigger.contains(event.target as Node)) && !popup.current?.contains(event.target as Node)) {
+        dismissMenu();
       }
     }
+    if (context) window.addEventListener("blur", dismissMenu);
     window.addEventListener("keydown", dismiss, true);
     window.addEventListener("pointerdown", outside, true);
     return () => {
+      if (context) window.removeEventListener("blur", dismissMenu);
       window.removeEventListener("keydown", dismiss, true);
       window.removeEventListener("pointerdown", outside, true);
     };
-  }, [button]);
+  }, [button, context]);
+
+  return { popup, Popup, initialIndex,
+    reset(index: number) { typed.current.text = ""; setInitialIndex(index); },
+    continueTyping: (key: string) => typed.current.text && typed.current.until > performance.now() ? typeAhead(key) : -1,
+  };
+}
+
+interface ContextProps {
+  label: string;
+  button: HTMLElement;
+  point?: { x: number; y: number };
+  items: (MenuEntry<string> & { pick: () => void })[];
+  onClose: () => void;
+  onError: (message: string) => void;
+}
+
+export function ContextMenu({ label, button, point, items, onClose, onError }: ContextProps) {
+  const { popup, Popup, initialIndex, continueTyping } = useSurface(label, button, items, onClose, onError, true);
+  return Popup && <Popup label={label} initialIndex={initialIndex} button={button} popup={popup} continueTyping={continueTyping}
+    context point={point} items={items} onClose={onClose} />;
+}
+
+export function Menu<Action extends string>({ label, triggerClass, triggerRef, openRef, sideFallback, title, hint, children, items, onAction, onError }: Props<Action>) {
+  const [button, setButton] = useState<HTMLButtonElement | null>(null);
+
+  const entries = button ? items.map(item => ({ ...item, pick: () => onAction(item.action) })) : [];
+  const { popup, Popup, initialIndex, reset, continueTyping } = useSurface(label, button, entries, () => setButton(null), onError);
+  function open(trigger: HTMLButtonElement, index = 0) {
+    reset(index);
+    setButton(trigger);
+  }
+  useImperativeHandle(openRef, () => open);
 
   return (
     <>
-      <button type="button" className={triggerClass} title={title} data-hint={hint}
+      <button ref={triggerRef} type="button" className={triggerClass} title={title} data-hint={hint}
         aria-haspopup="menu" aria-expanded={!!button}
         onMouseDown={(event) => {
           if (event.button !== 0) return;
@@ -116,32 +181,17 @@ export function Menu<Action extends string>({ label, triggerClass, title, hint, 
             setButton(null);
             return;
           }
-          if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
-          if (!button) {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            open(event.currentTarget, event.key === "ArrowUp" ? items.length - 1 : 0);
-            return;
-          }
-          // Until the popup takes focus, keep early navigation on the menu
-          // instead of sending letters or Space to the instrument.
-          event.stopPropagation();
+          if (button || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           event.preventDefault();
-          if (event.key === "Enter" || event.key === " ") {
-            if (event.repeat) return;
-            const item = items[initialIndex];
-            if (item && !item.disabled) {
-              setButton(null);
-              onAction(item.action);
-            }
-          } else setInitialIndex(openingIndex(items, initialIndex, event.key));
+          open(event.currentTarget, event.key === "ArrowUp" ? items.length - 1 : 0);
         }}>
         {children}
-        <Icon name="chevron-down" size={10} />
+        {!sideFallback && <Icon name="chevron-down" size={10} />}
       </button>
       {button && Popup && (
-        <Popup initialIndex={initialIndex} label={label} button={button} popup={popup} onClose={() => setButton(null)}
-          items={items.map((item) => ({ ...item, pick: () => onAction(item.action) }))} />
+        <Popup sideFallback={sideFallback} initialIndex={initialIndex} label={label} button={button} popup={popup} onClose={() => setButton(null)}
+          continueTyping={continueTyping} items={entries} />
       )}
     </>
   );
