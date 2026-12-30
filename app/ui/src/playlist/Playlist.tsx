@@ -1,3 +1,5 @@
+import { flushSync } from "react-dom";
+import { bindingFor, useFindGroup, type Command } from "../find/bindings";
 import { useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { Slider } from "../kit/Slider";
 import { PlaylistVisible } from "../layout/playlistVisibility";
@@ -923,6 +925,51 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   else if (placementText) status = placementText;
   else if (state.cancelledMedia === "import") status = "Audio import cancelled";
   else if (state.cancelledMedia === "relink") status = "Audio relink cancelled";
+  const toggleLoop = () => {
+    if (!snapshot?.loopRegion || busy || isProjectReplacing() || modalIsOpen()) return;
+    cancel(); void commit(snapshot, [{ kind: "setLoop", region: { ...snapshot.loopRegion, enabled: !snapshot.loopRegion.enabled } }], false);
+  };
+  useFindGroup("clips", () => {
+    const rows: Command[] = [];
+    const panel = bindingFor("playlist");
+    const show = () => panel?.run();
+    const waiting = needsReload ? "Reload the Playlist first." : busy ? "Wait for the Playlist to finish." : undefined;
+    const editing = visible ? waiting : "Open the Playlist first.";
+    const selected = selectedClip?.name ?? (selectedIds.length ? String(selectedIds.length) : "");
+    const scope = selectedIds.length > 1 ? selected + " clips" : ("clip " + selected).trim();
+    const pick = actionClips.length ? undefined : "Select a clip first.";
+    const at = (selector: string) => document.querySelector<HTMLElement>(".playlist " + selector);
+    function add(id: string, label: string, selector: string, run: () => void, disabled?: string, edit = false) {
+      rows.push({ id: "clips/" + id, label, icon: "list-music", place: "Playlist", aliases: ["playlist"],
+        target: edit ? [snapshot?.generation, snapshot?.revision, ...selectedIds].join(":") : undefined,
+        disabled: (edit ? editing : visible && waiting) || disabled,
+        anchor: () => visible ? at(selector) : panel?.anchor() ?? null, reveal: visible ? undefined : show,
+        run: () => { if (!visible) flushSync(show); run(); } });
+    }
+    for (const [i, id] of (["draw", "select", "slice"] as const).entries()) {
+      add(id, id[0].toUpperCase() + id.slice(1) + " tool for clips", `.playlist-tools [role=group] button:nth-child(${i + 1})`,
+        () => { chooseTool(id); canvas.current?.focus({ preventScroll: true }); }, tool === id && visible ? "This tool is on now." : undefined);
+    }
+    add("zoom", "Playlist zoom", ".playlist-tools input", () => at(".playlist-tools input")?.focus());
+    add("seek", "Seek", ".playlist-seek-ruler", () => seekRuler.current?.focus());
+    add("region", "Loop region", ".playlist-loop-ruler", () => ruler.current?.focus());
+    add("loop", `Turn ${snapshot?.loopRegion?.enabled ? "off" : "on"} the loop`, ".playlist-tools > button", toggleLoop,
+      snapshot?.loopRegion ? undefined : "Set a loop on the ruler first.", true);
+    add("duplicate", "Duplicate " + scope, ".playlist-tools > button:last-of-type", () => void selectedAction("duplicate"), pick, true);
+    add("mute", (unmuteSelection ? "Unmute " : "Mute ") + scope, ".playlist-selection > button[aria-label*=selected]",
+      () => void selectedAction("mute"), pick, true);
+    add("unique", "Make unique" + (makeUniqueClip ? " · " + selected : ""), ".playlist-selection > button:not([aria-label])",
+      () => void selectedAction("makeUnique"), makeUniqueClip ? undefined : "Select a pattern or linked automation clip first.", true);
+    const reverse = ".playlist-audio-controls button";
+    add("reverse", (inspectedAudio?.content.reverse ? "Restore audio" : "Reverse audio") + (inspectedAudio ? " · " + selected : ""),
+      reverse, () => at(reverse)?.click(), !inspectedAudio || !selectedAsset ? "Select an audio clip first." :
+        inspectorDisabled ? "Wait for the Playlist to finish." : undefined, true);
+    add("relink", "Relink missing audio", ".playlist-relink", () => void relink(),
+      missingAsset === null ? "Select a missing audio clip first." : inspectorDisabled ? "Wait for the Playlist to finish." : undefined, true);
+    add("settings", "Automation settings", ".automation-settings select", () => at(".automation-settings select")?.focus(),
+      !inspectedAutomation ? "Select an automation clip first." : !automationCurve.points ? "Wait for automation to load." : undefined);
+    return rows;
+  });
   return <section className="playlist" aria-label="Playlist" aria-busy={state.busy || state.media !== null} onKeyDownCapture={trackTab}>
     {displayError && <p role="alert" className="playlist-error">{displayError} <button type="button" onClick={() => {
       setRendererKind("Loading display");
@@ -942,10 +989,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         <button type="button" aria-pressed={tool === "select"} onClick={() => chooseTool("select")}>Select</button>
         <button type="button" aria-pressed={tool === "slice"} onClick={() => chooseTool("slice")}>Slice</button>
       </div>
-      <button type="button" aria-pressed={snapshot?.loopRegion?.enabled ?? false} disabled={busy || !snapshot?.loopRegion} onClick={() => {
-        if (!snapshot?.loopRegion || busy || isProjectReplacing() || modalIsOpen()) return;
-        cancel(); void commit(snapshot, [{ kind: "setLoop", region: { ...snapshot.loopRegion, enabled: !snapshot.loopRegion.enabled } }], false);
-      }}>Loop {snapshot?.loopRegion?.enabled ? "on" : "off"}</button>
+      <button type="button" aria-pressed={snapshot?.loopRegion?.enabled ?? false} disabled={busy || !snapshot?.loopRegion} onClick={toggleLoop}>Loop {snapshot?.loopRegion?.enabled ? "on" : "off"}</button>
       <span className="playlist-snap">Snap ¼ bar</span>
       <button type="button" disabled={busy || !actionClips.length} onClick={() => { void selectedAction("duplicate"); }}>Duplicate {clipLabel}</button>
       <label>Zoom
@@ -961,7 +1005,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       <span className="playlist-seek-label" aria-hidden="true">Seek</span>
       <div ref={seekPlayhead} className="playlist-seek-playhead" aria-hidden="true" />
     </div>
-    <div ref={ruler} className="playlist-ruler" role="group" aria-label="Playlist loop ruler" tabIndex={0} aria-disabled={busy}
+    <div ref={ruler} className="playlist-ruler playlist-loop-ruler" role="group" aria-label="Playlist loop ruler" tabIndex={0} aria-disabled={busy}
       aria-description="Drag to set a loop. Shift+Home sets a loop. Hold Shift and use up or down to adjust its start, or left or right to adjust its end."
       data-hint="Drag to set a loop. Shift+Home sets a loop. With Shift held, up/down adjusts the start and left/right adjusts the end."
       onPointerDown={loopDown} onPointerMove={event => loopMove(event)} onPointerUp={event => loopMove(event, true)} onPointerCancel={cancel} onLostPointerCapture={cancel}
@@ -974,6 +1018,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         <canvas key={displayAttempt} ref={canvas} tabIndex={0} role="application" aria-label="Playlist clips" aria-disabled={busy} aria-describedby="playlist-help" data-renderer={rendererKind}
           data-hint="Draw places the selected pattern. Drag moves a clip, Alt-drag copies it; select a clip to resize its edges. Slice cuts inside a clip on release. Escape cancels." onPointerDown={down} onPointerMove={event => move(event)} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel}
           onDragOver={dragOver} onDragLeave={clearPatternDrop} onDrop={drop} onKeyDown={key} onFocus={focusGrid} onBlur={blurGrid} />
+        {!state.busy && state.media === null && snapshot?.total === 0 && dropTrack === null && <p className="playlist-empty">Draw the pattern here, or drop a sound.</p>}
         {edge && targetTrack !== null && <div className={`playlist-placement-edge ${edge}`}>
           <span aria-hidden="true">{edge === "above" ? "↑" : "↓"}</span> Place on {trackName(targetTrack)}
         </div>}
@@ -1010,7 +1055,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       />
       <button type="button" aria-label={`${unmuteSelection ? "Unmute" : "Mute"} selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("mute"); }}>{unmuteSelection ? "Unmute" : "Mute"}</button>
       <button type="button" disabled={busy || !makeUniqueClip} onClick={() => { void selectedAction("makeUnique"); }}>Make unique</button>
-      {missingAsset !== null && <button type="button" disabled={inspectorDisabled} onClick={() => { void relink(); }}>Relink missing audio</button>}
+      {missingAsset !== null && <button type="button" className="playlist-relink" disabled={inspectorDisabled} onClick={() => { void relink(); }}>Relink missing audio</button>}
       <button type="button" aria-label={`Delete selected ${clipLabel}`} disabled={busy || !actionClips.length} onClick={() => { void selectedAction("delete"); }}>Delete</button>
     </div>
     {snapshot && inspectedAudio && selectedAsset && <AudioClipInspector key={`${snapshot.generation}:${inspectedAudio.id}`}
@@ -1024,6 +1069,5 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
         onEdit={(stamp, operation, still) => { cancel(); void commit(stamp, [operation], false, 1, still); }} />}
     {message && !needsReload && <p role="alert" className="playlist-error">{message}</p>}
     {missingAsset !== null && <p className="playlist-readonly">The audio file for this clip is missing.</p>}
-    {!state.busy && state.media === null && snapshot?.total === 0 && dropTrack === null && <p className="playlist-empty">Draw a pattern or drop an audio file onto a track.</p>}
   </section>;
 }

@@ -16,7 +16,7 @@
 .playlist-ruler span { position: absolute; padding-left: 4px; top: 2px; border-left: 1px solid var(--line); }
 .playlist-scroll { flex: 1; min-width: 0; min-height: var(--playlist-track-min, 64px); overflow: auto; scrollbar-color: var(--line) var(--panel); overscroll-behavior: contain; }
 .playlist-space { position: relative; }
-.playlist-camera { position: absolute; }
+.playlist-camera { position: absolute; --track-name-width: 150px; }
 .playlist canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 .playlist-placement-edge {
   position: absolute;
@@ -38,7 +38,7 @@
 .playlist-placement-edge.above { top: 4px; }
 .playlist-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .playlist-labels span { position: absolute; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: var(--text); }
-.playlist-labels .playlist-track-name { color: var(--muted); max-width: 150px; }
+.playlist-labels .playlist-track-name { color: var(--muted); max-width: var(--track-name-width); }
 .playlist-slice-guide { position: absolute; width: 2px; background: var(--select); }
 .playlist-draw-cursor { position: absolute; box-sizing: border-box; border: 2px solid var(--select); box-shadow: inset 0 0 0 1px var(--bg); background: color-mix(in srgb, var(--select) 12%, transparent); }
 .playlist-status { display: flex; justify-content: space-between; gap: 12px; padding: 5px 8px; color: var(--muted); font-size: 11px; }
@@ -46,7 +46,7 @@
 .playlist-selection .list-picker { min-height: 28px; max-width: 320px; flex: 1; }
 .playlist-error { margin: 0; padding: 6px 8px; color: var(--text); background: var(--panel); overflow-wrap: anywhere; }
 .playlist-readonly { margin: 0; padding: 4px 8px; color: var(--muted); font-size: 11px; }
-.playlist-empty { position: absolute; pointer-events: none; top: 96px; left: 20px; max-width: 32ch; margin: 0; color: var(--muted); }
+.playlist-empty { position: absolute; pointer-events: none; top: 24px; left: calc(var(--track-name-width) + 16px); right: 12px; margin: 0; color: var(--muted); }
 @media (max-width: 960px) {
   .playlist-tools { gap: 4px; }
   .playlist-snap { display: none; }

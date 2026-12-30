@@ -12,8 +12,7 @@ import "./button.css";
 type Sheet = typeof import("./FindSheet").default;
 
 let ring: ReturnType<typeof setTimeout> | undefined;
-function pointAt(id: string) {
-  const target = bindingFor(id)?.anchor();
+function pointAt(target: HTMLElement | null) {
   if (!target) return;
   document.querySelector(".find-ring")?.classList.remove("find-ring");
   clearTimeout(ring);
@@ -95,13 +94,14 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
   });
   function pick(item: Result, reveal: boolean) {
     const binding = bindingFor(item.id);
-    if (!binding || (binding.label !== undefined && binding.label !== item.label) || binding.disabled !== item.disabled) return false;
+    if (!binding || item.target !== binding.target || (binding.label !== undefined && binding.label !== item.label) || binding.disabled !== item.disabled) return false;
     if (reveal ? !item.canReveal || !binding.anchor() : item.disabled) return false;
     const back = close(false);
     if (blocked()) { restoreFocus(back); return false; }
-    if (reveal) {
+    if (reveal && binding.revealWhenReady) binding.revealWhenReady(pointAt);
+    else if (reveal || binding.locateOnly) {
       flushSync(() => binding.reveal?.());
-      pointAt(item.id);
+      pointAt((bindingFor(item.id) ?? binding).anchor());
     } else {
       // A command can open a modal that immediately remembers its return target.
       restoreFocus(back, binding.anchor());
@@ -117,6 +117,6 @@ export function FindButton({ onError }: { onError: (message: string) => void }) 
       onMouseDown={event => event.preventDefault()} onClick={open}>
       <Icon name="search" /><span>Find anything</span><kbd>{shortcut}</kbd>
     </button>
-    {Sheet && <Sheet close={close} pick={pick} />}
+    {Sheet && <Sheet close={close} pick={pick} error={onError} />}
   </>;
 }
