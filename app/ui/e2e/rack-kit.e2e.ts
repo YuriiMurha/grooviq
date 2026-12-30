@@ -19,6 +19,8 @@ test("one tooltip follows the pointer, leaves its row clear and yields to menus 
   await buttons.nth(1).click({ button: "right" });
   await expect(tip).toHaveCount(0);
   await expect(app.getByRole("menuitem").first()).toBeFocused();
+  // Leave the opener before Escape uncovers it under the real pointer.
+  await app.mouse.move(1, 1);
   const hover = async (buttonsDown: number) => {
     await buttons.first().dispatchEvent("pointerover", { buttons: buttonsDown, pointerType: "mouse" });
     await app.clock.runFor(550);
