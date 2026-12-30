@@ -33,7 +33,7 @@ const capacityNotice = {
 const repo = { owner: 'YuriiMurha', repo: 'grooviq' };
 
 async function pilot({ attempt = 1, change = () => {}, race = false, delay = 0, lost = false,
-  calls = [], refuseFrom = Infinity, writes = [] } = {}) {
+  calls = [], refuseFrom = Infinity, writes = [], tick = 0 } = {}) {
   let time = 0, created = 0, cancelled = false, reads = 0;
   const receipts = [], warnings = [];
   const snapshot = () => {
@@ -57,7 +57,10 @@ async function pilot({ attempt = 1, change = () => {}, race = false, delay = 0, 
       if (lost) throw Error('lost cancellation response');
     },
     reRunJobForWorkflowRun: async ({ job_id }) => {
-      if (attempt >= refuseFrom) throw Error('refused');
+      if (attempt >= refuseFrom) throw Object.assign(Error('refused'), {
+        status: 403, response: { data: { message: 'Repeat refused\nprivate details' },
+          headers: { authorization: 'private header' } },
+      });
       if (lost && reads < 5) throw Error('not ready');
       writes.push(['retry', job_id]); cancelled = false; created = time; attempt++;
       if (lost) throw Error('lost rerun response');
@@ -65,10 +68,14 @@ async function pilot({ attempt = 1, change = () => {}, race = false, delay = 0, 
   };
   const git = { getRef: async () => ({ data: { object: { sha: state.sha } } }) };
   for (const api of [actions, git]) for (const [name, method] of Object.entries(api)) {
-    api[name] = args => { calls.push({ name, signal: args.request?.signal }); return method(args); };
+    api[name] = args => {
+      time += tick;
+      calls.push({ name, signal: args.request?.signal });
+      return method(args);
+    };
   }
   await retryBatch({ repo, rest: { actions, git }, id: run.id, log: line => receipts.push(line),
-    warn: line => warnings.push(line), now: () => time, sleep: async ms => { time += ms + (time ? 0 : delay); } });
+    warn: line => warnings.push(line), now: () => time, sleep: async ms => { time += ms + delay; delay = 0; } });
   return { writes, receipts, warnings, calls };
 }
 
@@ -112,8 +119,8 @@ test('batch pilot bounds refused writes and identifies the stranded cancellation
   assert.deepEqual(writes, [['cancel', 1, 45000]]);
   assert.equal(calls.filter(c => c.name === 'reRunJobForWorkflowRun').length, 18);
   const late = [];
-  await assert.rejects(pilot({ calls: late, refuseFrom: 7 }), /attempt 7.*job 700.*cancelled: yes/);
-  assert.ok(late.length >= 117 && late.length <= 120);
+  await assert.rejects(pilot({ calls: late, refuseFrom: 8 }), /attempt 8.*job 800.*cancelled: yes.*403.*Repeat refused$/);
+  assert.ok(late.length >= 146 && late.length <= 150);
 });
 
 test('batch pilot rejects an unreadable initial creation time before writing', async () => {
@@ -124,18 +131,19 @@ test('batch pilot rejects an unreadable initial creation time before writing', a
   }
 });
 
-test('batch pilot tolerates delayed peer publication only for a bounded interval', async () => {
-  for (const permanent of [false, true]) {
-    const { writes, receipts, calls } = await pilot({ attempt: 7, change: (s, n) => {
-      if (s.current.run_attempt === 8 && (permanent || n < 6)) {
+test('batch pilot tolerates delayed peer publication even when started on a later attempt', async () => {
+  for (const attempt of [7, 8]) for (const permanent of [false, true]) {
+    let lists = 0;
+    const { writes, receipts } = await pilot({ attempt, change: s => {
+      if (s.current.run_attempt === 8 && ++lists <= (permanent ? Infinity : 3)) {
         s.jobs.pop();
         s.total = s.jobs.length;
       }
     } });
-    assert.equal(writes.length, permanent ? 2 : 4);
+    assert.equal(writes.length, (8 - attempt) * 2 + (permanent ? 0 : 2));
     if (permanent) {
       assert.match(receipts.at(-1), /incomplete.*10.*11/);
-      assert.equal(calls.filter(c => c.name === 'listJobsForWorkflowRun').length, 7);
+      assert.equal(lists, 4);
     }
   }
 });
@@ -164,14 +172,53 @@ test('batch pilot reconciles lost writes and finishes an in-flight cancellation 
   assert.deepEqual(all.writes.at(-1), ['retry', 800]);
 });
 
-test('batch pilot cannot repeat a real failure, changed head, peer or newer attempt after cancellation', async () => {
-  for (const edit of [s => { s.jobs[0].conclusion = 'failure'; }, s => { s.sha = 'b'.repeat(40); },
-    s => { s.jobs[1].conclusion = 'cancelled'; }, s => { s.current.run_attempt++; }]) {
+test('batch pilot stops quietly after cancellation only for a moved head or external repeat', async () => {
+  for (const edit of [s => { s.sha = 'b'.repeat(40); }, s => { s.current.run_attempt++; }]) {
     const { writes, receipts } = await pilot({ change: (s, n) => { if (n >= 3) edit(s); } });
     assert.deepEqual(writes, [['cancel', 1, 45000]]);
     assert.equal(receipts.length, 1);
   }
 });
+
+for (const { name, change, attempt = 8, tick = 100, delay, error, reads, repeats = 0 } of [
+  { name: 'rejects a changed run', change: s => { s.current.check_suite_id++; }, error: /identity changed/ },
+  { name: 'requires evidence of a moved head', change: s => { s.sha = undefined; }, error: /invalid batch head/ },
+  { name: 'omits credentials in a refusal', change: () => {
+    throw { status: 401, response: { data: { message: 'Authorization: Bearer private' } } };
+  }, error: /not confirmed\. GitHub 401$/ },
+  { name: 'rejects a changed Mac', change: s => { s.jobs[0].id += 100; },
+    error: /Mac job changed/ },
+  { name: 'rejects a failed Mac', change: s => { s.jobs[0].conclusion = 'failure'; }, error: /without cancellation/ },
+  { name: 'rejects a failed peer', change: s => { s.jobs[1].conclusion = 'cancelled'; }, error: /unsuccessful/ },
+  { name: 'waits out one inconsistent list', change: (s, n) => { if (n === 3) s.total++; }, repeats: 1 },
+  { name: 'bounds persistently inconsistent lists', change: s => { s.total++; }, reads: 20, error: /not confirmed/ },
+  { name: 'expires while waiting for cancellation', tick: 9000, delay: 765000,
+    change: s => { s.current.status = 'queued'; }, reads: 13, error: /cancelled: no.*not confirmed/ },
+  { name: 'confirms an accepted repeat on the last read', change: (s, n) => {
+    if (n <= 20) s.current.run_attempt = 8;
+  }, reads: 21, repeats: 1 },
+  { name: 'rejects a changed run on the last read', change: (s, n) => {
+    s.current.run_attempt = 8;
+    if (n === 21) s.current.check_suite_id++;
+  }, error: /identity changed/, reads: 21, repeats: 1 },
+  { name: 'reaches nine with two extra reads each cycle', attempt: 1, change: (s, n) => {
+    if (n % 5 === 3 || n % 5 === 4) s.current.status = 'queued';
+  }, repeats: 8 },
+  { name: 'clears the previous job and cancellation on a new attempt', change: (s, n) => {
+    if (n === 4) s.jobs.pop();
+    if (n === 5) throw Error('unavailable');
+  }, repeats: 1, error: /attempt 9, job unknown, run seen cancelled: no/ },
+]) {
+  test(`batch pilot after cancellation: ${name}`, async () => {
+    const calls = [], writes = [];
+    const result = pilot({ attempt, tick, delay, calls, writes, change: (s, n) => { if (n >= 3) change(s, n); } });
+    if (error) await assert.rejects(result, error);
+    else assert.match((await result).receipts.at(-1), /attempt 9: ceiling/);
+    if (reads) assert.equal(calls.filter(c => c.name === 'getWorkflowRun').length, reads);
+    assert.equal(calls.filter(c => c.name === 'reRunJobForWorkflowRun').length, repeats);
+    assert.equal(writes.filter(([action]) => action === 'cancel').length, repeats || 1);
+  });
+}
 
 test('batch pilot rechecks the exact push, unassigned Mac and all finished peers before cancellation', async () => {
   for (const change of [

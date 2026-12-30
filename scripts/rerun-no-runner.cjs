@@ -128,21 +128,34 @@ async function rerunNoRunner({ event, repo, rest, paginate, log }) {
 // and shares the automatic retry's concurrency group, including on later attempts.
 async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
   sleep = require('node:timers/promises').setTimeout }) {
-  const { canonicalRun, BATCH, MAC_JOB, success } = require('./ci-mac-rust-shadow.cjs');
+  const { canonicalRun, BATCH, MAC_JOB, success, isSha } = require('./ci-mac-rust-shadow.cjs');
   const { BATCH_JOBS } = require('./ci-mac-guard.cjs');
   if (!isId(id)) throw Error('Invalid run ID');
   const end = now() + 14 * 60000;
+  const REQUEST_LIMIT = 150, CANCEL_RESERVE = 30;
   let requests = 0, attempt = 'unknown', jobId = 'unknown', sawCancellation = false;
+  let cancelPending = false, apiError = '';
+  const remaining = () => REQUEST_LIMIT - requests;
   const context = () => `Batch ${id}, attempt ${attempt}, job ${jobId}`;
-  const stop = reason => log(`${context()}: ${reason}.`);
-  const failure = reason => Error(`${context()}, run seen cancelled: ${sawCancellation ? 'yes' : 'no'}. ${reason}`);
+  const report = reason => log(`${context()}: ${reason}.`);
+  const failure = reason => Error(`${context()}, run seen cancelled: ${sawCancellation ? 'yes' : 'no'}. ${reason}${apiError}`);
+  function stop(reason) {
+    if (cancelPending) throw failure(reason);
+    return report(reason);
+  }
   async function call(method, fields = { run_id: id }) {
-    if (requests >= 120) throw failure('Request limit reached');
+    if (!remaining()) throw failure('Request limit reached');
     requests++;
     const signal = AbortSignal.timeout(10000);
     try {
       return (await method({ ...repo, ...fields, request: { signal } }))?.data;
-    } catch {
+    } catch (error) {
+      // Retain the last GitHub refusal across reconciliation reads, never the request or headers.
+      const status = error?.status;
+      const message = error?.response?.data?.message;
+      const line = typeof message === 'string' && message.split(/[\r\n]/, 1)[0];
+      const safe = line && !/authorization\s*:|(?:bearer|token)\s+|gh[pousr]_|github_pat_/i.test(line);
+      if (Number.isInteger(status)) apiError = `. GitHub ${status}${safe ? `: ${line}` : ''}`;
       throw failure(signal.aborted ? 'GitHub request aborted after 10 s' : 'GitHub request failed');
     }
   }
@@ -156,7 +169,8 @@ async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
   async function snapshot(run) {
     if (!valid(run) || run.run_attempt !== attempt) return { reason: 'run or attempt changed' };
     const ref = await call(rest.git.getRef, { ref: `heads/${BATCH}` });
-    if (ref.object.sha !== run.head_sha) return { reason: 'batch head moved' };
+    if (!isSha(ref?.object?.sha)) return { reason: 'invalid batch head' };
+    if (ref.object.sha !== run.head_sha) return { moved: true, reason: 'batch head moved' };
     const { jobs, total_count } = await call(rest.actions.listJobsForWorkflowRun,
       { run_id: id, filter: 'latest', per_page: 100 });
     if (jobs.length < BATCH_JOBS.length) return {
@@ -165,7 +179,8 @@ async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
     const names = new Set(jobs.map(j => j.name));
     if (total_count !== jobs.length || jobs.length !== BATCH_JOBS.length || !BATCH_JOBS.every(n => names.has(n)) ||
         new Set(jobs.map(j => j.id)).size !== jobs.length || jobs.some(j => !isId(j.id) || j.run_id !== id ||
-          j.head_sha !== run.head_sha || j.run_attempt !== attempt)) return { reason: 'inconsistent batch jobs' };
+          j.head_sha !== run.head_sha || j.run_attempt !== attempt))
+      return { inconsistent: true, reason: 'inconsistent batch jobs' };
     const peer = jobs.find(j => j.name !== MAC_JOB && !success(j));
     if (peer) return { reason: `${peer.name} is unfinished or unsuccessful` };
     const mac = jobs.find(j => j.name === MAC_JOB);
@@ -183,9 +198,10 @@ async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
     attempt = run.run_attempt;
     jobId = 'unknown';
     sawCancellation = false;
+    apiError = '';
     let page = await snapshot(run);
     // The run counter advances before GitHub republishes carried peer jobs.
-    for (let retry = 0; page.incomplete && attempt > first.run_attempt && retry < 3 && requests <= 117; retry++) {
+    for (let retry = 0; page.incomplete && attempt > 1 && retry < 3 && remaining() >= 3; retry++) {
       await sleep(5000);
       run = await read();
       page = await snapshot(run);
@@ -196,7 +212,8 @@ async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
     if (!waiting(run, mac)) return stop('Mac assigned, started or no longer queued');
     const ready = typeof mac.created_at === 'string' ? Date.parse(mac.created_at) + 45000 : NaN;
     if (!Number.isFinite(ready)) return stop('invalid Mac created_at');
-    if (attempt >= 9 || Math.max(now(), ready) >= end || requests > 91) return ceiling();
+    // The final run, ref and jobs check must leave room to reconcile the cancellation.
+    if (attempt >= 9 || Math.max(now(), ready) >= end || remaining() < 3 + CANCEL_RESERVE) return ceiling();
     await sleep(Math.max(0, ready - now()));
     run = await read();
     const { mac: latest, reason } = await snapshot(run);
@@ -207,9 +224,11 @@ async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
     if (now() >= end) return ceiling();
     // A lost response can mean a successful write. Reconcile this attempt even
     // across the deadline, without cancelling twice or retrying any other job.
+    cancelPending = true;
     await call(rest.actions.cancelWorkflowRun).catch(() => {});
     let accepted = false, outcome;
-    for (let poll = 0; poll < 18 && requests <= 116 && now() < end + 150000; poll++) {
+    // A poll can read the run, ref and jobs and request a repeat. Keep one final read.
+    for (let poll = 0; poll < 18 && remaining() >= 5 && now() < end + 150000; poll++) {
       await sleep(5000);
       try { run = await read(); } catch { continue; }
       if (!valid(run)) return stop('run identity changed after cancellation request');
@@ -217,7 +236,8 @@ async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
       if (run.status === 'completed' && run.conclusion === 'cancelled') sawCancellation = true;
       if (accepted || run.status !== 'completed') continue;
       try { page = await snapshot(run); } catch { continue; }
-      if (page.incomplete) continue;
+      if (page.incomplete || page.inconsistent) continue;
+      if (page.moved) return report(page.reason);
       if (page.reason) return stop(page.reason);
       const ended = page.mac;
       if (ended.id !== mac.id) return stop('Mac job changed after cancellation');
@@ -229,12 +249,13 @@ async function retryBatch({ id, repo, rest, log, warn = log, now = Date.now,
         accepted = true;
       } catch { /* Recheck the attempt and head before retrying. */ }
     }
-    if (outcome && run.run_attempt === attempt && requests < 120) run = await read();
+    if (outcome && run.run_attempt === attempt) run = await read();
     if (!valid(run)) return stop('run identity changed before retry confirmation');
-    if (run.run_attempt > attempt && !outcome) return stop('attempt changed externally');
+    if (run.run_attempt > attempt && !outcome) return report('attempt changed externally');
     if (run.run_attempt !== attempt + 1) throw failure('Batch retry not confirmed');
+    cancelPending = false;
     log(`${context()}: ${outcome}. Now on attempt ${run.run_attempt}.`);
-    if (requests > 118) return ceiling();
+    if (remaining() < 2) return ceiling();
     await sleep(10000);
   }
   return stop('not a current batch CI push');
