@@ -4,14 +4,14 @@ import { trackPendingInput } from "../project/pending";
 import { bindMixerSnapshot } from "./mixerBinding";
 import { delayReader, explainDelay } from "./mixerDelay";
 
-function binding(bypass = false) {
+function binding(bypass = false, removed = false) {
   return bindMixerSnapshot({
     generation: 1, revision: 3, effects: [], sources: [], unsupported: {}, routeInputs: null,
     mixer: {
       mode: "routed", sends: [], sidechains: [], sources: [], nextTrackId: 3, nextInsertId: 7, nextSendId: 1,
       tracks: ["Master", "808", "Vox"].map((name, id) => ({
         id, name, output: id ? 0 : null, level: { db: 0 }, pan: 0, solo: false, mute: false,
-        inserts: [["limiter"], ["saturation", "eq"], ["drive", "comp", "limiter"]][id].map((device, i) => ({
+        inserts: removed && id === 1 ? [] : [["limiter"], ["saturation", "eq"], ["drive", "comp", "limiter"]][id].map((device, i) => ({
           id: [1, 2, 4][id] + i, device, params: [], preset: null, bypass: bypass && id === 1, seed: "0",
         })),
       })),
@@ -33,7 +33,7 @@ function report(frames = 96, master = 144): DelayReply {
   const end = row(0, stage(1, master));
   end.inputs = [input(1, frames), input(2, 0, frames)];
   return {
-    generation: 1, revision: 3, sampleRate: 48000,
+    generation: 1, sampleRate: 48000,
     delay: { masterFrames: frames + master, tracks: [row(1, stage(2, frames), stage(3, 0)), row(2), end] },
   };
 }
@@ -75,6 +75,16 @@ describe("Delay of the mix", () => {
     expect(path.notes).toEqual(["The other tracks wait for 808."]);
   });
 
+  it("uses only one of two equally late side inputs and names the other", () => {
+    const reply = report();
+    reply.delay.tracks[1] = row(2, stage(4, 96));
+    const detectors = [1, 2].map(from => ({ from, pre: true, arrivalFrames: 96, waitFrames: 0, critical: true }));
+    reply.delay.tracks[2] = row(0, { ...stage(1, 144), waitFrames: 96, detectors });
+    const path = explainDelay(binding(), reply)!;
+    expect(path.lines.map(l => l.label)).toEqual(["808 · Saturation", "Master · Limiter"]);
+    expect(path.notes).toEqual(["Vox takes just as long.", "The other tracks wait for 808."]);
+  });
+
   it("retains the dry bypass delay and identifies the bypassed insert", () => {
     const path = explainDelay(binding(true), report(49, 0))!;
     expect(path.total).toBe("1.0 ms");
@@ -92,9 +102,28 @@ describe("Delay of the mix", () => {
     expect(edge.lines.map(l => l.time)).toEqual(["0.1 ms", "0.0 ms"]);
   });
 
-  it("rejects a matching slot from a different project or revision", () => {
+  it("keeps a valid path through a revision but rejects another project or a removed slot", () => {
+    const current = binding();
+    expect(explainDelay({ ...current, stamp: { generation: 1, revision: 4 } }, report())?.total).toBe("5.0 ms");
     expect(explainDelay(binding(), { ...report(), generation: 2 })).toBeNull();
-    expect(explainDelay(binding(), { ...report(), revision: 4 })).toBeNull();
+    expect(explainDelay(binding(false, true), report())).toBeNull();
+  });
+
+  it("starts the latest read when a stale reply arrives without any gesture", async () => {
+    let finish!: (value: DelayReply) => void;
+    const first = new Promise<DelayReply>(resolve => { finish = resolve; });
+    const read = vi.fn().mockReturnValueOnce(first).mockResolvedValue(report(0, 0));
+    const request = delayReader(read);
+    const old = vi.fn(), current = vi.fn();
+    const stop = request(old);
+    stop();
+    const last = request(current);
+    expect(read).toHaveBeenCalledTimes(1);
+    finish(report());
+    await vi.waitFor(() => expect(current).toHaveBeenCalledWith(report(0, 0)));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(old).not.toHaveBeenCalled();
+    last();
   });
 
   it("coalesces reads across remounts, defers during gestures, and retires stale replies", async () => {

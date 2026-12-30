@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { DelayReply } from "../src/api/generated/contract";
 import type { MixerEdit, MixerSnapshot } from "../src/api/mixer";
-import { expect, project, soundsFor, test } from "./fixture";
+import { clickCell, expect, project, soundsFor, test } from "./fixture";
+import { nextFrame } from "./rollHelpers";
 import { PROD_URL } from "./ports";
 
 const capture = JSON.parse(readFileSync(new URL("../../../tests/fixtures/mixer-delay.json", import.meta.url), "utf8")) as DelayReply[];
@@ -10,7 +11,7 @@ const presets = JSON.parse(readFileSync(new URL("../../../tests/fixtures/effect-
 type Shell = Window & {
   __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>, options?: unknown) => Promise<unknown> };
   __grooviqMock: { view: () => { generation: number }; emit: (name: string, payload: unknown) => void };
-  delays: { reads: number[]; release?: () => void };
+  delays: { reads: number[]; release?: () => void; acceptStep?: () => void };
 };
 
 async function install(page: Page, hold: boolean) {
@@ -20,9 +21,9 @@ async function install(page: Page, hold: boolean) {
     const invoke = shell.invoke.bind(shell);
     win.delays = { reads: [] };
     const generation = win.__grooviqMock.view().generation;
-    let step = 0;
+    let step = 0, revision = 0;
     const snapshot = (): MixerSnapshot => ({
-      generation, revision: capture[step].revision, effects: ["saturation"], sources: [], unsupported: {},
+      generation, revision, effects: ["saturation"], sources: [], unsupported: {},
       routeInputs: [{ track: 0, from: [1, 2] }, { track: 1, from: [] }, { track: 2, from: [] }],
       mixer: {
         mode: "routed", sends: [], sidechains: [], sources: [], nextTrackId: 3, nextInsertId: step ? 2 : 1, nextSendId: 1,
@@ -34,6 +35,12 @@ async function install(page: Page, hold: boolean) {
       },
     });
     shell.invoke = async (cmd, args = {}, options) => {
+      if (cmd === "project_edit" && hold) {
+        const reply = await invoke(cmd, args, options);
+        await new Promise<void>(resolve => { win.delays.acceptStep = resolve; });
+        revision++;
+        return reply;
+      }
       if (cmd === "mixer_view") return snapshot();
       if (cmd === "mixer_fader_live" || cmd === "mixer_meter" || cmd === "mixer_insert_meter") return null;
       if (cmd === "mixer_delay") {
@@ -54,6 +61,7 @@ async function install(page: Page, hold: boolean) {
           step === 1 && edit.kind === "setInsertBypass" && edit.insert === 1 && edit.bypass ||
           step === 2 && edit.kind === "removeInsert" && edit.insert === 1)) throw new Error("Unexpected mixer edit");
       step++;
+      revision++;
       return { status: "applied", changed: true, state: snapshot(), message: null,
         createdIds: step === 1 ? [{ kind: "insert", id: 1 }] : [] };
     };
@@ -92,6 +100,7 @@ test("Master keeps its geometry while the delay opens the deciding effect, survi
     const menu = app.getByRole("menu", { name: /Delay of the mix/ });
     await expect(menu.getByText("Delay of the mix · 1.0 ms")).toBeVisible();
     await expect(menu.getByText("The other tracks wait for 808.")).toBeVisible();
+    await expect(menu).toHaveAccessibleDescription("The other tracks wait for 808.");
     await expect(menu.getByRole("menuitem", { name: /808 · Saturation/ })).toBeFocused();
     await expect(menu).toBeInViewport({ ratio: 0.99 });
     await app.screenshot({ path: info.outputPath(theme + "-" + width + ".png") });
@@ -155,4 +164,28 @@ test("switching outputs at the same rate waits for the fader gesture to end", as
   await app.mouse.up();
   await expect.poll(reads).toEqual([0, 1, 1]);
   await expect(delay(app)).toBeVisible();
+});
+
+test("an accepted rack step keeps the delay list and its focus while the next read waits", async ({ app }) => {
+  await install(app, true);
+  const reads = () => app.evaluate(() => (window as unknown as Shell).delays.reads);
+  const release = () => app.evaluate(() => (window as unknown as Shell).delays.release!());
+  await add(app);
+  await expect.poll(reads).toEqual([0, 1]);
+  await release();
+  await expect(delay(app)).toBeVisible();
+
+  // The press precedes the menu, but the edit lands while the menu is open.
+  await clickCell(app, 0, 2);
+  await app.waitForFunction(() => !!(window as unknown as Shell).delays.acceptStep);
+  await delay(app).press("Enter");
+  const item = app.getByRole("menuitem", { name: /808 · Saturation/ });
+  await expect(item).toBeFocused();
+  await app.evaluate(() => (window as unknown as Shell).delays.acceptStep!());
+  await expect.poll(reads).toEqual([0, 1, 1]);
+  await expect(delay(app)).toBeVisible();
+  await expect(item).toBeFocused();
+  await release();
+  await nextFrame(app);
+  await expect(item).toBeFocused();
 });

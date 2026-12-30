@@ -23,6 +23,7 @@ export function DelayMenu({ binding, outputId, sampleRate, open }: Props) {
   const title = "Delay of the mix: " + delay.total;
   return (
     <Menu label={title} title={title} triggerClass="mx-delay"
+      hint="Some effects need a moment. The other tracks wait, so everything stays together. Click to see which effects."
       heading={"Delay of the mix · " + delay.total} notes={delay.notes}
       items={delay.lines.map(line => ({
         action: line.slotId, icon: "sliders-horizontal", label: line.label, detail: line.time,
