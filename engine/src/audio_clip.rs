@@ -71,9 +71,9 @@ struct Exchange {
     previous: std::sync::Weak<Bank>,
     revision: u64,
     positions: Vec<u32>,
-    // Several banks can arrive before one render. Only resume entries added
-    // since the last render, even when the most recent edit kept them.
-    born: Vec<u64>,
+    // Only new or extended entries can need a start. A tempo change alone
+    // can put a naturally finished clip back under the playhead.
+    resume_since: Vec<u64>,
 }
 
 impl AudioSchedule {
@@ -88,7 +88,7 @@ impl AudioSchedule {
         }
         let revision = old.revision() + 1;
         let mut positions = vec![u32::MAX; old.bank.entries.len()];
-        let mut born = vec![revision; self.bank.entries.len()];
+        let mut resume_since = vec![revision; self.bank.entries.len()];
         let mut prior = old.bank.entries.iter().enumerate().peekable();
         let key = |entry: &Entry| (entry.clip.start_tick, entry.clip.id);
         for (j, b) in self.bank.entries.iter().enumerate() {
@@ -105,14 +105,18 @@ impl AudioSchedule {
                 && matches!((&left.decoded, &right.decoded), (Some(l), Some(r)) if Arc::ptr_eq(l,r))
             {
                 positions[i] = j as u32;
-                born[j] = old.exchange.as_ref().map_or(0, |x| x.born[i]);
+                if b.clip.source_end - b.clip.source_start
+                    <= a.clip.source_end - a.clip.source_start
+                {
+                    resume_since[j] = old.exchange.as_ref().map_or(0, |x| x.resume_since[i]);
+                }
             }
         }
         self.exchange = Some(Arc::new(Exchange {
             previous: Arc::downgrade(&old.bank),
             revision,
             positions,
-            born,
+            resume_since,
         }));
     }
 
@@ -355,6 +359,7 @@ impl AudioSchedule {
 #[derive(Clone, Copy, Default)]
 struct Voice {
     entry: usize,
+    cycle: u64,
     seconds: f64,
     frames: u64,
     rate: f32,
@@ -742,7 +747,7 @@ impl AudioRuntime {
                         || schedule
                             .exchange
                             .as_ref()
-                            .is_some_and(|x| x.born[lo] <= revision))
+                            .is_some_and(|x| x.resume_since[lo] <= revision))
                 {
                     return;
                 }
@@ -752,6 +757,15 @@ impl AudioRuntime {
                 if seconds
                     < (e.clip.source_end - e.clip.source_start) as f64 / f64::from(a.source_rate)
                 {
+                    // An extension keeps the existing source clock. A voice carried
+                    // from an earlier pass cannot stand in for the current pass.
+                    if runtime.edited()
+                        && runtime.voices[..runtime.used]
+                            .iter()
+                            .any(|v| v.active && v.entry == lo && v.cycle == runtime.cycle)
+                    {
+                        return;
+                    }
                     runtime.start(lo, seconds);
                 }
             } else {
@@ -769,6 +783,7 @@ impl AudioRuntime {
             self.used = self.used.max(i + 1);
             *v = Voice {
                 entry,
+                cycle: self.cycle,
                 seconds,
                 frames: 0,
                 rate: 0.0,

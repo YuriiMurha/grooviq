@@ -1021,3 +1021,76 @@ fn trimming_one_layer_and_deleting_the_other_fades_the_removed_route() {
         assert!((lr[0] - sample * (0.5 + release_gain(i))).abs() < 1e-8);
     }
 }
+
+#[test]
+fn undoing_a_slice_or_extending_a_finished_clip_restores_the_playing_source() {
+    let asset = ramp();
+    let clip = AudioClip {
+        start_tick: 0,
+        source_end: 6000,
+        ..main_clip()
+    };
+    let left = AudioClip {
+        source_end: 3200,
+        ..clip
+    };
+    let right = AudioClip {
+        id: 3,
+        start_tick: 128,
+        source_start: 3200,
+        ..clip
+    };
+    let whole = bank(&asset, &[clip]);
+    for looping in [false, true] {
+        let region = looping.then_some(SongLoop {
+            start_tick: 0,
+            end_tick: 256,
+        });
+        let frames = if looping { 6400 + 4096 } else { 4096 };
+        for slice in [false, true] {
+            let (mut c, mut p) = running(whole.clone(), region, 120., frames);
+            let (_rc, mut reference) = running(whole.clone(), region, 120., frames);
+            let cut = if slice {
+                bank(&asset, &[left, right])
+            } else {
+                bank(&asset, &[left])
+            };
+            replace(&mut c, cut);
+            let mut first = [0.; 4 * BLOCK];
+            let mut expected = first;
+            p.process(&mut first, 2);
+            reference.process(&mut expected, 2);
+            if slice {
+                assert_eq!(first, expected);
+            } else {
+                assert!(first[2 * BLOCK..].iter().all(|&x| x == 0.));
+            }
+            replace(&mut c, whole.clone());
+            // A second queued edit must preserve the extension's eligibility.
+            replace(&mut c, bank(&asset, &[clip]));
+            compare_blocks(&mut p, &mut reference, 5);
+        }
+    }
+}
+
+#[test]
+fn extending_a_playing_clip_never_restarts_its_current_loop_pass_or_rebases_after_tempo() {
+    let asset = ramp();
+    let clip = AudioClip {
+        source_end: 12000,
+        ..main_clip()
+    };
+    for region in [
+        None,
+        Some(SongLoop {
+            start_tick: 0,
+            end_tick: 256,
+        }),
+    ] {
+        let original = bank(&asset, &[clip]);
+        let (mut c, mut p) = playing(original.clone(), region);
+        let (_rc, mut reference) = playing(original, region);
+        replace(&mut c, bank(&asset, &[main_clip()]));
+        compare_blocks(&mut p, &mut reference, 5);
+    }
+}
