@@ -1,16 +1,21 @@
 import { Popover as Base } from "@base-ui/react/popover";
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AnchoredPanel } from "../kit/AnchoredPanel";
 import { Icon } from "../kit/icons";
 import "./feelPopover.css";
 
-export function FeelPopover({ icons, cancel, children }: { icons?: boolean; cancel: () => void; children: ReactNode }) {
+interface Props {
+  icons?: boolean;
+  overflow?: RefObject<HTMLButtonElement | null>;
+  cancel: () => void;
+  children: ReactNode;
+}
+
+export function FeelPopover({ icons, overflow, cancel, children }: Props) {
   const details = useRef<HTMLDetailsElement>(null);
   const trigger = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false);
-  const anchor = () => details.current?.closest("[data-feel-overflow]")
-    ? details.current.closest(".roll-tools")?.querySelector<HTMLButtonElement>(".more-note-button") ?? null
-    : trigger.current;
+  const anchor = overflow ?? trigger;
   const close = useCallback(() => {
     cancel();
     if (details.current) details.current.open = false;
@@ -52,9 +57,16 @@ export function FeelPopover({ icons, cancel, children }: { icons?: boolean; canc
         collisionPadding={{ top: 8, left: 8, right: 8, bottom: 8 + (document.querySelector(".hintbar")?.clientHeight ?? 0) }}
         onDismiss={escape => {
           close();
-          if (escape) anchor()?.focus({ preventScroll: true });
+          if (escape) anchor.current?.focus({ preventScroll: true });
         }}>
-        <Base.Popup aria-label="Feel controls" data-project-keys="" finalFocus={false}>{children}</Base.Popup>
+        <Base.Popup aria-label="Feel controls" data-project-keys="" finalFocus={false}
+          onBlur={event => {
+            // Base defers outside focus during a pointer gesture. A held knob must
+            // retire before a release can commit in another editor.
+            if (event.relatedTarget instanceof Node && !details.current?.contains(event.relatedTarget)) close();
+          }}>
+          {children}
+        </Base.Popup>
       </AnchoredPanel>}
     </details>
   );
