@@ -190,12 +190,22 @@ for (const one of [false, true]) test.describe(one ? "muted assigned slice" : "a
   const recipe = song.project.channels[0].recipe!;
   if (one) recipe.mode = { kind: "one", slice: recipe.slices[1].settings.slice };
   recipe.slices.forEach((s, i) => { s.settings.muted = !one || i === 1; });
-  test.use({ seed: song });
+  const replay = structuredClone(editor);
+  const unmuted = structuredClone(recipe);
+  const settings = unmuted.slices[Number(one)].settings;
+  settings.muted = false;
+  Object.assign(replay.gestures.recipes, { quiet: recipe, unmuted });
+  replay.gestures.steps.push({ from: "quiet", to: "unmuted", affectedNotes: 0, action: { kind: "settings", values: [settings] } });
+  test.use({ seed: { ...song, samplerEditor: replay } });
   test("explains the silence and still allows Original", async ({ app, mock }) => {
-    const { dialog, play, stop, original } = await open(app);
+    const { dialog, play, stop, original, button } = await open(app);
     await play.click();
     await expect(dialog.getByRole("status").filter({ hasText: /assigned slice|no audible/i })).toBeVisible();
     expect(await starts(mock)).toEqual([]);
+    await button("Mute").click();
+    await expect(button("Dismiss preview message")).toHaveCount(0);
+    await app.getByRole("button", { name: /Undo:.*Loop/ }).click();
+    await expect.poll(() => mock.eval("m => m.state.project.channels[0].recipe")).toEqual(recipe);
     await original.click();
     await play.click();
     await expect(stop).toBeVisible();
@@ -298,6 +308,21 @@ test.describe("Original keys", () => {
   const song = seed();
   song.project.channels[0].recipe = editor.gestures.recipes.one;
   test.use({ seed: song });
+
+  test("armed and stopped still auditions Original, including a key held across Play", async ({ app, mock }) => {
+    const { original, stop, play } = await open(app);
+    await original.click();
+    await app.getByRole("button", { name: "Record", exact: true }).click();
+    await app.keyboard.down("q");
+    await expect.poll(() => starts(mock)).toEqual([[{ kind: "originalKey", key: 60 }, false]]);
+    await app.getByRole("button", { name: "Play", exact: true }).click();
+    await expect.poll(() => mock.eval("m => m.state.transport.playing")).toBe(true);
+    await expect(stop).toBeVisible();
+    await app.keyboard.up("q");
+    await expect(play).toBeVisible();
+    expect(await stops(mock)).toHaveLength(1);
+    expect(await mock.calls("channel_note")).toEqual([]);
+  });
 
   test("Record routes typing keys into the edited channel while Original is selected", async ({ app, mock }) => {
     const { original } = await open(app);

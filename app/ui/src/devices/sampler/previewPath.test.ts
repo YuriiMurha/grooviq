@@ -94,6 +94,8 @@ it("uses live voice controls immediately but takes a new schedule only on an edi
   expect(pass.frame(0.125)).toBe(6175);
   pass.update(next, { tune: 1 });
   expect(pass.frame(0.125)).toBe(6356);
+  pass.update(next, { tune: 2 });
+  expect(pass.frame(0.125)).toBe(6734);
   pass.update(next, { reverse: 1 });
   expect(pass.frame(0.125)).toBe(5999);
   const edited = { ...next, sound: { ...loop, stamp: "7:1:0:2", frames: 96600, trim: { start: 0, end: 96600 },
@@ -101,5 +103,6 @@ it("uses live voice controls immediately but takes a new schedule only on an edi
   pass.update(edited, {});
   expect(pass.frame(0.5)).toBe(23999);
   pass.update({ ...edited, bpm: 120, steps: 16 }, {});
+  expect(pass.frame(0.5)).toBe(23999);
   expect(pass.frame(0.25)).toBe(48300);
 });
