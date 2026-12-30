@@ -1,0 +1,47 @@
+name: Paired native project open
+on:
+  push:
+    branches: [diag/1598-planes]
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      CARGO_BUILD_JOBS: '3'
+      GROOVIQ_AUDIO: 'null'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libasound2-dev && lscpu && fincore --version
+        if: runner.os == 'Linux'
+      - if: runner.os == 'Windows'
+        run: Get-CimInstance Win32_Processor | Select-Object Name,NumberOfLogicalProcessors
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install psutil==7.0.0
+      - run: rustup toolchain install
+      - name: Compare sample bits, recovery and budget boundaries
+        run: cargo test --release --locked -p grooviq-engine --test sample_file
+      - run: cargo test --release --locked -p grooviq-project --test sampler_file
+      - run: cargo build --release --locked -p grooviq-project --example open1598
+      - name: Paired opens
+        shell: bash
+        run: |
+          set -eo pipefail
+          python -u project/examples/pairs1598.py | tee open.jsonl
+          count=84
+          if [[ "$RUNNER_OS" == Linux ]]; then count=168; fi
+          test "$(wc -l < open.jsonl)" -eq "$count"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: open-${{ runner.os }}
+          path: open.jsonl
