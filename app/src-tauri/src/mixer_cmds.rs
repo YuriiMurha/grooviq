@@ -3,7 +3,7 @@ use crate::{Audio, lock};
 use grooviq_engine::{BLOCK, InstrumentKind, mixer as engine_mixer};
 use grooviq_project::{
     mixer::{EFFECTS, Insert, Level, Limits, Mixer, Send, SidechainKey, SourceKey, Tap, Track},
-    mixer_edit::{CreatedId, IdRef, MixerAck, MixerEdit, MixerView},
+    mixer_edit::{CreatedId, FaderMove, FaderRelease, IdRef, MixerAck, MixerEdit, MixerView},
     session::Session,
 };
 use serde::{Deserialize, Serialize, de};
@@ -685,6 +685,103 @@ pub fn mixer_edit(audio: State<'_, Audio>, request_json: String) -> MixerEditRep
     edit_mixer(&mut lock(&audio.session), &request_json)
 }
 
+fn fader_move(field: &str, value: Option<f32>) -> Result<FaderMove, String> {
+    match field {
+        "level" => Ok(FaderMove::Level(value.map(|db| {
+            if db == grooviq_project::mixer::LEVEL_DB.0 {
+                Level::Silence
+            } else {
+                Level::Db(db)
+            }
+        }))),
+        "pan" => Ok(FaderMove::Pan(value)),
+        _ => Err("Unknown mixer field".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn mixer_fader_live(
+    audio: State<'_, Audio>,
+    generation: u64,
+    track: u32,
+    field: String,
+    value: Option<f32>,
+) -> Result<(), String> {
+    let movement = fader_move(&field, value)?;
+    lock(&audio.session)
+        .fader_live(generation, track, movement)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn mixer_fader_release(
+    audio: State<'_, Audio>,
+    generation: u64,
+    track: u32,
+    field: String,
+    value: f32,
+) -> Result<MixerEditReply, String> {
+    Ok(release(&audio.session, generation, track, &field, value).await)
+}
+
+async fn release(
+    session: &std::sync::Mutex<Session>,
+    generation: u64,
+    track: u32,
+    field: &str,
+    value: f32,
+) -> MixerEditReply {
+    use std::time::Duration;
+    let refused = |session: &Session, message| MixerEditReply {
+        status: Status::Refused,
+        state: snapshot(session),
+        changed: false,
+        created_ids: vec![],
+        message: Some(message),
+    };
+    let movement = match fader_move(field, Some(value)) {
+        Ok(movement) => movement,
+        Err(message) => return refused(&lock(session), message),
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut last = None;
+    loop {
+        {
+            let mut s = lock(session);
+            let now = Instant::now();
+            let result = match last.take() {
+                Some((message, _)) if now >= deadline => {
+                    s.expire_fader_release(generation, track, movement);
+                    return refused(&s, message);
+                }
+                Some((_, retry)) => s.retry_fader_release(retry, now),
+                None => s.release_fader(generation, track, movement, now),
+            };
+            match result {
+                Ok(FaderRelease::Complete(ack)) => {
+                    return MixerEditReply {
+                        status: Status::Applied,
+                        state: snapshot_with_view(&s, ack.state),
+                        changed: ack.changed,
+                        created_ids: vec![],
+                        message: None,
+                    };
+                }
+                Ok(FaderRelease::NotYet(error, retry)) => last = Some((error.to_string(), retry)),
+                Err(error) => return refused(&s, error.to_string()),
+            }
+        }
+        // The audio callback and the session poll can reclaim the old mix
+        // independently of the project queue while this command sleeps.
+        tokio::time::sleep(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(8)),
+        )
+        .await;
+    }
+}
+
 #[tauri::command]
 pub fn mixer_insert_detail(
     audio: State<'_, Audio>,
@@ -1277,5 +1374,171 @@ mod tests {
         ] {
             assert_refused(&mut session, &request);
         }
+    }
+    fn held_session(
+        initial_pan: f32,
+    ) -> (
+        Arc<Mutex<Session>>,
+        Arc<Mutex<grooviq_engine::Controller>>,
+        AudioProcessor,
+    ) {
+        let (c, mut p) = grooviq_engine::engine(EngineConfig {
+            sample_rate: 48_000.0,
+        });
+        let c = Arc::new(Mutex::new(c));
+        let mut s = Session::new(c.clone());
+        s.add_synth_channel("Init", Instant::now()).unwrap();
+        apply(
+            &mut s,
+            json!({"kind":"setFader","track":0,"pan":initial_pan}),
+        );
+        p.process(&mut [0.; 1024], 2);
+        s.fader_live(s.generation(), 0, FaderMove::Pan(Some(0.5)))
+            .unwrap();
+        while lock(&c).send(grooviq_engine::Command::Stop).is_ok() {}
+        (Arc::new(Mutex::new(s)), c, p)
+    }
+
+    fn while_waiting(session: &Mutex<Session>, run: impl FnOnce()) -> MixerEditReply {
+        use std::{future::poll_fn, task::Poll};
+        let generation = lock(session).generation();
+        tauri::async_runtime::block_on(async {
+            let mut pending = std::pin::pin!(release(session, generation, 0, "pan", 0.5));
+            // Stop after the actual full-queue attempt, before the next timer tick.
+            poll_fn(|cx| {
+                assert!(pending.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            assert!(session.try_lock().is_ok());
+            run();
+            pending.await
+        })
+    }
+
+    #[test]
+    fn a_waiting_release_yields_to_undo_or_a_direct_change_of_its_field() {
+        use crate::arrangement_core::{ProjectHistoryReply, arrangement_history};
+        for undo in [true, false] {
+            let (session, c, mut p) = held_session(-0.25);
+            let generation = lock(&session).generation();
+            let mut steps = None;
+            let reply = while_waiting(&session, || {
+                p.process(&mut [0.; 1024], 2);
+                let revision = lock(&session).mixer_stamp().1;
+                if undo {
+                    assert!(matches!(
+                        arrangement_history(&session, generation, revision, true),
+                        ProjectHistoryReply::Applied { .. }
+                    ));
+                } else {
+                    assert!(
+                        apply(
+                            &mut lock(&session),
+                            json!({"kind":"setFader","track":0,"pan":-0.75})
+                        )
+                        .changed
+                    );
+                }
+                steps = Some(lock(&session).history_usage());
+            });
+            assert_eq!(reply.status, Status::Applied);
+            assert!(!reply.changed);
+            assert_eq!(
+                reply.state.mixer.tracks[0].pan,
+                if undo { 0. } else { -0.75 }
+            );
+            assert_eq!(Some(lock(&session).history_usage()), steps);
+            let expected = lock(&session).checked_export_state().unwrap().mix;
+            assert_eq!(lock(&c).state().mix, expected);
+            if undo {
+                assert!(matches!(
+                    arrangement_history(&session, generation, reply.state.revision, false),
+                    ProjectHistoryReply::Applied { .. }
+                ));
+                assert_eq!(lock(&session).project().mixer.tracks[0].pan, -0.25);
+            }
+        }
+    }
+
+    #[test]
+    fn release_waits_without_holding_the_session_and_the_next_save_and_mute_follow_it() {
+        let (session, _c, mut p) = held_session(0.);
+        let generation = lock(&session).generation();
+        let reply = while_waiting(&session, || {
+            assert_eq!(lock(&session).project().mixer.tracks[0].pan, 0.);
+            p.process(&mut [0.; 1024], 2);
+        });
+        assert_eq!(reply.status, Status::Applied);
+        assert!(reply.changed);
+        let mut s = lock(&session);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("release.grooviq");
+        s.save(Some(&path), &dir.path().join("backups")).unwrap();
+        assert_eq!(
+            grooviq_project::load(&path).unwrap().project.mixer.tracks[0].pan,
+            0.5
+        );
+        let now = Instant::now();
+        s.edit_mixer(
+            generation,
+            reply.state.revision,
+            vec![MixerEdit::SetTrackMute {
+                track: IdRef::Id(0),
+                mute: true,
+            }],
+            now,
+        )
+        .unwrap();
+        for pan in [0.5, 0.] {
+            let revision = s.mixer_stamp().1;
+            s.step_project_history(generation, revision, true, now)
+                .unwrap();
+            let master = &s.project().mixer.tracks[0];
+            assert!(!master.mute);
+            assert_eq!(master.pan, pan);
+        }
+    }
+
+    #[test]
+    fn held_and_released_minimum_level_is_silence() {
+        let (mut s, _processor) = setup();
+        let generation = s.generation();
+        s.fader_live(generation, 0, fader_move("level", Some(-60.)).unwrap())
+            .unwrap();
+        assert_ne!(s.project().mixer.tracks[0].level, Level::Silence);
+        let session = Mutex::new(s);
+        let reply = tauri::async_runtime::block_on(release(&session, generation, 0, "level", -60.));
+        assert_eq!(reply.status, Status::Applied);
+        assert!(reply.changed);
+        assert_eq!(
+            lock(&session).project().mixer.tracks[0].level,
+            Level::Silence
+        );
+    }
+
+    #[test]
+    fn a_two_second_refusal_restores_audio_without_committing_on_a_later_poll() {
+        let (session, c, mut p) = held_session(0.);
+        let generation = lock(&session).generation();
+        let before = lock(&session).history_usage();
+        let started = Instant::now();
+        let reply = tauri::async_runtime::block_on(release(&session, generation, 0, "pan", 0.5));
+        assert!(started.elapsed() >= std::time::Duration::from_secs(2));
+        assert_eq!(reply.status, Status::Refused);
+        assert_eq!(reply.state.mixer.tracks[0].pan, 0.);
+        p.process(&mut [0.; 1024], 2);
+        lock(&session).collect_recorded(&[], Instant::now());
+        assert_eq!(lock(&session).history_usage(), before);
+        let c = lock(&c);
+        let engine_mixer::MixSetup::Controlled { mix, .. } = &c.state().mix else {
+            unreachable!()
+        };
+        let gain = mix
+            .gains
+            .iter()
+            .find(|g| g.track == engine_mixer::MASTER)
+            .unwrap();
+        assert_eq!((gain.left, gain.right), (1., 1.));
     }
 }

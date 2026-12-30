@@ -1311,6 +1311,15 @@ impl PreparedMixer {
         &self.sources
     }
 
+    pub(crate) fn set_track_gain(&mut self, gain: TrackGain) {
+        let Some(index) = self.track_index(gain.track) else {
+            return;
+        };
+        let fader = &mut self.nodes[index as usize].fader;
+        fader[0].retarget(gain.left, self.fader_samples);
+        fader[1].retarget(gain.right, self.fader_samples);
+    }
+
     pub(super) fn track_index(&self, id: MixerTrackId) -> Option<u32> {
         let at = self
             .track_nodes

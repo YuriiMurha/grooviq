@@ -42,7 +42,7 @@ export function Mixer(props: MixerProps & { insertEditor?: ReactNode; availableH
         if (t.kind === "send") return node.sends.find((s) => s.id === t.sendId)?.amount;
         return t.kind === "level" ? node.level : node.pan;
       },
-      locked: (t) => !!byId.get(t.nodeId)?.pending,
+      locked: (t) => t.kind === "send" && !!byId.get(t.nodeId)?.pending,
       changed: repaint,
     });
     gestures.retain();

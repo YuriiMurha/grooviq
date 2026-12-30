@@ -326,13 +326,26 @@ impl MixSetup {
         }
     }
 
+    /// Control-side mirror. Sparse setups omit unity coefficients.
+    pub(crate) fn mirror_gain(&mut self, gain: TrackGain) {
+        let (Self::Routed(mix) | Self::Controlled { mix, .. }) = self else {
+            return;
+        };
+        if let Some(target) = mix.gains.iter_mut().find(|g| g.track == gain.track) {
+            *target = gain;
+        } else {
+            mix.gains.push(gain);
+        }
+    }
+
     pub(crate) fn has_track(&self, track: MixerTrackId) -> bool {
         self.routed()
             .is_some_and(|mix| mix.mixer.tracks.iter().any(|t| t.id == track))
     }
 
     /// An isolated dry strip can be kept for just its departing instance. In particular
-    /// this excludes buses, detector feeds, and strips with their own control targets.
+    /// this excludes buses, detector feeds and gated strips. The retiring strip
+    /// keeps its last gain target until the old instance fades out.
     pub(crate) fn isolated_strip(&self, id: MixerTrackId, channel: SourceId) -> bool {
         let Some(mix) = self.routed() else {
             return false;
@@ -351,10 +364,6 @@ impl MixSetup {
                 .any(|s| s.destination == id && s.id != channel)
             && !mix.mixer.sends.iter().any(|s| s.from == id || s.to == id)
             && !mix.mixer.sidechains.iter().any(|s| s.from == id)
-            && mix
-                .gains
-                .iter()
-                .all(|g| g.track != id || (g.left == 1.0 && g.right == 1.0))
             && !matches!(self, Self::Controlled { controls, .. }
                 if controls.muted_tracks.contains(&id) || controls.soloed_tracks.contains(&id))
     }

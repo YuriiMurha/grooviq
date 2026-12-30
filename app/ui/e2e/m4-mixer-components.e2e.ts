@@ -999,7 +999,7 @@ test("an error for another strip identifies that track in the selected rack", as
   await expect(inspector(page).getByRole("status")).toHaveText("Kick: The engine is busy.");
 });
 
-test("a pending track allows selection and insert opening while blocking edits", async ({ fixture }) => {
+test("a pending track allows selection, insert opening, level and pan while blocking other edits", async ({ fixture }) => {
   const page = await fixture();
   await page.evaluate(() => window.mixerFixture.setPending("n-kick", true));
   const kick = strip(page, "Kick");
@@ -1013,15 +1013,31 @@ test("a pending track allows selection and insert opening while blocking edits",
   await expect(page.getByRole("button", { name: "Mute Kick" })).toBeDisabled();
   await expect(strip(page, "Kick").getByRole("button", { name: "Main output for Kick" })).toBeDisabled();
   await expect(strip(page, "Kick").getByRole("button", { name: "Add send from Kick" })).toBeDisabled();
+  expect(await log(page)).toEqual([]);
+  // A released level or pan waits for its turn, so the strip takes the next move at once.
   const fader = page.getByRole("slider", { name: "Kick level" });
-  await fader.focus();
-  await page.keyboard.press("End");
-  const at = await center(fader);
+  await fader.press("End");
+  await expect(fader).toHaveAttribute("aria-valuenow", "6");
+  const pan = page.getByRole("slider", { name: "Kick pan" });
+  await pan.press("End");
+  await expect(pan).toHaveAttribute("aria-valuenow", "1");
+  expect(commits(await log(page))).toEqual([
+    { type: "param", target: { kind: "level", nodeId: "n-kick" }, value: 6, phase: "commit" },
+    { type: "param", target: { kind: "pan", nodeId: "n-kick" }, value: 1, phase: "commit" },
+  ]);
+});
+
+test("a pending track keeps its send amounts", async ({ fixture }) => {
+  const page = await fixture();
+  const amount = strip(page, "Snare").locator('[role="slider"][aria-label="Send to Room amount"]');
+  const at = await center(amount);
+  await page.evaluate(() => window.mixerFixture.setPending("n-snare", true));
+  await expect(strip(page, "Snare")).toHaveAttribute("aria-busy", "true");
   await page.mouse.move(at.x, at.y);
   await page.mouse.down();
   await page.mouse.move(at.x, at.y - 40, { steps: 4 });
   await page.mouse.up();
-  await expect(fader).toHaveAttribute("aria-valuenow", "-4");
+  await expect(amount).toHaveAttribute("aria-valuetext", "16%");
   expect(await log(page)).toEqual([]);
 });
 
@@ -1150,20 +1166,28 @@ for (const settleDuringDrag of [false, true]) {
   });
 }
 
-test("a host pending flag suppresses an outstanding commit preview", async ({ fixture }) => {
+test("a host pending flag suppresses an outstanding send preview, a level keeps its own", async ({ fixture }) => {
   const page = await fixture();
-  await strip(page, "Kick").getByRole("button", { name: "Kick", exact: true }).click();
+  const amount = strip(page, "Snare").locator('[role="slider"][aria-label="Send to Room amount"]');
+  await page.evaluate(() => window.mixerFixture.deferNextCommit());
+  await amount.press("PageUp");
+  await expect(amount).toHaveAttribute("aria-valuetext", "56%");
+  await page.evaluate(() => window.mixerFixture.setPending("n-snare", true));
+  await expect(amount).toHaveAttribute("aria-valuetext", "16%");
+  await page.evaluate(() => window.mixerFixture.settleCommit(false));
+  await page.evaluate(() => window.mixerFixture.setPending("n-snare", false));
+  await expect(amount).toHaveAttribute("aria-valuetext", "16%");
+  expect(commits(await log(page))).toHaveLength(1);
+
   await clearLog(page);
   await page.evaluate(() => window.mixerFixture.deferNextCommit());
   const fader = page.getByRole("slider", { name: "Kick level" });
-  await fader.focus();
-  await page.keyboard.press("ArrowDown");
-  await expect(fader).not.toHaveAttribute("aria-valuenow", "-4");
+  await fader.press("ArrowDown");
+  await expect(fader).toHaveAttribute("aria-valuenow", "-4.66");
   await page.evaluate(() => window.mixerFixture.setPending("n-kick", true));
-  await expect(fader).toHaveAttribute("aria-disabled", "true");
-  await expect(fader).toHaveAttribute("aria-valuenow", "-4");
+  await expect(strip(page, "Kick")).toHaveAttribute("aria-busy", "true");
+  await expect(fader).toHaveAttribute("aria-valuenow", "-4.66");
   await page.evaluate(() => window.mixerFixture.settleCommit(false));
-  await page.evaluate(() => window.mixerFixture.setPending("n-kick", false));
   await expect(fader).toHaveAttribute("aria-valuenow", "-4");
   const target = { kind: "level", nodeId: "n-kick" };
   expect(await log(page)).toEqual([

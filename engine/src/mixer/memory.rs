@@ -31,6 +31,11 @@ impl MixerMemory {
         self.limit.saturating_sub(self.used.load(Ordering::Relaxed))
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn hold_headroom(&self) -> impl Drop + use<> {
+        self.reserve(self.headroom()).unwrap()
+    }
+
     pub(super) fn reserve(&self, bytes: u64) -> Result<Reservation, ControlError> {
         if bytes > self.limit {
             return Err(ControlError::Rejected);

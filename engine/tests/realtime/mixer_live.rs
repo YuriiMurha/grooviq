@@ -1572,3 +1572,46 @@ fn a_departing_instance_uses_its_old_tap_even_if_live_ids_now_match_strip_order(
     assert!(meter.tracks[0].peak[0] > 0.001);
     assert_eq!(meter.tracks[1].peak, [0.0; 2]);
 }
+
+#[test]
+fn held_strip_keeps_minus_nine_db_across_removal_and_another_set_mix() {
+    fn render(value: f32) -> [f32; BLOCK * 8] {
+        let mut mix = neutral_master([1]);
+        mix.mixer.tracks.push(track(1, Some(0), &[]));
+        mix.mixer.sources[0].destination = MixerTrackId(1);
+        let (mut c, mut p) = engine_with(
+            EngineConfig {
+                sample_rate: 48_000.,
+            },
+            EngineState {
+                channels: vec![synth(1)],
+                mix: MixSetup::Routed(mix),
+                ..Default::default()
+            },
+        );
+        c.send(Command::SetTrackGain(TrackGain {
+            track: MixerTrackId(1),
+            left: value,
+            right: value,
+        }))
+        .unwrap();
+        c.send(start_note(1, 1)).unwrap();
+        realtime_process(&mut p, &mut [0.; BLOCK * 16]);
+        let next = MixSetup::Routed(neutral_master([]));
+        c.set_sources_with_channel_strips(SourceEdit {
+            mix: next.clone(),
+            ..edit(vec![1], vec![])
+        })
+        .unwrap();
+        let mut audio = [0.; BLOCK * 8];
+        realtime_process(&mut p, &mut audio[..2 * BLOCK]);
+        c.set_mix(next).unwrap();
+        realtime_process(&mut p, &mut audio[2 * BLOCK..]);
+        assert!(c.check_health().is_empty());
+        audio
+    }
+    let amount = grooviq_dsp::db_to_gain(-9.);
+    let unity = render(1.);
+    assert!(unity[2 * BLOCK..].iter().any(|v| v.abs() > 0.01));
+    assert_eq!(render(amount), unity.map(|v| v * amount));
+}

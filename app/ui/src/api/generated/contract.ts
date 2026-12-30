@@ -683,6 +683,7 @@ export type CommandMap = {
   metronome_set: { args: { on: boolean }; reply: null };
   midi_inputs: { args: undefined; reply: Array<MidiInputView> };
   midi_set_enabled: { args: { id: string; enabled: boolean }; reply: null };
+  mixer_fader_live: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; track: number; field: string; value?: number | null }; reply: null };
   notes_edit: { args: { edit: NotesEdit }; reply: NotesAck };
   pattern_edit: { args: { /** JSON range: 0 through 2^53 - 1 project replacements. */ generation: number; /** JSON range: 0 through 2^53 - 1 pattern list changes. */ revision: number; edit: PatternEdit }; reply: PatternReply };
   pattern_list: { args: undefined; reply: PatternsView };
@@ -717,6 +718,7 @@ export type DeferredCommands = {
   channel_waveform: "binary";
   edit_history_enabled: "shell";
   mixer_edit: "mixer";
+  mixer_fader_release: "mixer";
   mixer_insert_detail: "mixer";
   mixer_insert_meter: "mixer";
   mixer_meter: "mixer";
