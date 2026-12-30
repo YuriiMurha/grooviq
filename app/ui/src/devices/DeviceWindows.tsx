@@ -1,3 +1,4 @@
+import { ErrorArea } from "../kit/ErrorArea";
 import { useEffect } from "react";
 import type { ChannelView } from "../api/project";
 import { useSelection } from "../layout/selection";
@@ -52,11 +53,17 @@ export function DeviceWindows({ generation, channels, onError, onRelink }: Props
           },
           onError,
         };
-        return channel.kind === "synth" ? (
-          <SynthEditor key={w.channel} {...common} active={selected === channel.id} generation={generation} />
-        ) : (
-          <SamplerEditor key={w.channel} {...common} onRelink={onRelink} />
-        );
+        return <ErrorArea key={w.channel} name="The device window" resetKey={generation}
+          actions={<button className="btn" aria-label="Close device" onClick={() => {
+            common.onClose();
+            w.opener?.focus();
+          }}>×</button>}>
+          {channel.kind === "synth" ? (
+            <SynthEditor {...common} active={selected === channel.id} generation={generation} />
+          ) : (
+            <SamplerEditor {...common} onRelink={onRelink} />
+          )}
+        </ErrorArea>;
       })}
     </div>
   );

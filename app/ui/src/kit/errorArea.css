@@ -1,0 +1,19 @@
+.area-error {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 12px; padding: 12px; grid-column: 1 / -1;
+  background: var(--panel); text-align: center; pointer-events: auto;
+}
+.area-error > span { max-width: 34ch; }
+.area-error .btn { flex: none; }
+.area-error.floating {
+  position: fixed; inset: calc(var(--toolbar-h) + 10px) 12px auto auto;
+  z-index: calc(var(--z-overlay) + 1);
+  max-width: calc(100vw - 24px);
+  border: 1px solid var(--line); border-radius: var(--radius-m);
+  box-shadow: 0 4px 16px #0004;
+}
+.pattern-workspace > .area-error { flex: 0 0 min(180px, 24vw); align-content: center; }
+.panel-rack > .area-error, .workspace-playlist > .area-error,
+.mx-workspace-mixer > .area-error { min-height: 100%; }
+#root > .area-error { height: 100%; align-content: center; }
+#root > .area-error > div { flex-basis: 100%; }
