@@ -5,6 +5,18 @@ export const starterRoot = 0;
 
 export const missingFolder = "Grooviq can’t find this folder. Reconnect the drive or put the folder back, then refresh it.";
 
+export function limitDescription(limit: string) {
+  switch (limit) {
+    case "visits": return "too many items to look through";
+    case "sounds": return "too many sounds";
+    case "depth": return "folders nested too deep";
+    case "name": return "a name is too long";
+    case "path": return "a path is too long";
+    case "memory": return "too much text to keep in memory";
+    default: return "scan limit reached";
+  }
+}
+
 export function folderAction(folder: Folder) {
   if (folder.id === starterRoot) return;
   switch (folder.status) {

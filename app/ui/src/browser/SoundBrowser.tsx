@@ -7,7 +7,7 @@ import { hitStepGridDrop } from "./soundDropTargets";
 import { Menu } from "../kit/Menu";
 import { Glyph } from "./Glyph";
 import { BrowserModel, busy, categories, nameParts, peakHeight, soundName, time, visibleRange } from "./browser";
-import { folderAction, problem, starterRoot } from "./folderHelp";
+import { folderAction, limitDescription, problem, starterRoot } from "./folderHelp";
 import type { Detail, Folder, Sound } from "./browser";
 import type { StartDrag } from "./soundDrag";
 import "./browser.css";
@@ -206,7 +206,6 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
   const starter = folder.id === starterRoot;
   const scanning = busy(folder);
   const action = scanning ? "Cancel scan" : "Refresh folder";
-  const help = folderAction(folder);
   return (
     <div className="sb-folders" data-starter={starter || undefined}>
       <Menu<string> label="Sound folders" title={folder.name} triggerClass="sb-picker"
@@ -221,7 +220,7 @@ function Folders({ model, folder }: { model: BrowserModel; folder: Folder }) {
         }}>
         <Glyph name="folder-open" /><span>{folder.name}</span>
       </Menu>
-      {!starter && help !== "refresh" && help !== "cancel" && <button type="button" className="sb-icon" title={action} aria-label={action}
+      {model.showFolderControl && <button type="button" className="sb-icon" title={action} aria-label={action}
         onClick={() => void model.manage(scanning ? "cancel" : "refresh", folder)}>
         <Glyph name={scanning ? "x" : "refresh-cw"} />
       </button>}
@@ -264,8 +263,7 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
   const status = folder && problem(folder);
   const alert = model.alert;
   const help = folder && folderAction(folder);
-  const showEmpty = folder?.status === "ready" && !model.count && !model.loading && !alert?.text &&
-    (!status || (model.filtered && folder.sounds > 0));
+  const showEmpty = model.showEmpty;
   const clearable = model.filtered && !!folder?.sounds;
   const inlineAdd = help === "choose" || alert?.action === "choose" || (showEmpty && !clearable);
 
@@ -471,7 +469,7 @@ export function SoundBrowser({ model, narrow, density = "compact", closeRow, sta
           </div>}
           {status && <div className="sb-status" data-busy={busy(folder) && folder.status !== "stalled"}>
             {status}
-            {help === "choose" && <details><summary>Details</summary>{folder.limits?.join(", ")}</details>}
+            {help === "choose" && <details><summary>Details</summary>{folder.limits?.map(limitDescription).join(", ")}</details>}
             {help && (help !== alert?.action || (help === "refresh" && alert.folder?.id !== folder.id)) &&
               <Recovery action={help} target={folder} folder={folder} run={recover} />}
           </div>}

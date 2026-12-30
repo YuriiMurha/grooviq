@@ -1,4 +1,4 @@
-import { missingFolder, starterRoot } from "./folderHelp";
+import { folderAction, missingFolder, problem, starterRoot } from "./folderHelp";
 import { finishAdjustments } from "../project/pending";
 import { isSoundUndo, pendingSound, soundIsNext, type PendingSound } from "./placementUndo";
 import { soundSlot, type NoticeSound, type SoundResult } from "./notices";
@@ -212,6 +212,21 @@ export class BrowserModel {
       return { text: missingFolder, action: "refresh" as const, folder };
     }
     return { text: this.error || this.notice };
+  }
+
+  get showEmpty() {
+    const folder = this.folder;
+    return folder?.status === "ready" && !this.count && !this.loading && !this.error && !this.alert?.action &&
+      (!problem(folder) || (this.filtered && folder.sounds > 0));
+  }
+
+  get showFolderControl() {
+    const folder = this.folder;
+    if (!folder || folder.id === starterRoot) return false;
+    const help = folderAction(folder);
+    const alert = this.alert;
+    return help !== "refresh" && help !== "cancel" &&
+      !(alert?.action === "refresh" && alert.folder?.id === folder.id);
   }
 
   get selectedFolder() { return this.folders.find(f => f.id === this.selected?.root); }
