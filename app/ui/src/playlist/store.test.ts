@@ -948,6 +948,24 @@ describe("playlist intent and native publication in the existing Session lane", 
   });
 });
 
+it.each([true, false])("reads again after a stale edit, never resending it (read succeeds: %s)", async succeeds => {
+  const r = rig();
+  await r.controller.reload();
+  r.effects.length = 0;
+  r.invoke(async () => {
+    r.effects.push("edit");
+    r.replaceSnapshot({ ...page(), revision: 10 });
+    return { status: "refused", generation: 2, revision: 10, changed: false, createdIds: [], request: null,
+      warnings: [], reload: true, message: "Stale arrangement revision; reload arrangement" };
+  });
+  if (!succeeds) r.read(async () => { r.effects.push("read-arrangement"); throw new Error("offline"); });
+  expect((await r.controller.mutate(page(), operations)).status).toBe("refused");
+  expect(r.effects.filter(e => e === "edit" || e === "read-arrangement")).toEqual(["edit", "read-arrangement"]);
+  expect(r.controller.state.requiresRefresh).toBe(!succeeds);
+  expect(r.controller.state.snapshot?.revision).toBe(succeeds ? 10 : undefined);
+  expect(r.controller.state.message).toBeTruthy();
+});
+
 describe("Make unique through the playlist publication ticket", () => {
   const makeUnique = [{ kind: "makeUnique", clip: 12 }] as const;
   const at = { generation: 2, revision: 9 };
@@ -1011,8 +1029,11 @@ describe("Make unique through the playlist publication ticket", () => {
     const r = await clonedRig(7);
     r.select(async () => { r.effects.push("wrong-selection"); throw new Error("unexpected selection"); });
     expect((await r.controller.mutate(at, makeUnique)).status).toBe("unpublished");
-    expect(r.effects).not.toContain("wrong-selection"); expect(r.effects).not.toContain("publish-project");
-    expect(r.controller.state.requiresRefresh).toBe(true);
+    expect(r.effects).not.toContain("wrong-selection");
+    expect(r.effects.filter(e => e === "native-clone")).toHaveLength(1);
+    expect(r.controller.state.snapshot?.clips[0].content).toMatchObject({ pattern: 7 });
+    expect(r.controller.state.requiresRefresh).toBe(false);
+    expect(r.publications).toHaveLength(1);
   });
 
   it("retires a held source-selection reply when the project is replaced", async () => {

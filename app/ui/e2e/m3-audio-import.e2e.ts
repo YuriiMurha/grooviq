@@ -574,7 +574,7 @@ test.describe("a missing audio asset", () => {
         generation: before.generation, revision: before.revision + 1, undo: true,
       })).toMatchObject({ status: "applied" });
     } finally { await mock.releaseAudio(audio); }
-    await expect(playlist.getByRole("alert")).toContainText("Stale arrangement revision");
+    await expect(playlist.getByRole("alert")).toContainText("The Playlist changed");
     expect((await ipc<ProjectView>(app, "project_view")).projectCanRedo).toBe(true);
     expect(await arrangement(app)).toMatchObject({ audioAssets: before.audioAssets, pendingRequests: [] });
   });
