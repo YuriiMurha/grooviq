@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { noticeLifetime } from "../browser/notices";
 import { modalIsOpen } from "../project/shortcuts";
 import { isProjectReplacing } from "../project/replacement";
-import type { ToastAction } from "./action";
+import type { AppCommand } from "./action";
 import type { Toast } from "./stack";
 
-type Controls = { onDismiss: (id: number) => void; execute: (command: ToastAction["command"]) => void };
+type Controls = { onDismiss: (id: number) => void; execute: (command: AppCommand) => void };
 
 function Notice({ toast, onDismiss, execute }: Controls & { toast: Toast }) {
   const box = useRef<HTMLDivElement>(null);

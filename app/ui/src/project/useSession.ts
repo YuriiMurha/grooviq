@@ -1,3 +1,4 @@
+import { ActionError, type Notify } from "../toast/action";
 import { historyHead } from "../api/arrangement";
 import { echoesView, UndoLine } from "../hint/undoLine";
 import { runPreview, type PreviewQueue } from "./previewQueue";
@@ -25,7 +26,8 @@ interface Session {
 }
 
 /** The current project and the one queue every command that returns a view goes through. */
-export function useSession(onError: (message: string) => void) {
+export function useSession(notify: Notify) {
+  const onError = useCallback((message: string) => notify(message, true), [notify]);
   const [state, setState] = useState<Session>(() => ({ view: null, cleanSince: Date.now() }));
   const [initialLoad, setInitialLoad] = useState<InitialLoadState>("pending");
   const latest = useRef(state);
@@ -102,11 +104,12 @@ export function useSession(onError: (message: string) => void) {
         await runSessionView(command, projectView, unanswered, enqueue, enqueueMutation, adopt);
         return true;
       } catch (e) {
-        if (e !== STALE) onError(errorText(e));
+        if (e instanceof ActionError) notify(e.message, true, e.action, e.detail);
+        else if (e !== STALE) onError(errorText(e));
         return false;
       }
     },
-    [adopt, enqueue, enqueueMutation, onError],
+    [adopt, enqueue, enqueueMutation, onError, notify],
   );
   /** Sends `edit` for the project shown now: if another replaced it before the edit's turn, the
    * engine refuses it. */
@@ -134,11 +137,11 @@ export function useSession(onError: (message: string) => void) {
     [],
   );
   const runFor = useCallback(
-    (at: ProjectStamp, command: (generation: number) => Promise<ProjectView>) => {
+    (at: ProjectStamp, command: (generation: number) => Promise<ProjectView>, still?: () => boolean) => {
       if (isProjectReplacing()) return Promise.resolve(false);
       return run(() =>
         isProjectReplacementPending() || projectGeneration() !== at.replacements ||
-        latest.current.view?.generation !== at.generation ? Promise.reject(STALE) : command(at.generation),
+        latest.current.view?.generation !== at.generation || (still && !still()) ? Promise.reject(STALE) : command(at.generation),
       );
     },
     [run],

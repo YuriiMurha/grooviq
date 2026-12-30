@@ -143,7 +143,7 @@ test.describe("a missing sample routed directly to Master", () => {
       expect(await title.evaluate(element => [element, ...element.querySelectorAll("span")]
         .every(part => part.clientWidth > 0 && part.scrollWidth <= part.clientWidth && part.scrollHeight <= part.clientHeight))).toBe(true);
     }
-    await expect(name.getByText("Missing", { exact: true })).toBeInViewport({ ratio: 0.95 });
+    await expect(name.getByText("Missing sound", { exact: true })).toBeInViewport({ ratio: 0.95 });
     await wide.scrollIntoViewIfNeeded();
     const size = await wide.evaluate(text => ({
       height: text.clientHeight,

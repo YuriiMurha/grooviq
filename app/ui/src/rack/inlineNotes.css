@@ -3,6 +3,15 @@
 .rack-rows[data-master] { --route-width: 56px; }
 .channel-row:has(.mixer-route) { gap: 4px; }
 .channel-row:has(.mixer-route) .channel-plate { width: calc(230px - var(--route-width)); }
+.channel-row:not([data-short]) .channel-name:has(.channel-missing) {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0;
+  line-height: 14px;
+}
+.channel-name:has(.channel-missing) .channel-title { max-width: 100%; }
+.channel-name .channel-missing { font-size: 10px; }
 .channel-plate .instrument-button {
   display: flex;
   align-items: center;
