@@ -117,7 +117,7 @@ function useSurface(label: string, button: HTMLElement | null, items: ContextPro
       trigger.focus({ preventScroll: true });
     }
     function outside(event: PointerEvent) {
-      const toggle = !context || trigger.matches('[aria-haspopup="menu"]');
+      const toggle = !context || trigger.matches('button[aria-haspopup="menu"]');
       if (!(toggle && trigger.contains(event.target as Node)) && !popup.current?.contains(event.target as Node)) {
         dismissMenu();
       }
