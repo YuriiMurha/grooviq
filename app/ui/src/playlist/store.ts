@@ -55,6 +55,7 @@ type SliderChange = { field: SliderField; value: number };
 type SliderFlight = {
   stamp: ArrangementStamp;
   clip: number;
+  firstField: SliderField;
   current: () => boolean;
   changes: Map<SliderField, number>;
   follow?: { result: Promise<PlaylistResult>; resolve: (result: PlaylistResult) => void };
@@ -593,14 +594,14 @@ export class PlaylistController {
     if (!snapshot || !stampEquals(expected, snapshot)) return Promise.resolve({ status: "stale" });
     const op = sliderResize(snapshot, clip, new Map([[edit.field, edit.value]]));
     if (!op) return Promise.resolve({ status: op === null ? "stale" : "blocked" });
-    return this.startMutation(expected, [op], undefined, clip);
+    return this.startMutation(expected, [op], undefined, { clip, firstField: edit.field });
   };
 
   mutate = (expected: ArrangementStamp, operations: readonly ArrangementOperation[], still?: () => boolean) =>
     this.startMutation(expected, operations, still);
 
   private startMutation(expected: ArrangementStamp, operations: readonly ArrangementOperation[], still?: () => boolean,
-    sliderClip?: number): Promise<PlaylistResult> {
+    firstSlider?: Pick<SliderFlight, "clip" | "firstField">): Promise<PlaylistResult> {
     if (this.value.busy || this.mediaFlight || this.value.requiresRefresh || this.adapter.blocked()) return Promise.resolve({ status: "blocked" });
     if (!this.value.snapshot || !stampEquals(expected, this.value.snapshot)) return Promise.resolve({ status: "stale" });
     requireStamp(expected);
@@ -683,9 +684,9 @@ export class PlaylistController {
         return invoked ? { status: "unpublished", native: applied ? "applied" : "unknown", message } : { status: "unsettled" };
       }
     };
-    const slider: SliderFlight | null = sliderClip === undefined ? null : {
+    const slider: SliderFlight | null = firstSlider === undefined ? null : {
       stamp: { generation: admitted.generation, revision: admitted.revision },
-      clip: sliderClip, current: () => this.current(origin, epoch), changes: new Map(),
+      ...firstSlider, current: () => this.current(origin, epoch), changes: new Map(),
     };
     let follow: PlaylistResult = { status: "stale" };
     // Keep both writes inside the same settlement and transition. Only an inspector
@@ -713,7 +714,7 @@ export class PlaylistController {
         if (next) {
           follow = await send(base, [next]);
           if (first.status === "refused" && follow.status === "applied") {
-            if (first.reply.message === staleArrangement) refusal = null;
+            if (first.reply.message === staleArrangement && slider.changes.has(slider.firstField)) refusal = null;
             follow = { ...follow, afterRefusal: true };
           }
         } else if (next === undefined) follow = { status: "blocked" };
