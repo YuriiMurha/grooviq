@@ -1,6 +1,6 @@
 import { choosePickerOption } from "./listPickerHelpers";
 import { observeNativeChange } from "./patternHelpers";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import type { ArrangementOperation, ArrangementPage, ArrangementReply, CurvePoint } from "../src/api/arrangement";
 import type { ProjectView } from "../src/api/project";
 import { expect, presetValues, project, soundsFor, test, type Mock } from "./fixture";
@@ -522,3 +522,48 @@ for (const [theme, width] of [["riso", 1280], ["slate-system", 1280], ["riso", 4
     await expectSilent(mock);
   });
 }
+
+async function dragFineTune(app: Page, knob: Locator) {
+  const box = (await knob.boundingBox())!;
+  const before = await knob.getAttribute("aria-valuenow");
+  await app.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await app.mouse.down();
+  await app.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 20);
+  await expect(knob).not.toHaveAttribute("aria-valuenow", before!);
+}
+
+test("the originating knob accepts a new press while actions load", async ({ startupPage: app }) => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await app.route(/\/assets\/MenuPopup-[^/]+\.js$/, async route => { await gate; await route.continue(); });
+  await app.goto("/");
+  await expect(app.getByRole("region", { name: "Channel rack" })).toBeVisible();
+  await openPlaylist(app);
+  const { knob } = await openKnob(app, "Kick");
+  const ready = app.waitForResponse(/\/assets\/MenuPopup-/);
+  try {
+    await knob.press("Shift+F10");
+    await dragFineTune(app, knob);
+  } finally { release(); }
+  await (await ready).finished();
+  await app.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(menuAction(app)).toBeHidden();
+  await expect(knob).toBeFocused();
+  await app.mouse.up();
+});
+
+test("pressing the same knob dismisses its actions and a window blur dismisses placement", async ({ app }) => {
+  await openPlaylist(app);
+  const { knob } = await openKnob(app, "Kick");
+  await knob.press("Shift+F10");
+  await expect(menuAction(app)).toBeFocused();
+  await dragFineTune(app, knob);
+  await expect(menuAction(app)).toBeHidden();
+  await app.keyboard.press("Escape");
+  await app.mouse.up();
+  await knob.press("Shift+F10");
+  await menuAction(app).press("Enter");
+  await expect(placementDialog(app)).toBeVisible();
+  await app.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(placementDialog(app)).toBeHidden();
+});
