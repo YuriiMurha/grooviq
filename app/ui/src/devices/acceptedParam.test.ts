@@ -16,7 +16,7 @@ function harness() {
   let accepted = rendered;
   const edits: number[] = [];
   const { sink } = editorSink({
-    channel: 8,
+    channel: 8, enqueueLive: work => work(),
     stored: param => rendered.channels[0].synth[param],
     acceptedView: () => accepted,
     apply: async edit => {

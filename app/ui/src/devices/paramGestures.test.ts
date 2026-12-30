@@ -12,7 +12,7 @@ function harness(stored: Record<string, number>, suspended: () => boolean = () =
     stored: (id) => stored[id],
     live: (id, v) => log.push(`live ${id} ${v}`),
     dropLive: (id) => log.push(`drop ${id}`),
-    restore: (id, v) => log.push(`restore ${id} ${v}`),
+    restore: id => log.push(`restore ${id} ${stored[id]}`),
     edit: (id, v) =>
       new Promise<boolean>((resolve) => {
         log.push(`edit ${id} ${v}`);
@@ -47,6 +47,38 @@ function harness(stored: Record<string, number>, suspended: () => boolean = () =
 }
 
 describe("parameter gestures", () => {
+  it.each(["cancel", "return", "group"])("%s follows Undo during the drag", finish => {
+    const { g, log, shown, stored } = harness({ start: 0.4 });
+    if (finish === "group") {
+      const group = g.group();
+      group.input("start", 0.7);
+      stored.start = 0.1;
+      group.input("start", 0.4);
+      group.commit();
+    } else {
+      const drag = g.begin("start");
+      drag.input(0.7);
+      stored.start = 0.1;
+      if (finish === "cancel") drag.cancel();
+      else drag.commit(0.4);
+    }
+    expect(log.at(-1)).toBe("restore start 0.1");
+    expect(shown()).toEqual({});
+  });
+
+  it.each([true, false])("cancel still shows an earlier pending edit until its reply (%s)", async ok => {
+    const { g, log, shown, settle, stored } = harness({ cutoff: 650 });
+    g.set("cutoff", 900);
+    const drag = g.begin("cutoff");
+    drag.input(1200);
+    drag.cancel();
+    expect(shown()).toEqual({ cutoff: 900 });
+    expect(log.at(-1)).toBe("restore cutoff 650");
+    await settle(ok);
+    expect(stored.cutoff).toBe(ok ? 900 : 650);
+    expect(shown()).toEqual({});
+  });
+
   it("a_gesture_previews_live_and_commits_once", async () => {
     const { g, log, shown, settle } = harness({ cutoff: 650 });
     const drag = g.begin("cutoff");
@@ -67,7 +99,7 @@ describe("parameter gestures", () => {
     expect(log.length).toBe(4);
   });
 
-  it("a_cancelled_gesture_restores_its_start_without_an_edit", () => {
+  it("a_cancelled_gesture_restores_the_project_without_an_edit", () => {
     const { g, log, shown } = harness({ cutoff: 650 });
     const drag = g.begin("cutoff");
     drag.input(2992);

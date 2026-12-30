@@ -695,6 +695,7 @@ struct SavedState {
 enum RestoreField {
     Volume,
     Pan,
+    Parameter(usize),
 }
 
 struct LivePreview {
@@ -719,11 +720,31 @@ impl RestoreField {
         channel: &Channel,
         value: Option<f32>,
     ) -> Result<(), ControlError> {
-        let mut mix = live_mix(controller, channel.id)?;
-        match self {
-            Self::Volume => mix.volume = value.unwrap_or(channel.volume),
-            Self::Pan => mix.pan = value.unwrap_or(channel.pan),
-        }
+        let mut mix = match self {
+            Self::Parameter(at) => {
+                // Resolve again on a retry, including after a sample change.
+                let value = value.unwrap_or_else(|| match channel.instrument {
+                    InstrumentKind::Sampler => crate::compile::sampler_engine_values(channel)[at],
+                    InstrumentKind::Synth => synth_values(channel)[at],
+                });
+                return controller.send_at(
+                    0,
+                    Command::SetChannelParam {
+                        channel: ChannelId(channel.id),
+                        index: at as u32,
+                        value,
+                    },
+                );
+            }
+            Self::Volume => ChannelMix {
+                volume: value.unwrap_or(channel.volume),
+                ..live_mix(controller, channel.id)?
+            },
+            Self::Pan => ChannelMix {
+                pan: value.unwrap_or(channel.pan),
+                ..live_mix(controller, channel.id)?
+            },
+        };
         mix.mute = channel.mute;
         mix.solo = channel.solo;
         controller.send_at(
@@ -2983,15 +3004,16 @@ impl Session {
                 ));
             }
         };
-        self.preview_field(channel, field, value)
+        self.preview_field(channel, field, value).map(|_| ())
     }
 
+    /// False only when a transient move was dropped before reaching the engine.
     fn preview_field(
         &mut self,
         channel: u32,
         field: RestoreField,
         value: Option<f32>,
-    ) -> Result<(), SessionError> {
+    ) -> Result<bool, SessionError> {
         let row = &self.project.channels[self.channel_index(channel)?];
         let mut controller = lock(&self.controller);
         let instance = controller
@@ -3004,7 +3026,7 @@ impl Session {
                 self.previews.remove(&key);
             }
             // Moves are replaceable. Only a restore must survive backpressure.
-            Err(ControlError::Full) if !restoring => {}
+            Err(ControlError::Full) if !restoring => return Ok(false),
             Ok(()) | Err(ControlError::Full) => {
                 self.previews.insert(
                     key,
@@ -3016,31 +3038,44 @@ impl Session {
             }
             Err(error) => return Err(error.into()),
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// Reject a delayed move or cancellation from a replaced project.
+    pub fn param_live_in(
+        &mut self,
+        generation: u64,
+        channel: u32,
+        param: &str,
+        value: Option<f32>,
+    ) -> Result<(), SessionError> {
+        self.same_project(generation)?;
+        self.param_live(channel, param, value)
     }
 
     /// Sets an instrument parameter in the engine only, while a control moves: the project
     /// changes when the UI commits the value with [`Edit::SetInstrumentParam`].
+    /// Passing `None` cancels against the current project, even after Undo or a first cut.
     pub fn param_live(
         &mut self,
         channel: u32,
         param: &str,
-        value: f32,
+        value: impl Into<Option<f32>>,
     ) -> Result<(), SessionError> {
         let (kind, at) = self.param_target(channel, param)?;
         let (min, max, _) = kind.spec()[at];
-        let value = finite(value, &format!("{} value", device(kind)))?.clamp(min, max);
-        let trim = kind == InstrumentKind::Sampler && (param == "start" || param == "end");
+        let value = value
+            .into()
+            .map(|v| finite(v, &format!("{} value", device(kind))).map(|v| v.clamp(min, max)))
+            .transpose()?;
+        let trim =
+            value.is_some() && kind == InstrumentKind::Sampler && matches!(param, "start" | "end");
         if trim {
             self.require_legacy_trim(channel)?;
             self.next_trim_epoch()?;
         }
-        self.send(Command::SetChannelParam {
-            channel: ChannelId(channel),
-            index: at as u32,
-            value,
-        })?;
-        if trim {
+        let sent = self.preview_field(channel, RestoreField::Parameter(at), value)?;
+        if trim && sent {
             self.invalidate_trim(channel, false);
         }
         Ok(())
