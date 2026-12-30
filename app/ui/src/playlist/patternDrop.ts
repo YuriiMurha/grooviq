@@ -32,6 +32,11 @@ export function patternPlacement(tick: number, row: number, lanes: Lanes, quantu
   const lengthTicks = Math.max(1, Math.ceil(steps * TICKS_PER_STEP / barTicks)) * barTicks;
   const startTick = snapTick(tick, quantum, 0, MAX_SONG_TICKS - lengthTicks);
   const requestedTrack = Math.max(0, Math.min(row, lanes.length, MAX_TRACKS - 1));
+  return placementForSpan(requestedTrack, lanes, startTick, lengthTicks);
+}
+
+/** For an already snapped start and the complete clip duration. Touching edges fit. */
+export function placementForSpan(requestedTrack: number, lanes: Lanes, startTick: number, lengthTicks: number): PatternPlacement {
   let dragEnd = MAX_SONG_TICKS;
   let trackIndex = requestedTrack;
   for (; trackIndex < lanes.length; trackIndex++) {

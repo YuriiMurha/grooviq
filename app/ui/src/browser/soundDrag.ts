@@ -6,7 +6,7 @@ import { soundName, type BrowserModel, type Sound } from "./browser";
 import { PlacementDrag, type DropHit } from "./placement";
 import { createDropLayout, hitPlaylistSoundDrop, hitStepGridDrop, previewPlaylistSoundDrop } from "./soundDropTargets";
 
-export type DragPreview = { sound: Sound; step?: number; clip?: { track: number; startTick: number }; offTrack?: boolean };
+export type DragPreview = { sound: Sound; step?: number; clip?: { track: number; startTick: number; trackName?: string; reason?: string }; offTrack?: boolean };
 export type StartDrag = (event: PointerEvent, host: HTMLElement, sound: Sound, collapse?: () => void) => void;
 
 function rackTarget(view: ProjectView, element: Element, layout: ReturnType<typeof createDropLayout>): DropHit {
@@ -62,6 +62,10 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       if (!target || !project) return null;
       return hitStepGridDrop(point(e)) ?? hitPlaylistSoundDrop(point(e)) ?? rackTarget(project, target, layout);
     }
+    function preview(target: DropHit) {
+      const detail = target?.destination.kind === "clip" ? model.details.get(sound) : undefined;
+      return previewPlaylistSoundDrop(target, soundName(sound.name), typeof detail === "object" ? detail.seconds : undefined);
+    }
     function stop() {
       drag.cancel();
       events.abort();
@@ -95,12 +99,14 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       }
       const target = hit(e);
       drag.move(point(e), now, target);
-      previewPlaylistSoundDrop(target, soundName(sound.name));
+      const feedback = preview(target);
       const step = target?.destination.kind === "hit" ? target.destination.step : undefined;
-      const clip = target?.destination.kind === "clip" ? target.destination : undefined;
+      // Keep the requested track in the ticket. The final row depends on occupancy at commit.
+      const clip: DragPreview["clip"] = target?.destination.kind === "clip" ? { ...target.destination, ...feedback } : undefined;
       const offTrack = !target && !!document.elementFromPoint(e.clientX, e.clientY)?.closest(".playlist, .panel-mixer");
       if (!!shown !== (!!target || offTrack) || shown?.step !== step || !!shown?.offTrack !== offTrack ||
-          shown?.clip?.track !== clip?.track || shown?.clip?.startTick !== clip?.startTick) {
+          shown?.clip?.track !== clip?.track || shown?.clip?.startTick !== clip?.startTick ||
+          shown?.clip?.trackName !== clip?.trackName || shown?.clip?.reason !== clip?.reason) {
         shown = target || offTrack ? { sound, step, clip, offTrack } : null;
         show(shown);
       }
@@ -115,14 +121,20 @@ export function soundDrag(model: BrowserModel, view: () => ProjectView | null, s
       e.preventDefault();
       e.stopPropagation();
     }, options);
+    events.signal.addEventListener("abort", model.subscribe(refresh));
     window.addEventListener("pointermove", move, options);
     window.addEventListener("scroll", refresh, options);
     window.addEventListener("wheel", refresh, { ...options, passive: true });
     window.addEventListener("pointerup", e => {
       if (e.pointerId !== id) return;
-      const result = drag.release(point(e), source(), drag.dragging ? hit(e) : null);
+      const target = drag.dragging ? hit(e) : null;
+      const result = drag.release(point(e), source(), target);
+      // A duration can arrive after the last frame and before pointerup.
+      const reason = result?.kind === "place" && target?.destination.kind === "clip"
+        ? preview(target)?.reason : undefined;
       stop();
-      if (result?.kind === "place") void model.place(result.request);
+      if (reason) model.host.report({ kind: "refused", text: reason });
+      else if (result?.kind === "place") void model.place(result.request);
       else if (result?.kind === "moved") model.host.report({
         kind: "refused", text: "The target moved. Drop the sound again.",
         sound: { root: sound.root, id: sound.id, name: soundName(sound.name) },

@@ -151,6 +151,16 @@ function stampForPages(admitted: PlaylistSnapshot, current: PlaylistSnapshot | n
   return { generation: current.generation, revision: current.revision };
 }
 
+// Missing audio forces a full page read. A relink targets the asset itself,
+// so a refreshed clip list is safe only while that same source is still missing.
+function stampForMedia(admitted: PlaylistSnapshot, current: PlaylistSnapshot | null, asset?: number): ArrangementStamp | null {
+  if (asset !== undefined && current && admitted.audioAssets.some(a => a.id === asset && a.missing) &&
+      current.audioAssets.some(a => a.id === asset && a.missing)) {
+    return { generation: current.generation, revision: current.revision };
+  }
+  return stampForPages(admitted, current);
+}
+
 /** Rejection travels through the real mutation lane so its flush also sees a refusal. */
 class PlaylistOutcome extends Error {
   constructor(readonly result: PlaylistResult) { super("Playlist command did not publish"); }
@@ -254,8 +264,15 @@ export class PlaylistController {
         let stamp: ArrangementStamp;
         try {
           const settled = await settleProjectEdits(this.settleMedia);
+          // A preceding edit may have published while the transition suppressed React's refresh.
+          // Only the check goes through the queue. Decoding must not hold it.
+          if (settled && current() && !this.value.requiresRefresh && this.adapter.latestView() !== this.observedView) {
+            await this.adapter.enqueueRead(() => current() && !this.value.requiresRefresh
+              ? this.refresh("inLane") : Promise.resolve(false));
+          }
           const isCurrent = current();
-          const next = stampForPages(admitted, this.value.snapshot);
+          const next = !this.value.requiresRefresh && this.adapter.latestView() === this.observedView
+            ? stampForMedia(admitted, this.value.snapshot, relinkedAsset) : null;
           if (!settled || !isCurrent || !next) {
             if (flight.cancelRequested) {
               if (isCurrent) this.set({ ...this.value, cancelledMedia: kind });

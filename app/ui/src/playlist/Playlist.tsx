@@ -3,7 +3,7 @@ import { Slider } from "../kit/Slider";
 import { PlaylistVisible } from "../layout/playlistVisibility";
 import { pickSound } from "../rack/audioFiles";
 import { errorText } from "../api/project";
-import { dropNotice } from "./audio/media";
+import { audioRevealKey, dropNotice } from "./audio/media";
 import { createWaveformLoader, packWaveforms, visibleWaveforms } from "./audio/waveforms";
 import { AudioEditGesture } from "./audio/editGesture";
 import { AutomationPointEditor } from "./automation/AutomationPointEditor";
@@ -68,7 +68,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const [placementNotice, setPlacementNotice] = useState<(ArrangementStamp & {
     text: string; target?: DrawCell;
   }) | null>(null);
-  const [selectedState, setSelected] = useState<{ generation: number; ids: number[] } | null>(null);
+  const [selectedState, setSelected] = useState<{
+    generation: number; ids: number[]; audioDrop?: { requestedTrack: number; revision: number };
+  } | null>(null);
   // Keep the original inspector mounted until release. Closing it during capture can
   // clamp the panel scroll and move the canvas under a stationary pointer.
   const [heldInspector, setHeldInspector] = useState<{ generation: number; id: number | null } | null>(null);
@@ -113,7 +115,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const dropPreview = useRef<RenderClip | null>(null);
   const patternDropPreview = useRef<RenderClip | null>(null);
   const [dropTrack, setDropTrack] = useState<number | null>(null);
-  const [relinkError, setRelinkError] = useState<{ generation: number; message: string } | null>(null);
+  const [relinkError, setRelinkError] = useState<(ArrangementStamp & { asset: number; message: string }) | null>(null);
   const [displayError, setDisplayError] = useState<string | null>(null);
   const [displayAttempt, setDisplayAttempt] = useState(0);
   const canvas = useRef<HTMLCanvasElement>(null), scroll = useRef<HTMLDivElement>(null);
@@ -133,6 +135,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const { clips, lanes } = projection;
   const trackCount = snapshot?.tracks.length ?? 0;
   const trackName = (index: number) => snapshot?.tracks[index]?.name || `Track ${index + 1}`;
+  const movedNotice = (from: number, to: number) => `No room on ${trackName(from)}. Placed on ${trackName(to)}.`;
   const storedCell = typeof drawInput === "object" && drawInput.generation === snapshot?.generation ? drawInput.cell : null;
   const drawCell = useMemo(() => tool === "draw" && storedCell
     ? moveDrawCell(storedCell, null, trackCount, quantum) : null, [tool, storedCell, trackCount, quantum]);
@@ -162,7 +165,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const missingAsset = selectedAsset?.missing ? selectedAsset.id : null;
   const selectedIndex = useMemo(() => selected === null ? -1 : clips.findIndex(clip => clip.id === selected), [clips, selected]);
   const cancel = useCallback(() => {
-    if (dropPreview.current) { dropPreview.current = null; draw.current(); }
+    if (dropPreview.current) { dropPreview.current = null; setDropTrack(null); draw.current(); }
     const loop = loopActive.current; loopActive.current = null; loop?.gesture.cancel(); setLoopPreview(null);
     if (loop && ruler.current?.hasPointerCapture(loop.pointerId)) ruler.current.releasePointerCapture(loop.pointerId);
     const seeking = seekActive.current; seekActive.current = null;
@@ -308,13 +311,17 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   const dimensions = useMemo(() => extent(clips, trackCount, view, barTicks, drawCell?.tick), [clips, trackCount, view, barTicks, drawCell?.tick]);
   const busy = !visible || state.busy || state.media !== null || state.requiresRefresh || !snapshot || view.width <= 1 || view.height <= 1 || rendererKind === "Loading display" || Boolean(displayError || projection.error);
   const inspectorDisabled = busy || inspectorId !== selected;
+  const placed = (stamp: ArrangementStamp, clip: number, requestedTrack: number) => {
+    setSelected({ generation: stamp.generation, ids: [clip], audioDrop: { requestedTrack, revision: stamp.revision } });
+  };
   useAudioDrop({
-    canvas, snapshot, view, quantum, busy,
+    canvas, snapshot, view, quantum, busy, bpm, lanes, placed,
     showPreview: clip => {
       const previous = dropPreview.current;
       if (previous === clip || (previous && clip && previous.startTick === clip.startTick &&
           previous.trackIndex === clip.trackIndex && previous.lengthTicks === clip.lengthTicks)) return;
       dropPreview.current = clip;
+      if (previous?.trackIndex !== clip?.trackIndex) setDropTrack(clip?.trackIndex ?? null);
       draw.current();
     },
     report: notifyAudioDrop,
@@ -324,7 +331,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
       void model.importAudio(stamp, input).then(result => {
         if (replacements !== projectGeneration()) return;
         const id = result.status === "applied" ? result.reply.createdIds.at(-1) : undefined;
-        if (id !== undefined) setSelected({ generation: stamp.generation, ids: [id] });
+        if (id !== undefined && result.status === "applied") {
+          placed(result.reply, id, input.track);
+        }
         const notice = dropNotice(result.status, skipped);
         const files = skipped === 1 ? "1 more file was skipped" : `${skipped} more files were skipped`;
         if (notice === "retry") notifyAudioDrop("The playlist couldn’t accept audio. Try dropping it again.");
@@ -338,13 +347,24 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     if (busy || !snapshot || missingAsset === null || pickingRelink.current || isProjectReplacing() || modalIsOpen()) return;
     const replacements = projectGeneration();
     const current = () => replacements === projectGeneration() && !isProjectReplacing();
+    const report = (message: string) => {
+      const latest = model.automationContext().state.snapshot;
+      if (latest?.generation === snapshot.generation) {
+        setRelinkError({ generation: latest.generation, revision: latest.revision, asset: missingAsset, message });
+      }
+    };
     pickingRelink.current = true;
     setRelinkError(null);
     try {
       const path = await pickSound("Find the missing audio file");
-      if (path && current() && !modalIsOpen()) await model.relinkAudio(snapshot, missingAsset, path);
+      if (!path) return;
+      const result = current() && !modalIsOpen() ? await model.relinkAudio(snapshot, missingAsset, path) : null;
+      if (replacements === projectGeneration() &&
+          (!result || result.status === "blocked" || result.status === "stale" || result.status === "unsettled")) {
+        report("The audio couldn’t be relinked. Try again.");
+      }
     } catch (error) {
-      if (current()) setRelinkError({ generation: snapshot.generation, message: errorText(error) });
+      if (current()) report(errorText(error));
     } finally {
       pickingRelink.current = false;
     }
@@ -398,7 +418,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     if (id === undefined || trackIndex === gesture.requestedTrack) return;
     const target = { tick: startTick, trackIndex };
     setPlacementNotice({ generation: result.reply.generation, revision: result.reply.revision, target,
-      text: `No room on ${trackName(gesture.requestedTrack)}. Placed on ${trackName(trackIndex)}.` });
+      text: movedNotice(gesture.requestedTrack, trackIndex) });
     if (keyboard && document.activeElement === canvas.current) setDrawInput({ generation: stamp.generation, cell: target });
   };
   const selectedAction = async (action: ClipAction | "makeUnique", target?: ClipSummary) => {
@@ -654,13 +674,28 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     if (deltaX) container.scrollLeft += deltaX;
     if (deltaY) container.scrollTop += deltaY;
   };
+  // Decoding can finish after the destination changes. Reveal the published row.
+  const placedAudio = useMemo(() => {
+    const drop = selectedState?.audioDrop;
+    if (!drop || !snapshot || drop.revision !== snapshot.revision || selectedIndex < 0) return null;
+    const clip = clips[selectedIndex];
+    const from = snapshot.tracks.findIndex(track => track.id === drop.requestedTrack);
+    if (from < 0 || clip.kind !== "audio") return null;
+    return { from, target: { tick: clip.startTick, trackIndex: clip.trackIndex } };
+  }, [selectedState, snapshot, selectedIndex, clips]);
   const notice = placementNotice && placementNotice.generation === snapshot?.generation &&
     placementNotice.revision === snapshot.revision
     ? placementNotice : null;
-  const revealPlacement = useEffectEvent(revealCell);
+  const placementText = placedAudio && placedAudio.from !== placedAudio.target.trackIndex
+    ? movedNotice(placedAudio.from, placedAudio.target.trackIndex) : notice?.text;
+  const revealKey = placedAudio && snapshot && selected !== null ? audioRevealKey(snapshot, selected) : notice?.target;
+  const revealPlacement = useEffectEvent(() => {
+    const target = placedAudio?.target ?? notice?.target;
+    if (target) revealCell(target);
+  });
   useLayoutEffect(() => {
-    if (notice?.target) revealPlacement(notice.target);
-  }, [notice]);
+    if (revealKey) revealPlacement();
+  }, [revealKey]);
   const trackTab = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab" || event.metaKey || event.ctrlKey || event.altKey) return;
     tabFocus.current = true;
@@ -866,7 +901,9 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   ], [clips, selected, visibleIds]);
   // With a group selected, choosing None must still clear the selection.
   const pickerValue = selectedIds.length === 0 ? "" : selected?.toString() ?? null;
-  const message = state.message ?? (relinkError?.generation === snapshot?.generation ? relinkError?.message : null) ?? projection.error;
+  const relinkMessage = relinkError && relinkError.generation === snapshot?.generation &&
+    relinkError.revision === snapshot.revision && missingAssets.has(relinkError.asset) ? relinkError.message : null;
+  const message = state.message ?? relinkMessage ?? projection.error;
   const needsReload = state.requiresRefresh || (!snapshot && !!state.message);
   const cursorRect = drawCell && drawCellRect(drawCell, view, quantum);
   const targetTrack = dropTrack ?? (preview?.placing ? preview.trackIndex : null);
@@ -883,7 +920,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
   if (state.media === "import") status = "Importing audio…";
   else if (state.media === "relink") status = "Relinking audio…";
   else if (state.busy) status = "Updating playlist…";
-  else if (notice) status = notice.text;
+  else if (placementText) status = placementText;
   else if (state.cancelledMedia === "import") status = "Audio import cancelled";
   else if (state.cancelledMedia === "relink") status = "Audio relink cancelled";
   return <section className="playlist" aria-label="Playlist" aria-busy={state.busy || state.media !== null} onKeyDownCapture={trackTab}>
@@ -948,7 +985,7 @@ export function Playlist({ model, patterns, bpm, beats, unit, rulerLive, notifyA
     </div></div>
     <span className="visually-hidden" aria-live="polite" aria-atomic="true">{cursorStatus}</span>
     <div className="playlist-status">
-      <span id="playlist-help" className={notice ? "visually-hidden" : undefined}>{tool === "draw"
+      <span id="playlist-help" className={placementText ? "visually-hidden" : undefined}>{tool === "draw"
         ? "Arrows move the cursor. Enter places or selects. Shift + Left/Right resizes. Delete removes. Esc exits."
         : "Select: modifier-click toggles, drag empty space to box-select. Drag moves, Alt-drag copies. Esc cancels."}</span>
       <span aria-live="polite">{selectedIds.length} selected</span>

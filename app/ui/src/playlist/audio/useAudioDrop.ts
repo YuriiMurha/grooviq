@@ -5,10 +5,10 @@ import type { ArrangementStamp } from "../../api/arrangement";
 import { isProjectReplacing, projectGeneration } from "../../project/replacement";
 import { modalIsOpen } from "../../project/shortcuts";
 import { registerPlaylistFileDrop, useNativeFileDrop } from "../../rack/fileDrop";
-import { MAX_SONG_TICKS, type PlaylistView } from "../geometry";
+import type { PlaylistView } from "../geometry";
 import type { PlaylistSnapshot } from "../store";
 import type { RenderClip } from "../viewport";
-import { dropClientPoint, hitAudioDrop } from "./dropPosition";
+import { audioDropPreview, dropClientPoint, hitAudioDrop } from "./dropPosition";
 import { audioClipName, detectDropPlatform, type AudioImportInput } from "./media";
 
 type Options = {
@@ -16,8 +16,11 @@ type Options = {
   snapshot: PlaylistSnapshot | null;
   view: PlaylistView;
   quantum: number;
+  bpm: number;
+  lanes: readonly (readonly RenderClip[])[];
   busy: boolean;
   showPreview: (clip: RenderClip | null) => void;
+  placed: (stamp: ArrangementStamp, clip: number, requestedTrack: number) => void;
   report: (message: string) => void;
   commit: (stamp: ArrangementStamp, input: AudioImportInput, skipped: number) => void;
 };
@@ -49,19 +52,23 @@ export function useAudioDrop(options: Options) {
         const { generation, revision } = snapshot;
         return { layout, destination: { kind: "clip", stamp: { generation, revision }, ...target } };
       },
-      preview(hit, name) {
-        const { showPreview } = latest.current;
+      preview(hit, name, seconds) {
+        const { showPreview, lanes, bpm } = latest.current;
         const surface = hit && current();
-        if (!hit || !surface || surface.layout !== hit.layout ||
-            surface.snapshot.generation !== hit.destination.stamp.generation) return showPreview(null);
-        const { snapshot, quantum } = surface;
-        const { track, startTick } = hit.destination;
-        const trackIndex = snapshot.tracks.findIndex(t => t.id === track);
-        if (trackIndex < 0) return showPreview(null);
-        showPreview({ id: null, name, kind: "audio", trackIndex, startTick,
-          lengthTicks: Math.min(quantum, MAX_SONG_TICKS - startTick),
-          ink: snapshot.tracks[trackIndex].color, muted: false });
+        const preview = hit && surface && surface.layout === hit.layout &&
+          surface.snapshot.generation === hit.destination.stamp.generation
+          ? audioDropPreview(hit.destination, surface.snapshot.tracks, lanes, surface.view.tickWidth, bpm, name, seconds)
+          : null;
+        showPreview(preview?.clip ?? null);
+        if (preview?.reason === "songEnd") return { reason: "The sound extends past the end of the Playlist. Drop it earlier." };
+        if (preview?.reason === "trackLimit") return { reason: "The Playlist already has 256 tracks. Drop the sound on a free track or at a different time." };
+        if (!surface || !preview?.clip) return;
+        const row = preview.clip.trackIndex;
+        const track = surface.snapshot.tracks[row];
+        return { trackName: track ? track.name || `Track ${row + 1}` : `new Track ${row + 1}` };
       },
+      generation: () => latest.current.snapshot?.generation,
+      placed: (stamp, clip, requestedTrack) => latest.current.placed(stamp, clip, requestedTrack),
     });
   }, [dropLayout]);
 
@@ -80,7 +87,7 @@ export function useAudioDrop(options: Options) {
 
   useLayoutEffect(() => registerPlaylistFileDrop(event => destination(event, false) !== undefined), []);
   useNativeFileDrop(event => {
-    const { snapshot, quantum, busy, showPreview, report, commit } = latest.current;
+    const { snapshot, view, busy, showPreview, report, commit } = latest.current;
     if (event.type === "leave") {
       drag.current = null;
       showPreview(null);
@@ -111,9 +118,6 @@ export function useAudioDrop(options: Options) {
       if (path) commit(captured.stamp, { ...target, name: audioClipName(path), path }, event.paths.length - 1);
       return;
     }
-    const trackIndex = snapshot.tracks.findIndex(track => track.id === target.track);
-    showPreview({ id: null, name: "", kind: "audio", trackIndex, startTick: target.startTick,
-      lengthTicks: Math.min(quantum, MAX_SONG_TICKS - target.startTick),
-      ink: snapshot.tracks[trackIndex].color, muted: false });
+    showPreview(audioDropPreview(target, snapshot.tracks, latest.current.lanes, view.tickWidth, latest.current.bpm).clip);
   });
 }

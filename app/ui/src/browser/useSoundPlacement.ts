@@ -12,6 +12,7 @@ import { isProjectReplacing, onProjectReplacing, onProjectReplaced, onProjectRep
 import { modalIsOpen } from "../project/shortcuts";
 import type { useSession } from "../project/useSession";
 import { BrowserModel, soundName, type Sound } from "./browser";
+import { revealPlaylistSound } from "./soundDropTargets";
 import { soundDrag, type DragPreview } from "./soundDrag";
 import { acceptedClipIds, clipPosition, publishInOrder, waitForDialog } from "./placementBinding";
 import { soundNotices, soundSlot } from "./notices";
@@ -21,11 +22,11 @@ import { completionNotice, placementFlow, placementProblem, sameProject } from "
 type Session = ReturnType<typeof useSession>;
 type Binding = { session: Session; playlist: PlaylistModel };
 
-function describeClip(destination: { track: number; startTick: number }, { session, playlist }: Binding) {
+function describeClip(destination: { startTick: number; trackName?: string }, { session }: Binding) {
   const view = session.view;
   if (!view) return "";
-  const { bar, beat, track } = clipPosition(destination.startTick, destination.track, playlist.state.snapshot?.tracks, view.timeSignature);
-  return (track ? " to track " + track : "") + " at bar " + bar + ", beat " + beat;
+  const { bar, beat } = clipPosition(destination.startTick, view.timeSignature);
+  return " at bar " + bar + ", beat " + beat + (destination.trackName ? " on " + destination.trackName : "");
 }
 
 function bind(
@@ -130,6 +131,9 @@ function bind(
       } else {
         message = "Added " + (model.placingSound?.name || "audio clip");
         if (destination?.kind === "clip") {
+          // The requested track may have filled during preparation. The Playlist
+          // reveals the actual row from its next snapshot, without another read.
+          revealPlaylistSound(reply.arrangement, destination.track);
           message += describeClip(destination, latest);
         }
       }
@@ -156,9 +160,9 @@ function bind(
   const preview = soundSlot<DragPreview & { text: string }>();
   const drag = soundDrag(model, () => latest.session.latest.current.view, target => {
     if (!target) return preview.show(null);
-    const text = target.offTrack ? "Drop on a Playlist track." :
+    const text = target.clip?.reason ?? (target.offTrack ? "Drop on a Playlist track." :
       "Add " + soundName(target.sound.name) + (target.clip ? describeClip(target.clip, latest) :
-        target.step !== undefined ? " at step " + (target.step + 1) : " as a new channel");
+        target.step !== undefined ? " at step " + (target.step + 1) : " as a new channel"));
     preview.show({ ...target, text });
   });
   return { model, work, flow, latest, drag, notices, preview };

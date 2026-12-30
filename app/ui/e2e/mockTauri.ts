@@ -2513,13 +2513,30 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         if (arrangement.audioAssets.length >= 4096 || arrangement.clips.length >= 100_000) {
           throw "Invalid arrangement: bounds, identity, reference or native parameter range.";
         }
-        const ticks = Math.ceil(prepared.frames / prepared.rate * candidate.bpm * 16);
-        if (target.startTick + ticks > 38_400_000) {
-          throw `Clip ${clip} (${target.name}): invalid track/source reference, bounds or automation value.`;
+        const ticks = (frames: number, rate: number) => Math.ceil(frames / rate * Math.fround(candidate.bpm) * 16);
+        const end = target.startTick + ticks(prepared.frames, prepared.rate);
+        if (end > 38_400_000) throw "The sound extends past the end of the Playlist. Drop it earlier.";
+        const first = arrangement.tracks.findIndex(t => t.id === target.track);
+        if (first < 0) throw "Import track removed";
+        const rates = new Map(arrangement.audioAssets.map(a => [a.id, a.sourceRate]));
+        const occupied = new Set<number>();
+        for (const existing of arrangement.clips) {
+          if (existing.startTick >= end || occupied.has(existing.track)) continue;
+          const c = existing.content;
+          const length = c.type === "audio" ? ticks(c.sourceEnd - c.sourceStart, rates.get(c.asset)!) : c.lengthTicks;
+          if (existing.startTick + length > target.startTick) occupied.add(existing.track);
+        }
+        let track = arrangement.tracks.find((t, i) => i >= first && !occupied.has(t.id))?.id;
+        if (track === undefined) {
+          if (arrangement.tracks.length >= 256) {
+            throw "The Playlist already has 256 tracks. Drop the sound on a free track or at a different time.";
+          }
+          track = allocate();
+          arrangement.tracks.push({ id: track, name: `Track ${arrangement.tracks.length + 1}`, color: 0, mute: false });
         }
         arrangement.audioAssets.push({ id: asset, sample, sourceRate: prepared.rate, sourceFrames: prepared.frames,
           originalTempo: null, originalKey: null });
-        arrangement.clips.push({ id: clip, track: target.track, name: target.name, startTick: target.startTick, muted: false,
+        arrangement.clips.push({ id: clip, track, name: target.name, startTick: target.startTick, muted: false,
           content: { type: "audio", asset, sourceStart: 0, sourceEnd: prepared.frames, gain: 1, reverse: false, fadeIn: 0, fadeOut: 0 } });
         createdIds.push(asset, clip);
       } else {

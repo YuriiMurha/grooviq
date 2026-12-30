@@ -78,11 +78,9 @@ test.each(["applied", "refused"])("a roll closed after send waits for the projec
   } finally { close(); reply(); await roll.flush(); }
 });
 
-test("a clip position uses the visible track order and the project meter", () => {
-  const tracks = [{ id: 8 }, { id: 2 }];
+test("a clip position uses the project meter", () => {
   const meter = { beats: 6, unit: 8 };
-  expect(clipPosition(3360, 2, tracks, meter)).toEqual({ track: 2, bar: 2, beat: 2 });
-  expect(clipPosition(0, 1, tracks, meter)).toEqual({ track: null, bar: 1, beat: 1 });
+  expect(clipPosition(3360, meter)).toEqual({ bar: 2, beat: 2 });
 });
 
 test("a dialog releases only a ready sound from the same project", async () => {

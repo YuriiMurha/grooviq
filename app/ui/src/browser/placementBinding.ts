@@ -41,13 +41,9 @@ export async function publishInOrder(
   return "deferred";
 }
 
-export function clipPosition(
-  tick: number, track: number, tracks: readonly { id: number }[] | undefined, signature: TimeSignature,
-) {
-  const index = tracks?.findIndex(t => t.id === track) ?? -1;
+export function clipPosition(tick: number, signature: TimeSignature) {
   const beat = tick / (3840 / signature.unit);
-  return { track: index < 0 ? null : index + 1,
-    bar: Math.floor(beat / signature.beats) + 1, beat: beat % signature.beats + 1 };
+  return { bar: Math.floor(beat / signature.beats) + 1, beat: beat % signature.beats + 1 };
 }
 
 // A system picker is a project transition. Waiting inside either edit queue

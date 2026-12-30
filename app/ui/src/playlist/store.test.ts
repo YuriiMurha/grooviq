@@ -345,6 +345,56 @@ describe("outside edits with a native Playlist page marker", () => {
     expect(await settleProjectEdits()).toBe(true);
   });
 
+  it("checks the latest view before sending a waiting drop to the decoder", async () => {
+    const r = await ready();
+    const gate = deferred<void>();
+    void r.queue.enqueue(async () => {
+      await gate.promise;
+      r.adopt(view);
+      r.sources(async () => bank(10));
+    });
+    const sent = enforceGuard(r);
+    const work = r.controller.importAudio(page(), drop);
+    gate.resolve();
+    expect((await work).status).toBe("applied");
+    expect(sent).toEqual([10]);
+    expect(r.controller.state.requiresRefresh).toBe(false);
+    expect(await settleProjectEdits()).toBe(true);
+  });
+
+  it.each(["missing", "removed", "restored", "present at click", "another view"])(
+    "after a full read the relink checks the original missing asset: %s", async state => {
+      const asset = { id: 20, sample: { path: "lost.wav", file: null }, missing: true, sourceRate: 48000,
+        sourceFrames: 1000, originalTempo: null, originalKey: null };
+      const warnings = ["Audio asset 20 is missing; relink it to hear its clips."];
+      const r = await ready({ audioAssets: [{ ...asset, missing: state !== "present at click" }], warnings });
+      const gate = deferred<void>();
+      void r.queue.enqueue(async () => {
+        await gate.promise;
+        r.adopt(view);
+        r.sources(async () => bank(10));
+        r.read(async () => {
+          if (state === "another view") r.adopt({ ...view });
+          return { ...page(0, 1, [13]), revision: 10, warnings, audioAssets: state === "removed" ? [] :
+            [{ ...asset, missing: state !== "restored" }] };
+        });
+      });
+      const sent: number[] = [];
+      r.relink(async stamp => {
+        sent.push(stamp.revision);
+        r.sources(async () => bank(11, 11));
+        r.read(async () => ({ ...page(0, 1, [13]), revision: 11, audioAssets: [{ ...asset, missing: false }] }));
+        return { generation: 2, revision: 11, status: "applied", changed: true, request: 1,
+          createdIds: [], reload: false, message: null, warnings: [] };
+      });
+      const work = r.controller.relinkAudio(page(), asset.id, drop.path);
+      gate.resolve();
+      expect((await work).status).toBe(state === "missing" ? "applied" : "stale");
+      expect(sent).toEqual(state === "missing" ? [10] : []);
+      expect(r.controller.state.requiresRefresh).toBe(false);
+      expect(await settleProjectEdits()).toBe(true);
+    });
+
   it("checks a late volume publication inside the queued seek", async () => {
     const r = await ready();
     const gate = deferred<void>();

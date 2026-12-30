@@ -393,6 +393,10 @@ impl<'de> Deserialize<'de> for AutomationTarget {
         })
     }
 }
+pub(crate) fn audio_duration_ticks(frames: u64, rate: u32, bpm: f32) -> u64 {
+    (frames as f64 / f64::from(rate) * f64::from(bpm) * 16.).ceil() as u64
+}
+
 impl Project {
     /// Shared monotonic identity allocator. Exhaustion is permanent.
     pub fn take_id(&mut self) -> Option<u32> {
@@ -585,12 +589,7 @@ impl Project {
                     if *fade_in > frames || *fade_out > frames {
                         return bad();
                     }
-                    let ticks =
-                        (frames as f64 / a.source_rate as f64 * self.bpm as f64 * 16.0).ceil();
-                    if ticks > MAX_SONG_TICKS as f64 {
-                        return bad();
-                    }
-                    ticks as u64
+                    audio_duration_ticks(frames, a.source_rate, self.bpm)
                 }
                 ClipContent::Automation {
                     target,
