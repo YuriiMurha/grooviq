@@ -1128,6 +1128,39 @@ fn cut_settings_and_peaks_match_the_browser_fixture() {
 }
 
 #[test]
+fn applying_trim_advances_the_edit_stamp_but_keeps_the_windows_sound_identity() {
+    let r = Rig::new();
+    let before = lock(&r.api.session).view();
+    let old = &before.channels[0];
+    assert!(old.sample_revision.is_some());
+    let target = r.target();
+    let ticket = r.plan(SamplerAction::Trim {
+        start: 3000,
+        end: 21000,
+    });
+    let reply = r.request(SamplerRequest::Apply {
+        target: target.clone(),
+        ticket,
+        decision: SamplerChoice::Apply,
+    });
+    let SamplerResult::Applied { view } = reply.result else {
+        panic!("{reply:?}")
+    };
+    let current = &view.channels[0];
+    assert_ne!(reply.state.unwrap().trim.stamp, target.stamp);
+    assert_ne!(current.sampler["start"], old.sampler["start"]);
+    assert_eq!(current.sample_revision, old.sample_revision);
+    assert_eq!(current.sample_reference, old.sample_reference);
+
+    let (file, pcm) = sample(8000);
+    let moved = lock(&r.api.session)
+        .set_channel_sample(r.channel, Path::new(NAME), file, pcm, Instant::now())
+        .unwrap();
+    assert_eq!(moved.channels[0].sample_reference, old.sample_reference);
+    assert_ne!(moved.channels[0].sample_revision, old.sample_revision);
+}
+
+#[test]
 fn trim_replies_match_the_browser_fixture_on_both_sides_of_a_cut() {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/sampler-replay.json"
