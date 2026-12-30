@@ -1,6 +1,6 @@
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { readFileSync, writeFileSync } = require("node:fs");
+const { appendFileSync, constants, readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { isDeepStrictEqual: equal } = require("node:util");
@@ -13,6 +13,8 @@ const FULL = 440145410;
 const MAX_MAIN_ATTEMPT = 4;
 const HOUR = 3600_000;
 const TTL = HOUR;
+const SOURCE_WINDOW = 72 * HOUR;
+const GUARD_WINDOW = 24 * HOUR;
 const MAX_HISTORY_PAGES = 24;
 const MAX_PUSH_PAGES = 10;
 const ZIP_LIMIT = 128 * 1024;
@@ -50,6 +52,7 @@ async function bytes(response, limit) {
 
 function githubReads(token, signal) {
   const started = performance.now();
+  const histories = new Map();
   let reads = 0;
   function request(path, redirect) {
     requireProof(token && reads < 120);
@@ -63,6 +66,19 @@ function githubReads(token, signal) {
     });
   }
   return {
+    histories,
+    reportHistory(summary) {
+      if (!histories.size) return;
+      const notice = `Receipt history at or above 80%: ${[...histories.values()].join(", ")}`;
+      process.stdout.write(`::warning::${notice}\n`);
+      if (summary) {
+        try {
+          appendFileSync(summary, `${notice}\n\n`, { flag: constants.O_WRONLY | constants.O_APPEND });
+        } catch {
+          process.stderr.write("Unable to append receipt history warning.\n");
+        }
+      }
+    },
     metrics: () => ({ guardReads: reads, guardMs: Math.round(performance.now() - started) }),
     get: async path => JSON.parse((await bytes(await request(path, "error"), 8 * 1024 * 1024)).toString()),
     download: async id => {
@@ -112,20 +128,30 @@ function stamp(run) {
   };
 }
 
-// Reruns update old rows in place. Walk 30 days plus slack, newest first.
-async function history(get, workflow, now) {
-  const since = Math.floor(now / 1000) * 1000 - 31 * 24 * HOUR;
+// Evidence ages out by original creation time, even if a rerun updates an older row.
+const cutoff = (now, window) => Math.floor(now / 1000) * 1000 - window;
+
+async function history(get, workflow, now, histories) {
   const pushes = workflow === WORKFLOW_ID;
+  const window = pushes || workflow === FULL ? SOURCE_WINDOW : GUARD_WINDOW;
+  const since = cutoff(now, window);
   const limit = pushes ? MAX_PUSH_PAGES : MAX_HISTORY_PAGES;
   const path = `actions/workflows/${workflow}/runs?${pushes ? "event=push&" : ""}per_page=100`;
   const runs = [];
+  function record(exhausted) {
+    const capacity = limit * 100;
+    if (!histories || runs.length < capacity * 0.8) return;
+    // Both live snapshots share one warning. Only fixed labels and local counts reach the log.
+    const name = pushes ? "CI pushes" : workflow === FULL ? "full Mac" : "guard";
+    histories.set(name, `${name} (${window / HOUR}h) ${runs.length}/${capacity}${exhausted ? " (limit exhausted)" : ""}`);
+  }
   const seen = new Set();
   let previous = Infinity;
   let count;
   let totalPages = 1;
-  // Avoid speculative reads in the second half of the filtered search budget.
+  // Only prefetch the first few push pages. A day of guard runs typically fits in two pages.
   for (let page = 1; page <= limit;) {
-    const prefetch = pushes && page > MAX_PUSH_PAGES / 2 ? 1 : 4;
+    const prefetch = pushes && page <= MAX_PUSH_PAGES / 2 ? 4 : 1;
     const width = Math.min(prefetch, totalPages - page + 1, limit - page + 1);
     const pages = await Promise.all(Array.from({ length: width }, (_, i) => get(`${path}&page=${page + i}`)));
     for (const result of pages) {
@@ -144,22 +170,29 @@ async function history(get, workflow, now) {
       page++;
     }
     totalPages = Math.ceil(count / 100);
-    if (previous < since) return runs;
+    if (previous < since) {
+      record(false);
+      return runs;
+    }
     // GitHub may report a larger total but serves only 1,000 filtered rows.
     // At the cap we need an older row to prove the whole window was visible.
-    if (pushes && runs.length >= MAX_PUSH_PAGES * 100) throw new AuditFailure("unproven audit: source history limit");
+    if (pushes && runs.length >= MAX_PUSH_PAGES * 100) break;
     if (pushes) requireProof(count > 0);
-    if (page > totalPages) return runs;
+    if (page > totalPages) {
+      record(false);
+      return runs;
+    }
   }
+  record(true);
   throw new AuditFailure("unproven audit: source history limit");
 }
 
-async function sources(get, now) {
+async function sources(get, now, histories) {
   // Keep the original API exception out of diagnostics, even if it looks like an audit error.
   const read = path => stage("source history read", () => get(path));
   let ci, full;
   try {
-    [ci, full] = await Promise.all([history(read, WORKFLOW_ID, now), history(read, FULL, now)]);
+    [ci, full] = await Promise.all([history(read, WORKFLOW_ID, now, histories), history(read, FULL, now, histories)]);
   } catch (error) {
     if (error instanceof AuditFailure) throw error;
     throw new AuditFailure("unproven audit: source history pages");
@@ -323,14 +356,15 @@ async function attemptJobs(get, run) {
   return get(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=30`);
 }
 
-async function settleCompletion(get, runs, upstream, pause) {
+async function settleCompletion(get, runs, upstream, pause, now) {
   await stage("completion event", () => {
     source(upstream);
     requireProof(upstream.status === "completed" && typeof upstream.conclusion === "string" &&
       upstream.conclusion.length > 0);
-    timestamp(upstream.updated_at);
+    requireProof(timestamp(upstream.created_at) <= timestamp(upstream.updated_at));
   });
   const index = runs.findIndex(r => r.id === upstream.id);
+  if (index < 0 && timestamp(upstream.created_at) < cutoff(now, SOURCE_WINDOW)) return null;
   const listed = runs[index];
   let current = listed;
   for (let reads = 0; ; reads++) {
@@ -366,7 +400,7 @@ function selectRuns(runs, trigger) {
   if (trigger?.status === "completed") selected.add(trigger);
   // Keep the latest completed source of each kind and the triggering run.
   // Only an audited tree can authorize reuse. Include every completed source
-  // for those trees, regardless of age, and recheck all live sources in authorize.
+  // for those trees in the source window and recheck live sources in authorize.
   for (const kind of ["main", "batch", "full"]) {
     const completed = runs.filter(r => source(r) === kind && r.status === "completed")
       .sort((a, b) => timestamp(b.updated_at) - timestamp(a.updated_at));
@@ -387,14 +421,14 @@ async function reconcile(get, context, now = Date.now(), pause = delay) {
   const [workflow, self, runs] = await Promise.all([
     stage("guard workflow", () => guardId(get)),
     stage("guard run", () => get(`actions/runs/${id}`)),
-    sources(get, now),
+    sources(get, now, context.histories),
   ]);
   const owner = await stage("producer identity", () => {
     const live = producer(self, workflow);
     requireProof(live.id === id && live.attempt === attempt && live.sha === sha && live.event === event);
     return live;
   });
-  const trigger = event === "workflow_run" ? await settleCompletion(get, runs, upstream, pause) : null;
+  const trigger = event === "workflow_run" ? await settleCompletion(get, runs, upstream, pause, now) : null;
   const queue = await stage("source selection", () => selectRuns(runs, trigger));
   if (queue.length > 72) throw new AuditFailure("unproven audit: source limit");
   const records = [];
@@ -417,8 +451,8 @@ async function reconcile(get, context, now = Date.now(), pause = delay) {
   return { version: 1, repo: REPO_ID, producer: owner, auditedAt: now, records, windows };
 }
 
-async function latestGuard(get, workflow, now, landing) {
-  const runs = await history(get, workflow, now);
+async function latestGuard(get, workflow, now, landing, histories) {
+  const runs = await history(get, workflow, now, histories);
   for (const run of runs) producer(run, workflow);
   const [latest, ...older] = runs;
   // Never search backwards for a green artifact. Overlapping producers or a
@@ -510,7 +544,7 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
     const { get } = api;
     const workflow = await guardId(get);
     const [guard, initial] = await Promise.all([
-      latestGuard(get, workflow, clock(), landing), sources(get, clock()),
+      latestGuard(get, workflow, clock(), landing, api.histories), sources(get, clock(), api.histories),
     ]);
     const audit = await readAudit(api, guard, clock());
     // The guard can record a cancellation before GitHub starts the retry, or
@@ -547,7 +581,8 @@ async function authorize(api, { landing, mainRun, run, job, tree }, clock = Date
       (r.result === "unassigned" && predecessor(before[i]))) &&
       equal(records.sort((a, b) => a.id - b.id), verified));
     const [final, latest, direct] = await Promise.all([
-      sources(get, clock()), latestGuard(get, workflow, clock(), landing), get(`actions/runs/${guard.id}`),
+      sources(get, clock(), api.histories),
+      latestGuard(get, workflow, clock(), landing, api.histories), get(`actions/runs/${guard.id}`),
     ]);
     const after = applicable(final);
     requireProof(equal(before.map(stamp), after.map(stamp)) &&
@@ -569,11 +604,12 @@ async function main(env) {
   try {
     const audit = await reconcile(api.get, {
       id: Number(env.GITHUB_RUN_ID), attempt: Number(env.GITHUB_RUN_ATTEMPT), sha: env.GITHUB_SHA,
-      event: env.GITHUB_EVENT_NAME, upstream: payload.workflow_run,
+      event: env.GITHUB_EVENT_NAME, upstream: payload.workflow_run, histories: api.histories,
     });
     await stage("artifact write", () =>
       writeFileSync(join(env.RUNNER_TEMP, "mac-audit.json"), JSON.stringify(audit), { flag: "wx" }));
   } finally {
+    api.reportHistory(env.GITHUB_STEP_SUMMARY);
     process.stdout.write(`Guard usage: ${JSON.stringify(api.metrics())}\n`);
   }
 }
