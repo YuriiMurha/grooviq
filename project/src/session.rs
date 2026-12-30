@@ -285,6 +285,9 @@ pub struct ChannelView {
     pub sample_name: Option<String>,
     pub sample_name_basis: Option<SampleNameBasis>,
     pub sample_reference: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-contract", ts(optional))]
+    pub sample_revision: Option<String>,
     /// The channel has a sample, but it is not loaded (not in the file, or it did not decode):
     /// it is silent until relinked.
     pub missing: bool,
@@ -2227,6 +2230,8 @@ impl Session {
             } else {
                 c.sample.as_ref().map(|_| SampleNameBasis::StoredReference)
             },
+            sample_revision: (c.instrument == InstrumentKind::Sampler)
+                .then(|| self.sample_revision(c.id)),
             sample_reference: c
                 .sample
                 .as_ref()

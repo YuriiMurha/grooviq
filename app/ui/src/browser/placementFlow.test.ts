@@ -464,3 +464,15 @@ test("a second Undo cannot claim a preparation already stopped by Escape", async
   await expect(placed).rejects.toBe("cancelled");
   expect(commands.commit).not.toHaveBeenCalled();
 });
+
+test("a lost swap reply cannot be proved by an unrelated new channel", async () => {
+  const { flow, input, commands, session } = fixture();
+  const destination = { kind: "swap" as const, channel: 1, sampleRevision: "7:1:0", name: "Kick" };
+  expect(placementRequest({ ...input, destination }).destination)
+    .toEqual({ kind: "swap", channel: 1, sampleRevision: "7:1:0", confirmed: 0 });
+  commands.commit.mockRejectedValueOnce(new Error("lost"));
+  session.recover.mockResolvedValueOnce([1, 2]);
+  await expect(flow.submit({ ...input, destination })).rejects.toBe("uncertain");
+  expect(session.recover).toHaveBeenCalledOnce();
+  expect(session.publish).not.toHaveBeenCalled();
+});

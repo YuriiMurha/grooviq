@@ -23,11 +23,22 @@ use tokio::time::{Instant, sleep_until, timeout_at};
 const PREPARE_LIMIT: Duration = Duration::from_secs(10);
 const READY_LIFETIME: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Append,
-    Hit { pattern: u32, step: u32 },
-    Clip { track: u32, start_tick: u64 },
+    Swap {
+        channel: u32,
+        stamp: grooviq_project::session::SamplerStamp,
+        confirmed: u32,
+    },
+    Hit {
+        pattern: u32,
+        step: u32,
+    },
+    Clip {
+        track: u32,
+        start_tick: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +116,7 @@ pub struct Job<'a> {
     ticket: Ticket,
     index: Arc<Index>,
     source: Source,
-    target: Target,
+    clip: bool,
     cancelled: Arc<AtomicBool>,
     deadline: Instant,
     delivered: bool,
@@ -156,6 +167,7 @@ impl Preparations {
         state.next = state.next.checked_add(1).ok_or(Refusal::InvalidTicket)?;
         let ticket = Ticket(state.next);
         let cancelled = Arc::new(AtomicBool::new(false));
+        let clip = matches!(target, Target::Clip { .. });
         state.active = Some(Entry {
             ticket,
             generation,
@@ -170,7 +182,7 @@ impl Preparations {
             ticket,
             index,
             source,
-            target,
+            clip,
             cancelled,
             deadline: Instant::now() + PREPARE_LIMIT,
             delivered: false,
@@ -226,7 +238,7 @@ impl Preparations {
             if Instant::now() >= ready.expires {
                 return Err(Refusal::Expired);
             }
-            Ok(commit(entry.target, ready.media))
+            Ok(commit(entry.target.clone(), ready.media))
         })?
     }
 }
@@ -259,7 +271,7 @@ impl Job<'_> {
         let budget = self.owner.budget.clone();
         let cancelled = self.cancelled.clone();
         let source = self.source;
-        let target = self.target;
+        let clip = self.clip;
         let deadline = self.deadline;
         let ticket = self.ticket;
         let permit = self.permit.take().unwrap();
@@ -297,7 +309,7 @@ impl Job<'_> {
                 .map_err(sample_error)?;
             after_decode();
             check()?;
-            if matches!(target, Target::Clip { .. }) {
+            if clip {
                 let peaks =
                     PeakPyramid::try_budgeted(sample, &budget).map_err(|reason| match reason {
                         PeakBuildError::Memory(_) => Error::MemoryFull,

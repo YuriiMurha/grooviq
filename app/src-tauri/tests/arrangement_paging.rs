@@ -636,7 +636,14 @@ fn playlist_pages_are_identical_across_neutral_edits_and_both_history_directions
         let bank = session.lock().unwrap().patterns();
         assert_eq!(bank.arrangement_revision, revision);
         assert_eq!(bank.playlist_changed_at, Some(revision));
-        assert_eq!(&bank.view.channels, expected);
+        // A restored sampler is a new drop target, so its revision alone moves on.
+        let mut channels = bank.view.channels;
+        for (channel, expected) in channels.iter_mut().zip(expected) {
+            channel
+                .sample_revision
+                .clone_from(&expected.sample_revision);
+        }
+        assert_eq!(&channels, expected);
         assert_eq!(pages(&session, revision), original);
         processor.process(&mut [0.0; 128], 2);
     }

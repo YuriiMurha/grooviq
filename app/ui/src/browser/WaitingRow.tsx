@@ -18,7 +18,7 @@ type Props = {
 export function WaitingRow({ sounds, view, rows, grid, children }: Props) {
   const { model, preview: drag, reveal } = sounds;
   const target = useSyncExternalStore(drag.subscribe, drag.snapshot);
-  const preview = target?.clip || target?.offTrack ? null : target;
+  const preview = target?.clip || target?.swap || target?.offTrack ? null : target;
   const waiting = preview?.sound ?? sounds.waiting;
   const footer = !!children;
   const visible = footer || !!waiting;

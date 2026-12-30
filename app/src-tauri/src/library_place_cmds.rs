@@ -14,7 +14,7 @@ use grooviq_project::{
     arrangement_edit::ArrangementAck,
     pattern_edit::PatternError,
     session::{
-        HistoryHead, PatternSummary, ProjectView, Session, SessionError,
+        HistoryHead, PatternSummary, ProjectView, SamplerDecision, Session, SessionError,
         placement::SamplerPlacement,
     },
 };
@@ -46,8 +46,19 @@ pub struct PlacementRequest {
 #[cfg_attr(feature = "ipc-contract", derive(ts_rs::TS))]
 enum PlacementDestination {
     Append {},
-    Hit { pattern: u32, step: u32 },
-    Clip { track: u32, start_tick: u32 },
+    Swap {
+        channel: u32,
+        sample_revision: String,
+        confirmed: u32,
+    },
+    Hit {
+        pattern: u32,
+        step: u32,
+    },
+    Clip {
+        track: u32,
+        start_tick: u32,
+    },
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -56,6 +67,8 @@ enum PlacementDestination {
 pub enum PlacementFailure {
     Library { reason: Error },
     ProjectChanged,
+    SamplerChanged,
+    ConfirmSwap { notes: u32 },
     PatternChanged,
     TrackChanged,
     RackFull,
@@ -160,13 +173,41 @@ impl PlacementState {
             if request.generation != session.generation() {
                 return Err(PlacementFailure::ProjectChanged);
             }
-            if !matches!(request.destination, PlacementDestination::Clip { .. })
-                && session.project().channels.len() >= MAX_CHANNELS
+            if matches!(
+                request.destination,
+                PlacementDestination::Append {} | PlacementDestination::Hit { .. }
+            ) && session.project().channels.len() >= MAX_CHANNELS
             {
                 return Err(PlacementFailure::RackFull);
             }
             let target = match request.destination {
                 PlacementDestination::Append {} => Target::Append,
+                PlacementDestination::Swap {
+                    channel,
+                    sample_revision,
+                    confirmed,
+                } => {
+                    if session.sample_revision(channel) != sample_revision {
+                        return Err(PlacementFailure::SamplerChanged);
+                    }
+                    let stamp = session
+                        .sampler_stamp(channel)
+                        .map_err(|_| PlacementFailure::SamplerChanged)?;
+                    let plan = session.plan_sampler_replacement(&stamp)?;
+                    let notes = u32::try_from(plan.affected_notes())
+                        .map_err(|_| PlacementFailure::TooLarge)?;
+                    if notes != 0 && confirmed == 0 {
+                        return Err(PlacementFailure::ConfirmSwap { notes });
+                    }
+                    if confirmed != notes {
+                        return Err(PlacementFailure::SamplerChanged);
+                    }
+                    Target::Swap {
+                        channel,
+                        stamp,
+                        confirmed,
+                    }
+                }
                 PlacementDestination::Hit { pattern, step } => {
                     if !session
                         .project()
@@ -265,6 +306,31 @@ fn apply(
         }
         (target, Prepared::Sampler { file, sample }) => {
             let hit = match target {
+                Target::Swap {
+                    channel,
+                    stamp,
+                    confirmed,
+                } => {
+                    if session.sampler_stamp(channel).as_ref().ok() != Some(&stamp) {
+                        return Err(PlacementFailure::SamplerChanged);
+                    }
+                    let plan = session.plan_sampler_replacement(&stamp)?;
+                    if plan.affected_notes() != confirmed as usize {
+                        return Err(PlacementFailure::SamplerChanged);
+                    }
+                    let decision = if confirmed == 0 {
+                        SamplerDecision::Apply
+                    } else {
+                        SamplerDecision::Confirm
+                    };
+                    let path = std::path::PathBuf::from(&file.name);
+                    let view =
+                        session.replace_sampler_sound(plan, decision, &path, file, sample, now)?;
+                    return Ok(Applied::Sampler(SamplerPlacement {
+                        view,
+                        pattern: None,
+                    }));
+                }
                 Target::Append => None,
                 Target::Hit { pattern, step } => Some((pattern, step)),
                 Target::Clip { .. } => return Err(PlacementFailure::InvalidTicket),

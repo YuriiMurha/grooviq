@@ -715,3 +715,26 @@ test("only the sound awaiting its own receipt remains actionable while adjusting
   reply();
   await Promise.all([placed, next]);
 });
+
+test("queued swaps follow only consecutive receipts on their own sampler until retirement", async () => {
+  const { model, project, submit } = await fixture();
+  const destination = { kind: "swap" as const, channel: 7, name: "Kick", sampleRevision: "a" };
+  const drop = (index: number) => model.place({ project, destination, sound: model.row(index)! });
+  let release!: () => void;
+  submit.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+  const pending = [drop(0), drop(1), drop(2)];
+  model.acceptedSwap({ channel: 8, sampleRevision: "a" }, "other");
+  model.acceptedSwap(destination, "b");
+  submit.mockImplementationOnce(async ({ destination }) => {
+    if (destination.kind === "swap") model.acceptedSwap(destination, "c");
+  });
+  release();
+  await Promise.all(pending);
+  expect(submit.mock.calls.map(([r]) => r.destination)).toEqual([
+    destination, { ...destination, sampleRevision: "b" }, { ...destination, sampleRevision: "c" },
+  ]);
+  model.acceptedSwap({ channel: 7, sampleRevision: "foreign" }, "d");
+  expect(model.resolveSwap(destination).sampleRevision).toBe("c");
+  model.retirePlacements();
+  expect(model.resolveSwap(destination)).toEqual(destination);
+});

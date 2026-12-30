@@ -10,8 +10,8 @@ export function isSoundUndo(token?: string) {
 // null is an empty history. A failed or outstanding read is unknown.
 export type PendingSound = { id: string; name: string; token?: string | null; sent?: boolean };
 
-export function pendingSound(name: string): PendingSound {
-  return { id: prefix + ++sequence, name: "adding " + (name || "sound") };
+export function pendingSound(name: string, swap?: string): PendingSound {
+  return { id: prefix + ++sequence, name: swap ? "swapping the sound of " + swap : "adding " + (name || "sound") };
 }
 
 export function soundIsNext(sound: PendingSound, head: string | null) {

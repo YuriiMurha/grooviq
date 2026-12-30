@@ -487,6 +487,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         sampleName: c.sample ? fileName(c.sample) : null,
         sampleNameBasis: c.sample === null ? null : c.embedded === false ? "storedReference" : "availableFile",
         sampleReference: c.sample,
+        sampleRevision: c.kind === "synth" ? undefined : [s.generation, c.id, trimIdentities.get(c.id)?.sample ?? 0n].join(":"),
         missing: missing(c),
         stepAudible: !c.mute && (!anySolo || c.solo) && (c.kind === "synth" || (c.sample !== null && !missing(c))),
         // session.rs: the decoded sample's length; none while it is missing.
@@ -774,10 +775,6 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       frames:c.sample === null || missing(c) ? null : c.frames ?? Math.round(48000*sampleSeconds(c.sample)),
       undo:inverse?.stamp === stamp ? String(inverse.order) : null };
   };
-  const advanceTrimIdentity = (channel: number) => {
-    const identity = trimIdentities.get(channel) ?? { sample: 0n, edit: 0n };
-    identity.edit = ++trimEpoch; trimIdentities.set(channel, identity);
-  };
   const putTrimPair = (channel: number, pair: TrimChange["before"]) => {
     const c = s.project.channels[channelIndex(channel)];
     for (const [index, key] of ["start", "end"].entries()) {
@@ -786,8 +783,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   };
   const moveTrimHistory = (entry: TrimChange, undo: boolean) => {
     putTrimPair(entry.channel, undo ? entry.before : entry.after);
-    // History movement must not call invalidateTrim: that removes the entry being moved.
-    advanceTrimIdentity(entry.channel); entry.stamp = trimView(entry.channel).stamp;
+    invalidateTrim(entry.channel, true); entry.stamp = trimView(entry.channel).stamp;
     if (undo) { trimUndo = trimUndo.filter((item) => item !== entry); trimRedo.push(entry); }
     else { trimRedo = trimRedo.filter((item) => item !== entry); trimUndo.push(entry); }
     trimUndo.sort((a,b) => a.order-b.order); trimRedo.sort((a,b) => b.order-a.order);
@@ -807,7 +803,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         const candidate = clone(s.project); candidate.channels[channelIndex(channel)].sampler = { ...c.sampler, start: 0, end: 1 };
         workspaceAdmit(candidate, false);
         clearWorkspaceRedo();
-        putTrimPair(channel, [0,1]); advanceTrimIdentity(channel);
+        putTrimPair(channel, [0,1]); invalidateTrim(channel, true);
         trimUndo.push({ channel, order: historyOrder++, stamp: trimView(channel).stamp, before: original, after: [0,1] });
         trimHistory(); pruneWorkspaceHistory(); changed();
       } else {
@@ -2694,7 +2690,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       if (!/^[0-9a-f]{32}$/.test(request.id)) throw { kind: "library", reason: "invalidId" } satisfies PlacementFailure;
       if (request.generation !== s.generation) throw { kind: "projectChanged" } satisfies PlacementFailure;
       const target = request.destination;
-      if (target.kind !== "clip" && s.project.channels.length >= MAX_CHANNELS) {
+      if (target.kind === "swap" && view().channels.find(c => c.id === target.channel)?.sampleRevision !== target.sampleRevision) {
+        throw { kind: "samplerChanged" } satisfies PlacementFailure;
+      }
+      if ((target.kind === "append" || target.kind === "hit") && s.project.channels.length >= MAX_CHANNELS) {
         throw { kind: "rackFull" } satisfies PlacementFailure;
       }
       if (target.kind === "hit") {
@@ -2787,7 +2786,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
         invalidateTrim(a.channel, true);
       };
       apply(false);
-      remember({ label: "Sample of " + c.name, channel: a.channel, apply });
+      remember({ label: "Swap the sound of " + c.name, channel: a.channel, apply });
       changed();
       return view();
     },
@@ -3298,6 +3297,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const destinations = {
     append: {},
     hit: { pattern: u32, step: u32 },
+    swap: { channel: u32, sampleRevision: str, confirmed: u32 },
     clip: { track: u32, startTick: u32 },
   } satisfies { [K in PlacementDestination["kind"]]: Checks<Omit<Extract<PlacementDestination, { kind: K }>, "kind">> };
   const destination = validator<PlacementDestination>((v) => {
