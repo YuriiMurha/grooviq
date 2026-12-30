@@ -97,6 +97,69 @@ fn lock_backup(path: &Path) -> Option<fs::File> {
     Some(file)
 }
 
+// A clone owns its bytes independently of writers that still have the old
+// song open. The only hard link is between two names of our private backup.
+#[cfg(target_os = "macos")]
+fn clone_partial(target: &Path, partial: &Path) -> Option<fs::File> {
+    use std::ffi::{CString, c_char, c_int};
+    use std::os::{darwin::fs::MetadataExt, fd::AsRawFd, unix::ffi::OsStrExt};
+
+    unsafe extern "C" {
+        fn fclonefileat(src: c_int, dir: c_int, name: *const c_char, flags: u32) -> c_int;
+    }
+
+    let source = fs::File::open(target).ok()?;
+    let dir = fs::File::open(partial.parent()?).ok()?;
+    let name = CString::new(partial.file_name()?.as_bytes()).ok()?;
+    // macOS may add provenance even to a newly created file. Check mode
+    // and flags for reuse and pruning independently of extended attributes.
+    let usable = |file: &fs::File| {
+        let Ok(m) = file.metadata() else { return false };
+        m.is_file() && m.st_mode() & 0o600 == 0o600 && m.st_flags() == 0
+    };
+    const CLONE_NOOWNERCOPY: u32 = 2;
+    // SAFETY: both descriptors and the single NUL-terminated component
+    // outlive this call. fclonefileat never replaces an existing name.
+    if !usable(&source)
+        || unsafe {
+            fclonefileat(
+                source.as_raw_fd(),
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                CLONE_NOOWNERCOPY,
+            )
+        } != 0
+    {
+        return None;
+    }
+    if let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(partial) {
+        #[cfg(test)]
+        if snapshot_tests::SPOIL.replace(false) {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o400))
+                .unwrap();
+        }
+        if usable(&file) {
+            return Some(file);
+        }
+    }
+    let _ = fs::remove_file(partial);
+    None
+}
+
+fn new_partial(_target: &Path, partial: &Path) -> io::Result<(fs::File, bool)> {
+    #[cfg(target_os = "macos")]
+    if let Some(file) = clone_partial(_target, partial) {
+        return Ok((file, true));
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(partial)?;
+    Ok((file, false))
+}
+
 #[cfg(test)]
 fn prepare_backup(target: &Path, backups: &Path, keep: usize) -> io::Result<PreparedBackup> {
     prepare_backup_on(target, backups, keep, &mut crate::file::RealDisk)
@@ -137,13 +200,8 @@ pub(crate) fn prepare_backup_on(
             let partial = folder.join(format!("{stem}-{number}.partial"));
             // Exclusive creation and publication never overwrite another transaction or
             // an abandoned partial. A collision advances rather than claiming ownership.
-            let file = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(&partial);
-            let mut file = match file {
-                Ok(file) => file,
+            let (mut file, cloned) = match new_partial(target, &partial) {
+                Ok(created) => created,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                     number = number
                         .checked_add(1)
@@ -159,7 +217,11 @@ pub(crate) fn prepare_backup_on(
                         io::Error::other("a new backup file was locked by another writer")
                     }
                 })?;
-                io::copy(&mut fs::File::open(target)?, &mut file)?;
+                if !cloned {
+                    let _bytes = io::copy(&mut fs::File::open(target)?, &mut file)?;
+                    #[cfg(test)]
+                    snapshot_tests::COPIED.set(snapshot_tests::COPIED.get() + _bytes);
+                }
                 disk.flush(&mut file)?;
                 disk.sync(&file)?;
                 fs::hard_link(&partial, &copy)
@@ -431,3 +493,6 @@ mod tests {
         assert_eq!(fs::read(partial).unwrap(), b"abandoned");
     }
 }
+
+#[cfg(test)]
+mod snapshot_tests;
