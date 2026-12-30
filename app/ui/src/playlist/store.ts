@@ -24,7 +24,7 @@ export type PlaylistState = Readonly<{
   waveformVersions: ReadonlyMap<number, number>;
 }>;
 export type PlaylistResult =
-  | Readonly<{ status: "applied" | "refused"; reply: ArrangementReply; afterRefusal?: true }>
+  | Readonly<{ status: "applied" | "refused"; reply: ArrangementReply }>
   | Readonly<{ status: "cancelled"; reply?: ArrangementReply }>
   | Readonly<{ status: "stale" | "blocked" | "unsettled" }>
   | Readonly<{ status: "unpublished"; native: "applied" | "unknown"; message: string }>;
@@ -92,6 +92,7 @@ const mediaCancellationReasons = new Set([
 ]);
 const stampEquals = (a: ArrangementStamp, b: ArrangementStamp) => a.generation === b.generation && a.revision === b.revision;
 const integer = (n: number, maximum = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= 0 && n <= maximum;
+const editChanged = "The Playlist changed just before your edit, so it wasn’t applied.";
 const UNIQUE_UNCONFIRMED = "Grooviq couldn’t confirm Make unique.";
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 function requireStamp(stamp: ArrangementStamp): void {
@@ -651,10 +652,9 @@ export class PlaylistController {
           requireStamp(reply);
           if (reply.generation !== captured.generation || reply.revision < captured.revision) throw new Error("Invalid native playlist acknowledgement");
           if (reply.status === "refused") {
-            if (slider) this.sliderLine = null;
-            if (reply.message === staleArrangement) await this.recover("The Playlist changed just before your edit, so it wasn’t applied.", "Try again.");
+            if (reply.message === staleArrangement) await this.recover(editChanged, "Try again.");
             else this.set({ ...this.value, snapshot: slider ? { ...this.value.snapshot } : this.value.snapshot,
-              requiresRefresh: reply.reload, message: reply.message ?? "The playlist edit was refused" });
+              requiresRefresh: reply.reload, message: reply.message ?? "The playlist edit was refused" }, this.observedView);
             throw new PlaylistOutcome({ status: "refused", reply });
           }
           if (reply.status !== "applied" || (reply.changed && reply.revision === captured.revision)) throw new Error("Invalid native playlist outcome");
@@ -726,11 +726,9 @@ export class PlaylistController {
           const next = sliderResize(base, firstSlider.clip, changes);
           slider.follow = undefined;
           slider.changes = new Map();
-          let result: PlaylistResult = next ? await send(base, [next]) : { status: next === null ? "stale" : "blocked" };
-          if (previous.status === "refused" && result.status === "applied") {
-            if (previous.reply.message === staleArrangement && fields.every(field => changes.has(field))) refusal = null;
-            result = { ...result, afterRefusal: true };
-          }
+          const result: PlaylistResult = next ? await send(base, [next]) : { status: next === null ? "stale" : "blocked" };
+          if (previous.status === "refused" && previous.reply.message === staleArrangement &&
+              result.status === "applied" && fields.every(field => changes.has(field))) refusal = null;
           follow.resolve(result);
           if (result.status !== "applied" && result.status !== "blocked") failed = true;
           previous = result;
@@ -747,6 +745,10 @@ export class PlaylistController {
         finish?.();
         if (this.current(origin, epoch)) {
           const message = this.value.message;
+          if (slider?.follow) {
+            failed = true;
+            if (!message) refusal ??= editChanged + " Try again.";
+          }
           this.set({ ...this.value, busy: false, message: refusal && message && refusal !== message
             ? refusal + " " + message : refusal ?? message });
         }

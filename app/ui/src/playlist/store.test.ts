@@ -1746,7 +1746,6 @@ describe("audio inspector follow-up", () => {
     expect((await r.result).status).toBe("applied");
     const follow = await next;
     expect(follow.status).toBe("applied");
-    if (follow.status === "applied") expect(follow.afterRefusal).toBeUndefined();
     expect(await saving).toBe(true);
     expect(r.sent).toHaveLength(2);
     expect(r.controller.unsettled()).toBe(false);
@@ -1819,6 +1818,70 @@ describe("audio inspector follow-up", () => {
     expect((await queued).status).toBe("stale");
     expect(r.controller.canFollowAudio(start, 12)).toBe(false);
     expect(r.sent).toHaveLength(1);
+    expect(r.controller.state.message).toBe(staleNotice);
+    expect(await r.controller.settle()).toBe(false);
+    expect(await r.controller.settle()).toBe(true);
+  });
+
+  it("accepts a held draft released after the first save settled", async () => {
+    const r = await held();
+    const start = r.controller.state.snapshot!;
+    const saved = { ...row, content: { ...initial, gain: gain.value } };
+    r.update(10, [saved]);
+    r.first.resolve(reply(10));
+    await r.result;
+    const second = r.controller.adjustAudio(start, 12, fade);
+    expect(r.controller.canFollowAudio(start, 12)).toBe(true);
+    await Promise.race([r.following.promise, second]);
+    expect(r.sent[1]).toMatchObject({ stamp: { revision: 10 }, batch: [{ content: { gain: 1.5, fadeIn: 120 } }] });
+    r.update(11, [{ ...saved, content: { ...saved.content, fadeIn: fade.value } }]);
+    r.second.resolve(reply(11));
+    expect((await second).status).toBe("applied");
+    expect(r.controller.canFollowAudio(start, 12)).toBe(true);
+  });
+
+  it("retires the held snapshot on a refusal without a reload or queued edit", async () => {
+    const r = await held();
+    const start = r.controller.state.snapshot!;
+    r.first.resolve({ ...reply(9, "Gain refused"), reload: false });
+    expect((await r.result).status).toBe("refused");
+    expect(r.controller.state.snapshot).toEqual(start);
+    expect(r.controller.state.snapshot).not.toBe(start);
+    expect(r.controller.canFollowAudio(start, 12)).toBe(false);
+  });
+
+  it("reports a stale follow-up to Save once if the clip disappeared", async () => {
+    const r = await held();
+    const later = r.controller.adjustAudio(at, 12, fade);
+    r.update(10, []);
+    r.first.resolve(reply(10));
+    expect((await later).status).toBe("stale");
+    expect(await r.controller.settle()).toBe(false);
+    expect(await r.controller.settle()).toBe(true);
+  });
+
+  it.each([true, false])("clears the stale notice only when every refused field is replaced (all: %s)", async all => {
+    const r = await held();
+    const start = r.controller.state.snapshot!;
+    const out = { field: "fadeOut", value: 30 } as const;
+    const second = r.controller.adjustAudio(start, 12, fade);
+    r.controller.adjustAudio(start, 12, out);
+    const saved = { ...row, content: { ...initial, gain: gain.value } };
+    r.update(10, [saved]);
+    r.first.resolve(reply(10));
+    await r.following.promise;
+    const third = r.controller.adjustAudio(start, 12, { ...fade, value: 180 });
+    if (all) r.controller.adjustAudio(start, 12, { ...out, value: 60 });
+    r.update(11, [saved]);
+    r.invoke(async () => {
+      r.update(12, [{ ...saved, content: { ...saved.content, fadeIn: 180, fadeOut: all ? 60 : 0 } }]);
+      return reply(12);
+    });
+    r.second.resolve(reply(11, staleArrangement));
+    expect((await second).status).toBe("refused");
+    expect((await third).status).toBe("applied");
+    await r.result;
+    expect(r.controller.state.message).toBe(all ? null : staleNotice);
   });
 
   it("keeps a second refusal visible to Save even if the third submitted change succeeds", async () => {
@@ -1838,7 +1901,7 @@ describe("audio inspector follow-up", () => {
     });
     r.second.resolve(reply(10, "Fade refused"));
     expect(await second).toMatchObject({ status: "refused" });
-    expect(await third).toMatchObject({ status: "applied", afterRefusal: true });
+    expect(await third).toMatchObject({ status: "applied" });
     expect(r.sent[2].batch).toMatchObject([{ content: { gain: 1.5, fadeIn: 0, fadeOut: 95 } }]);
     expect(r.controller.state.message).toBe("Fade refused");
     expect(r.controller.canFollowAudio(start, 12)).toBe(false);
@@ -1892,7 +1955,7 @@ describe("audio inspector follow-up", () => {
     r.update(11, [{ ...accepted, content }]);
     r.second.resolve(reply(11));
     expect((await r.result).status).toBe("refused");
-    expect(await next).toMatchObject({ status: "applied", afterRefusal: true });
+    expect(await next).toMatchObject({ status: "applied" });
     expect(r.controller.canFollowAudio(heldFadeOut, 12)).toBe(false);
     expect(r.controller.state).toMatchObject({ busy: false, message: reason === staleArrangement ? staleNotice : reason, requiresRefresh: false });
     expect(await settleProjectEdits()).toBe(false);
@@ -1927,6 +1990,7 @@ describe("audio inspector follow-up", () => {
     expect((await next).status).toBe(reason === "duplicate" ? "blocked" : "stale");
     expect(r.sent).toHaveLength(1);
     expect(r.controller.canFollowAudio(at, 12)).toBe(false);
+    if (reason === "replaced") expect(r.controller.state.message).toBeNull();
     if (reason === "unpublished") expect(r.controller.state.requiresRefresh).toBe(true);
   });
 });
