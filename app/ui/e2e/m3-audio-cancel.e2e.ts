@@ -155,11 +155,11 @@ test.describe("a missing asset", () => {
     await mock.registerAudio(audio, generatedWav());
     await mock.holdAudio(audio);
     await mock.eval(`m => m.queueDialog(${JSON.stringify(audio)})`);
-    const relink = playlist.getByRole("button", { name: "Relink missing audio" });
+    const relink = playlist.getByRole("button", { name: "Find file…" });
     await relink.click();
     const ticket = await ticketFor(mock, "audio_relink");
     await expect.poll(async () => (await arrangement(app)).pendingRequests.length).toBe(1);
-    await playlist.getByRole("button", { name: "Cancel audio relink", exact: true }).click();
+    await playlist.getByRole("button", { name: "Cancel loading audio", exact: true }).click();
     await expect.poll(() => cancellationReplies(app)).toEqual([true]);
     await mock.releaseAudio(audio);
     await expect(relink).toBeEnabled();

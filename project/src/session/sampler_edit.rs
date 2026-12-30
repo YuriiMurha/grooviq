@@ -255,7 +255,7 @@ impl SamplerPlanSnapshot {
                 None => {
                     let (file, rate, frames) = self
                         .source
-                        .ok_or_else(|| invalid("Relink this sample first."))?;
+                        .ok_or_else(|| invalid("Choose Find file… for this sound first."))?;
                     let mut edit = SamplerEdit::new(&file, rate, frames)
                         .map_err(|_| invalid("Cannot edit this sample."))?;
                     // Legacy markers can cross or coincide. Preserve the region

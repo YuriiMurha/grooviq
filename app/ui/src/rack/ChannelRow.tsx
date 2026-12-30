@@ -222,7 +222,7 @@ export function ChannelRow({ height, after, channel, emptySynth, onMix, onLiveMi
           aria-current={selected ? "true" : undefined}
           aria-keyshortcuts="Shift+F10 ContextMenu"
           data-hint={channel.missing
-            ? `${name} · Missing sample. Open the sampler to relink it.`
+            ? `${name} · Missing sound. Choose Find file… to hear it again.`
             : `${name} · Hold to preview. Release to stop. Shift+F10 opens the channel menu. Delete removes the channel.`}
           onPointerDown={onPointerDown}
           onPointerUp={onPointerEnd}

@@ -777,7 +777,7 @@ fn load_never_reads_a_path_named_by_the_project() {
         channels
             .iter()
             .map(|(name, ..)| format!(
-                "Channel \"{name}\": its sample is missing from the project file. Relink it to hear it."
+                "Channel \"{name}\": its sample is missing from the project file. Choose Find file… to hear it."
             ))
             .collect::<Vec<_>>()
     );
@@ -826,7 +826,7 @@ fn load_does_not_even_open_the_path_the_project_names() {
     assert_eq!(
         loaded.warnings,
         vec![
-            "Channel \"Kick\": its sample is missing from the project file. Relink it to hear it."
+            "Channel \"Kick\": its sample is missing from the project file. Choose Find file… to hear it."
         ]
     );
     let opened = rx.recv_timeout(std::time::Duration::from_millis(500));

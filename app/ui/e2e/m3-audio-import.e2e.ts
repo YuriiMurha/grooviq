@@ -479,7 +479,7 @@ test("relinking to the same path refetches the cached waveform", async ({ app, m
   // Keep the sample reference and cached waveform bucket while the view reports the source missing.
   const override = await overrideNextAudioView(app, [], true);
   await observeNativeChange(mock);
-  const relink = playlist.getByRole("button", { name: "Relink missing audio" });
+  const relink = playlist.getByRole("button", { name: "Find file…" });
   await expect(relink).toBeEnabled();
   expect(await override.evaluate(state => state.used)).toBe(true);
   await override.dispose();
@@ -510,7 +510,7 @@ test.describe("a missing audio asset", () => {
     try {
       await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
       await expect.poll(() => mock.calls("project_edit")).toHaveLength(1);
-      await playlist.getByRole("button", { name: "Relink missing audio" }).click();
+      await playlist.getByRole("button", { name: "Find file…" }).click();
       await expect(canvas).toHaveAttribute("aria-disabled", "true");
       expect(await mock.calls("audio_relink")).toHaveLength(0);
     } finally { await mock.eval("m => m.releaseCommand('project_edit')"); }
@@ -531,7 +531,7 @@ test.describe("a missing audio asset", () => {
       if (stage === "file read") await mock.holdAudioRead(audio);
       else await mock.holdAudio(audio, "publication");
       try {
-        await playlist.getByRole("button", { name: "Relink missing audio" }).click();
+        await playlist.getByRole("button", { name: "Find file…" }).click();
         await expect.poll(() => mock.calls("audio_relink")).toHaveLength(1);
         expect((await arrangement(app)).pendingRequests).toHaveLength(stage === "file read" ? 0 : 1);
         await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
@@ -566,7 +566,7 @@ test.describe("a missing audio asset", () => {
     await mock.eval(`m => m.queueDialog(${JSON.stringify(audio)})`);
     await mock.holdAudio(audio, "publication");
     try {
-      await playlist.getByRole("button", { name: "Relink missing audio" }).click();
+      await playlist.getByRole("button", { name: "Find file…" }).click();
       await expect.poll(async () => (await arrangement(app)).pendingRequests.length).toBe(1);
       await app.getByRole("slider", { name: "Kick volume", exact: true }).press("ArrowDown");
       await expect.poll(async () => (await arrangement(app)).revision).toBe(before.revision + 1);
@@ -585,12 +585,12 @@ test.describe("a missing audio asset", () => {
     expect(before.audioAssets).toMatchObject([{ id: asset.id, sample: { path: asset.sample.path }, missing: true }]);
     await clipPicker(playlist).click();
     await clipOption(playlist, "Stored audio · Track 1 · 960 ticks").click();
-    await expect(playlist.getByRole("button", { name: "Relink missing audio" })).toBeEnabled();
+    await expect(playlist.getByRole("button", { name: "Find file…" })).toBeEnabled();
     await displayedFrames(app);
     expect(await edits(mock)).toEqual([]);
     await mock.registerAudio(audio, bytes);
     await mock.eval(`m => m.queueDialog(${JSON.stringify(audio)})`);
-    const relink = playlist.getByRole("button", { name: "Relink missing audio" });
+    const relink = playlist.getByRole("button", { name: "Find file…" });
     await relink.click();
     await expect(relink).toHaveCount(0);
     await expect.poll(() => edits(mock)).toEqual([
@@ -617,13 +617,13 @@ test.describe("a decoded asset with different source geometry", () => {
     const { playlist, canvas } = await openPlaylist(app, mock);
     await clipPicker(playlist).click();
     await clipOption(playlist, "Stored audio · Track 1 · 960 ticks").click();
-    const override = await overrideNextAudioView(app, ["Audio asset 4 is missing; relink it to hear its clips."]);
+    const override = await overrideNextAudioView(app, ["Audio asset 4 is missing. Select a clip and choose Find file… to hear it."]);
     await observeNativeChange(mock);
     await expect.poll(() => override.evaluate(state => state.used)).toBe(true);
     await override.dispose();
     await expect(canvas).toHaveAttribute("aria-disabled", "false");
     await displayedFrames(app);
-    await expect(playlist.getByRole("button", { name: "Relink missing audio" })).toHaveCount(0);
+    await expect(playlist.getByRole("button", { name: "Find file…" })).toHaveCount(0);
     await expect.poll(() => edits(mock)).toEqual([waveform(before.generation, 4, 1)]);
     await expect.poll(async () => {
       const [above, inside] = await pixelsAt(app, canvas, [{ x: 56, y: 39 }, { x: 56, y: 43 }]);

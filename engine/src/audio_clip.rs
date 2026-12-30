@@ -210,7 +210,7 @@ impl AudioSchedule {
             match &a.decoded {
                 None => warnings.push(AudioDiagnostic {
                     asset: a.id,
-                    message: "Audio unavailable; relink the original asset",
+                    message: "Audio unavailable. Choose Find file… for the original audio.",
                 }),
                 Some(b) => {
                     if !b.rate.is_finite()

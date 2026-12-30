@@ -366,7 +366,7 @@ describe("outside edits with a native Playlist page marker", () => {
     "after a full read the relink checks the original missing asset: %s", async state => {
       const asset = { id: 20, sample: { path: "lost.wav", file: null }, missing: true, sourceRate: 48000,
         sourceFrames: 1000, originalTempo: null, originalKey: null };
-      const warnings = ["Audio asset 20 is missing; relink it to hear its clips."];
+      const warnings = ["Audio asset 20 is missing. Select a clip and choose Find file… to hear it."];
       const r = await ready({ audioAssets: [{ ...asset, missing: state !== "present at click" }], warnings });
       const gate = deferred<void>();
       void r.queue.enqueue(async () => {

@@ -1151,10 +1151,10 @@ export function installMockTauri(seed: InstalledMockSeed): void {
     if (unsaved) changed();
     const warnings = p.channels
       .filter((c) => missing(c))
-      .map((c) => `Channel "${c.name}": its sample is missing from the project file. Relink it to hear it.`);
+      .map((c) => `Channel "${c.name}": its sample is missing from the project file. Choose Find file… to hear it.`);
     for (const asset of s.project.arrangement?.audioAssets ?? []) {
       const source = audioSources.get(asset.id);
-      if (!source) warnings.push(`Audio asset ${asset.id}: its sample is missing from the project file. Relink it to hear it.`);
+      if (!source) warnings.push(`Audio asset ${asset.id}: its sample is missing from the project file. Choose Find file… to hear it.`);
       else if (source.rate !== asset.sourceRate || source.frames !== asset.sourceFrames) {
         warnings.push(`Audio asset ${asset.id}: decoded geometry differs from saved source metadata; saved trim duration is preserved.`);
       }
@@ -1711,7 +1711,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const emptyArrangement = (): Arrangement => ({ tracks: [], clips: [], audioAssets: [], loopRegion: null });
   const mediaWarnings = () => (s.project.arrangement?.audioAssets ?? []).flatMap(asset => {
     const source = audioSources.get(asset.id);
-    if (!source) return [`Audio asset ${asset.id} is missing; relink it to hear its clips.`];
+    if (!source) return [`Audio asset ${asset.id} is missing. Select a clip and choose Find file… to hear it.`];
     if (source.rate !== asset.sourceRate || source.frames !== asset.sourceFrames) {
       return [`Audio asset ${asset.id}: decoded geometry differs from saved provenance; trim duration is preserved and unavailable decoded frames are silent.`];
     }
@@ -2581,7 +2581,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
       } else {
         asset = target.asset;
         const entry = arrangement.audioAssets.find(entry => entry.id === asset);
-        if (!entry) throw "Relink asset removed";
+        if (!entry) throw "The missing audio was removed.";
         entry.sample = sample;
       }
       workspaceAdmit(candidate);
@@ -2606,7 +2606,7 @@ export function installMockTauri(seed: InstalledMockSeed): void {
   const waveformSource = (generation: number, asset: number) => {
     if (generation !== s.generation) throw "Project replaced";
     const source = audioSources.get(asset);
-    if (!source) throw "Audio is missing; relink it";
+    if (!source) throw "Audio is missing. Choose Find file…";
     return source;
   };
   const arrangementWaveform = async (args: Record<string, unknown>) => {

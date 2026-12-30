@@ -594,7 +594,7 @@ fn plan_with_missing<'a>(
                     Slot::Channel(_) => "channel",
                 };
                 return Err(too_big(format!(
-                    "{}: its sample was not loaded, so saving would lose it. Relink the sample or remove the {source} first.",
+                    "{}: its sample was not loaded, so saving would lose it. Find the file or remove the {source} first.",
                     name
                 )));
             }
@@ -986,7 +986,7 @@ fn load_inner(
         }
         // Missing or unreadable entry: no bytes. The path in the file is never opened.
         warnings.push(format!(
-            "{}: its sample is missing from the project file. Relink it to hear it.",
+            "{}: its sample is missing from the project file. Choose Find file… to hear it.",
             name
         ));
     }
@@ -2386,7 +2386,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(
             err.to_string(),
-            "Channel \"C1\": its sample was not loaded, so saving would lose it. Relink the sample or remove the channel first."
+            "Channel \"C1\": its sample was not loaded, so saving would lose it. Find the file or remove the channel first."
         );
         assert_eq!(
             fs::read(&path).unwrap(),
