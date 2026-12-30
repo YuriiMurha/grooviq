@@ -445,7 +445,10 @@ impl Release {
         }
     }
 
-    fn mix(&self, track: Option<u64>, out: &mut impl AudioOut) {
+    fn mix(&self, out: &mut impl AudioOut) {
+        let Some((_, track)) = self.original else {
+            return;
+        };
         let last = self.len.saturating_sub(1);
         for (i, &[l, r]) in self.samples[..last].iter().enumerate() {
             let gain = (last - i) as f32 / last as f32;
@@ -570,9 +573,10 @@ impl AudioRuntime {
             return;
         }
         let entries = &s.bank.entries;
+        // Resume and frame-zero onsets can reuse or grow the old voice prefix.
+        let serial = self.serial;
+        let pending = &mut releases.slots[..if self.edited() { self.used } else { 0 }];
         if self.edited() {
-            // Only these slots belong to this drain. Resume may reuse or grow the voice prefix.
-            let pending = &mut releases.slots[..self.used];
             for (v, release) in self.voices.iter_mut().zip(pending.iter_mut()) {
                 if v.active
                     && let Some((clip, _)) = release.original
@@ -589,39 +593,15 @@ impl AudioRuntime {
             let shift = region.map_or(0, |r| self.cycle * (r.end_tick - r.start_tick));
             let from = clock.covered().saturating_sub(shift);
             self.next = entries.partition_point(|e| e.clip.start_tick < from);
-            let serial = self.serial;
             if region.is_none_or(|r| from < r.end_tick) {
                 self.resume(s, clock.tick_at(f0) - shift as f64, clock.bpm());
             }
             self.edited_since = None;
-            // Each resumed voice replaces at most one continuation, even on overlapping loop passes.
-            for v in &self.voices[..self.used] {
-                if !v.active || v.serial < serial {
-                    continue;
-                }
-                let e = &entries[v.entry];
-                let source = v.position(e.clip, &s.bank.assets[e.asset]).1;
-                if let Some(tail) = pending.iter_mut().find(|t| {
-                    #[cfg(test)]
-                    {
-                        releases.comparisons += 1;
-                    }
-                    t.len > 0
-                        && t.original.is_some_and(|(c, _)| {
-                            c.asset == e.clip.asset && c.reverse == e.clip.reverse
-                        })
-                        && (t.source - source).abs() <= 1.
-                }) {
-                    tail.len = 0;
-                }
-            }
-            for release in pending {
-                if let Some((_, track)) = release.original {
-                    release.mix(track, out);
-                }
-            }
         }
         if entries.is_empty() {
+            for release in pending.iter() {
+                release.mix(out);
+            }
             self.reset();
             return;
         }
@@ -678,6 +658,36 @@ impl AudioRuntime {
                 self.start(self.next, 0.0);
                 self.next += 1;
                 started = true;
+            }
+            if offset == 0 && !pending.is_empty() {
+                // Include onsets at frame zero. A later onset cannot fill the gap before it.
+                for v in &self.voices[..self.used] {
+                    if !v.active || v.serial < serial {
+                        continue;
+                    }
+                    let e = &entries[v.entry];
+                    let source = v.position(e.clip, &s.bank.assets[e.asset]).1;
+                    if let Some(tail) = pending
+                        .iter_mut()
+                        .filter(|t| {
+                            #[cfg(test)]
+                            {
+                                releases.comparisons += 1;
+                            }
+                            t.len > 0
+                                && t.original.is_some_and(|(c, _)| {
+                                    c.asset == e.clip.asset && c.reverse == e.clip.reverse
+                                })
+                                && (t.source - source).abs() <= 1.
+                        })
+                        .min_by_key(|t| t.original.and_then(|(_, track)| track) != s.route(v.entry))
+                    {
+                        tail.len = 0;
+                    }
+                }
+                for release in pending.iter() {
+                    release.mix(out);
+                }
             }
             if started {
                 self.voices.sort_unstable_by_key(|v| {

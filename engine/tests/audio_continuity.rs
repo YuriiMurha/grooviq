@@ -684,11 +684,10 @@ fn moving_every_voice_away_leaves_room_for_all_onsets_at_frame_zero() {
     }
 }
 
-#[test]
-fn deleting_the_last_routed_clip_fades_for_five_ms_at_eight_khz() {
+fn two_routes() -> grooviq_engine::mixer::RoutedMix {
     use grooviq_engine::mixer::*;
     let strip = MixerTrackId(10);
-    let mix = RoutedMix {
+    RoutedMix {
         mixer: Mixer {
             tracks: vec![
                 Track {
@@ -720,7 +719,13 @@ fn deleting_the_last_routed_clip_fades_for_five_ms_at_eight_khz() {
             right: 1.,
         }],
         devices: vec![],
-    };
+    }
+}
+
+#[test]
+fn deleting_the_last_routed_clip_fades_for_five_ms_at_eight_khz() {
+    use grooviq_engine::mixer::*;
+    let mix = two_routes();
     let mut asset = ramp();
     Arc::get_mut(asset.decoded.as_mut().unwrap())
         .unwrap()
@@ -772,9 +777,11 @@ fn deleting_the_last_routed_clip_fades_for_five_ms_at_eight_khz() {
 }
 
 #[test]
-fn slice_and_left_trim_behind_the_playhead_continue_once() {
+fn slice_and_left_trim_at_or_behind_the_playhead_continue_once() {
     // At 180 BPM tick 246 is output frame 4100, or source frame 3766.875 at 44.1 kHz.
     for (bpm, rate, cut, frames, reverse, looping) in [
+        (120., 48000, 3200, 3200, false, false),
+        (120., 48000, 3200, 6400 + 3200, false, true),
         (120., 48000, 4075, 4096, false, false),
         (120., 48000, 4075, 4096, true, false),
         (180., 44100, 3766, 4160, false, false),
@@ -924,5 +931,93 @@ fn relinking_the_same_asset_at_the_same_position_switches_once() {
         let mut out = [0.; 4 * BLOCK];
         p.process(&mut out, 2);
         assert!(out.as_chunks::<2>().0.iter().all(|lr| lr[0] == 0.25));
+    }
+}
+
+#[test]
+fn one_new_voice_claims_only_one_matching_layer() {
+    let asset = ramp();
+    let a = AudioClip {
+        start_tick: 0,
+        ..main_clip()
+    };
+    let b = AudioClip { id: 3, ..a };
+    let pair = bank(&asset, &[a, b]);
+    let single = bank(&asset, &[a]);
+    let other = AudioAsset {
+        id: 2,
+        ..asset.clone()
+    };
+    let different = bank(&other, &[AudioClip { asset: 2, ..a }]);
+    // At frame 4096 the reverse voice reads 8193 - 1 - 4096 = 4096 too.
+    let reversed = bank(
+        &asset,
+        &[AudioClip {
+            reverse: true,
+            source_end: 8193,
+            ..a
+        }],
+    );
+    for (before, remove, after, direction) in [
+        (pair.clone(), false, single.clone(), 1.),
+        (pair, true, single.clone(), 1.),
+        (single.clone(), false, different, 1.),
+        (single, false, reversed, -1.),
+    ] {
+        let (mut c, mut p) = running(before, None, 120., 4096);
+        if remove {
+            replace(&mut c, AudioSchedule::default());
+        }
+        replace(&mut c, after);
+        let mut out = [0.; 4 * BLOCK];
+        p.process(&mut out, 2);
+        check_replacement(&out, 4097., 4097., direction);
+    }
+}
+
+#[test]
+fn trimming_one_layer_and_deleting_the_other_fades_the_removed_route() {
+    use grooviq_engine::mixer::MixSetup;
+    let asset = ramp();
+    let a = AudioClip {
+        start_tick: 0,
+        ..main_clip()
+    };
+    let b = AudioClip { id: 3, ..a };
+    let audio = bank(&asset, &[a, b])
+        .with_tracks(&[(a.id, 1), (b.id, 2)])
+        .unwrap();
+    let (mut c, mut p) = engine_with(
+        EngineConfig {
+            sample_rate: 48000.,
+        },
+        EngineState {
+            bpm: 120.,
+            playback_mode: PlaybackMode::Song,
+            song: SongData {
+                audio,
+                end_tick: 48000,
+                ..Default::default()
+            },
+            mix: MixSetup::Routed(two_routes()),
+            ..Default::default()
+        },
+    );
+    c.send(Command::Play).unwrap();
+    p.process(&mut [0.; 8192], 2);
+    let trim = AudioClip {
+        start_tick: 160,
+        source_start: 4000,
+        ..b
+    };
+    replace(
+        &mut c,
+        bank(&asset, &[trim]).with_tracks(&[(b.id, 2)]).unwrap(),
+    );
+    let mut out = [0.; 4 * BLOCK];
+    p.process(&mut out, 2);
+    for (i, lr) in out.as_chunks::<2>().0.iter().enumerate() {
+        let sample = (4097 + i) as f32 / 1_000_000.;
+        assert!((lr[0] - sample * (0.5 + release_gain(i))).abs() < 1e-8);
     }
 }
