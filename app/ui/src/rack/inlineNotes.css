@@ -356,7 +356,10 @@
   .channel-row:has(.mixer-route) .channel-plate { width: calc(168px - var(--route-width)); }
   .channel-name { padding-inline: 6px 0; font-size: 11px; }
   .channel-row .channel-sample:not(.channel-missing) { display: none; }
-  /* At 112 px the Master column leaves room for either line, but not both side by side. */
+  /* Leave room for the warning when Master takes 56 px of the compact row. */
+  .rack-rows[data-master] .channel-plate:has(.channel-missing) .instrument-button { width: 18px; }
+  .rack-rows[data-master] .channel-name:has(.channel-missing) { padding-left: 5px; }
+  .channel-missing { letter-spacing: -0.3px; }
   .channel-row:not([data-short]) .channel-name:has(.channel-missing) {
     flex-direction: column;
     height: var(--cell);
