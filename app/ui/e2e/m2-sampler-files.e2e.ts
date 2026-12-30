@@ -45,6 +45,21 @@ test("double clicking a missing rack sound opens one picker and makes one replac
   expect(await mock.calls("channel_set_sample")).toHaveLength(1);
 });
 
+test("a removed channel cannot receive a late sound pick", async ({ app, mock }) => {
+  await app.getByRole("button", { name: "Edit the Missing Snare sampler" }).click();
+  await mock.eval("m => { m.queueDialog('/qa/sounds/Recovered.wav'); m.holdCommand('plugin:dialog|open'); }");
+  try {
+    await app.getByRole("button", { name: "Relink Missing Snare" }).click();
+    await expect.poll(() => mock.calls("plugin:dialog|open")).toHaveLength(1);
+    const row = app.getByRole("button", { name: /^Missing Snare Missing sound/ });
+    await row.press("Delete");
+    await app.getByRole("dialog", { name: "Remove Missing Snare?" }).getByRole("button", { name: "Remove" }).click();
+    await expect(row).toHaveCount(0);
+  } finally { await mock.eval("m => m.releaseCommand('plugin:dialog|open')"); }
+  await expect(app.getByRole("status", { name: "Messages" })).toContainText("Missing Snare was removed, so its sound wasn’t changed.");
+  expect(await mock.calls("channel_set_sample")).toHaveLength(0);
+});
+
 test("late sampler picker cannot relink a replacement project", async ({ app, mock }) => {
   await app.getByRole("button", { name: "Edit the Missing Snare sampler" }).click();
   await mock.eval("(m) => { m.queueDialog('/qa/sounds/Recovered.wav'); m.holdCommand('plugin:dialog|open'); }");
