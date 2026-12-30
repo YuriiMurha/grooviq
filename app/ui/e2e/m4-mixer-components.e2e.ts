@@ -1111,7 +1111,7 @@ test("a removed selection shows its own state, and a renamed strip keeps its id"
 
 test("no tracks: the master alone stays operable", async ({ fixture }) => {
   const page = await fixture("?tracks=0");
-  await expect(page.getByText("No tracks yet. The master is always here.")).toBeVisible();
+  await expect(page.getByText("There’s only the Master so far. Add a track, then choose which sounds go through it.")).toBeVisible();
   await page.getByRole("button", { name: "Mute Master" }).click();
   await expect(page.getByRole("button", { name: "Mute Master" })).toHaveAttribute("aria-pressed", "true");
 });
